@@ -316,6 +316,23 @@ def smoke(args):
         assert any(c["nodeId"] == first and c["ok"] for c in checks), checks
         print("PASS certificate replacement synced to Worker, actual SNI certificate changed", flush=True)
 
+        if args.lifecycle_v13:
+            def cert_deployment():
+                return next(row for row in request(f"/api/certificates/{cert_id}/deployments") if row["nodeId"] == first)
+
+            current = cert_deployment()
+            assert current["state"] == "applied" and current["targetFingerprint"] == current["appliedFingerprint"], current
+            obsolete = request(f"/api/nodes/{first}/rollback", "POST", {"revision": tls_revision})["revision"]
+            wait_for(lambda: applied(first, obsolete), "rollback to prior certificate")
+            assert presented_cert("127.0.0.2", cert1["chainPem"]) == "0A"
+            assert cert_deployment()["state"] == "outdated"
+            synced = request(f"/api/certificates/{cert_id}/sync", "POST", {})
+            assert synced["updated"] == 1
+            wait_for(lambda: applied(first, synced["revisions"][first]), "resync latest certificate without replacing routes")
+            assert presented_cert("127.0.0.2", cert2["chainPem"]) == "0B"
+            assert cert_deployment()["state"] == "applied"
+            print("PASS actual rollback exposes outdated certificate; certificate-only resync updates TLS", flush=True)
+
         transfer = request("/api/migrations", "POST", {"sourceId": first, "targetId": second, "allowLocalUpstreams": True})
         move_path = f"/api/migrations/{transfer['id']}"
         wait_for(lambda: applied(second, transfer["targetRevision"]), "apply migration on new Worker")
@@ -385,6 +402,28 @@ def smoke(args):
             assert applied(first, revisions[first]) and routed("127.0.0.2", "/assets/bundle.css")[0] == b"/* WORKER A */\n"
             print("PASS shared and scoped backends, per-Worker static MIME/SPA, missing directory rollback", flush=True)
 
+            if args.lifecycle_v13:
+                mirror_path = f"/api/services/{mirror['id']}"
+                request(mirror_path, "DELETE", want=409)
+                retirement = f"/api/nodes/{first}/retirement"
+                assert not request(retirement)["canRetire"]
+                current_base = next(row for row in request("/api/services") if row["id"] == site_id)
+                current_base["routes"][0]["target"] = f"http://127.0.0.1:{free_ports(1)[0]}"
+                request(f"/api/services/{site_id}", "PUT", current_base)
+                removal = request(mirror_path + "/unpublish", "POST", {})["revisions"]
+                wait_for(lambda: all(applied(node, rev) for node, rev in removal.items()), "both Workers acknowledge scoped unpublish")
+                assert request(mirror_path + "/deployments")["canDelete"]
+                assert proxy("127.0.0.3", listen, "/live-not-draft").endswith(b"/live-not-draft")
+                request(mirror_path, "DELETE")
+                request(f"/api/upstreams/{scoped['id']}", "DELETE")
+                assert request(retirement)["canRetire"], request(retirement)
+                former_token = json.loads((first_data / "identity.json").read_text())["Token"]
+                request(f"/api/nodes/{first}/retire", "POST", {})
+                assert node_row(first)["status"] == "retired"
+                request("/api/worker/sync", "POST", {"nodeId": first}, {"Authorization": "Bearer " + former_token}, want=401)
+                assert proxy("127.0.0.3", listen, "/retired-other-worker").endswith(b"/retired-other-worker")
+                print("PASS live delete guard, scoped unpublish, draft preservation and Worker token retirement", flush=True)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
@@ -393,4 +432,8 @@ if __name__ == "__main__":
     parser.add_argument("--nginx", required=True)
     parser.add_argument("--screenshots", help="capture desktop and mobile views with an installed Playwright Chromium")
     parser.add_argument("--routing-v11", action="store_true", help="exercise shared/scoped upstreams and per-worker static roots")
-    smoke(parser.parse_args())
+    parser.add_argument("--lifecycle-v13", action="store_true", help="exercise certificate receipt and service/Worker retirement")
+    config = parser.parse_args()
+    if config.lifecycle_v13:
+        config.routing_v11 = True
+    smoke(config)

@@ -83,3 +83,12 @@ func rejectReparse(p string) error {
 	}
 	return nil
 }
+
+func fileIdentity(f *os.File) (string, int64, error) {
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info); err != nil {
+		return "", 0, err
+	}
+	id := fmt.Sprintf("%x:%x:%x:%x:%x", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow, info.CreationTime.HighDateTime, info.CreationTime.LowDateTime)
+	return id, int64(info.FileSizeHigh)<<32 | int64(info.FileSizeLow), nil
+}

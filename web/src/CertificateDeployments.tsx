@@ -1,0 +1,149 @@
+import { useState } from 'react'
+import { Button, Message } from '@arco-design/web-react'
+import { ident, request, time, useResource } from './api'
+import { Chip, Details, ErrorBox, FormDialog, Grid, LinkButton, Panel, Refresh } from './ui'
+import { rev, stateNames } from './node-ui'
+
+interface Deployment {
+  nodeId: string
+  nodeName: string
+  nodeStatus: string
+  state: string
+  desiredRevision: number
+  appliedRevision: number
+  desiredFingerprint?: string
+  appliedFingerprint?: string
+  targetFingerprint?: string
+  appliedExpiresAt?: string
+  lastCheckAt?: string
+  lastCheckOk?: boolean
+  error?: string
+}
+const states: Record<string, string> = {
+  draft: '仅草稿引用',
+  pending: '等待节点生效',
+  applied: '已应用当前证书',
+  outdated: '版本落后',
+  removing: '正在移除',
+  failed: '应用失败',
+}
+function Fingerprint({ value }: { value?: string }) {
+  return value ? (
+    <code className="fingerprint" title={value}>
+      {value}
+    </code>
+  ) : (
+    <>—</>
+  )
+}
+export default function CertificateDeployments({ id }: { id: string }) {
+  const path = '/certificates/' + ident(id)
+  const { data, error, loading, reload } = useResource(
+    (s) => request<Deployment[]>(path + '/deployments', 'GET', undefined, s),
+    [id],
+    5000,
+  )
+  const [sync, setSync] = useState(false),
+    [expanded, setExpanded] = useState('')
+  const selected = data?.find((r) => r.nodeId === expanded)
+  return (
+    <Panel
+      title="Worker 证书部署"
+      tools={
+        <>
+          <Refresh click={reload} loading={loading} />
+          <Button
+            disabled={!data?.some((r) => !!r.desiredFingerprint) || !!error}
+            onClick={() => setSync(true)}
+          >
+            同步当前证书
+          </Button>
+        </>
+      }
+    >
+      <ErrorBox error={error} />
+      <Grid
+        rows={data}
+        rowKey={(r) => r.nodeId}
+        empty={loading ? '正在读取部署回报' : '尚无节点引用此证书'}
+        columns={[
+          {
+            title: 'Worker',
+            cell: (r) => (
+              <>
+                <LinkButton onClick={() => setExpanded(r.nodeId)}>{r.nodeName}</LinkButton>
+                <small className="subline">{stateNames[r.nodeStatus] || r.nodeStatus}</small>
+              </>
+            ),
+          },
+          {
+            title: '证书状态',
+            cell: (r) => (
+              <>
+                <Chip
+                  tone={
+                    r.state === 'applied'
+                      ? 'good'
+                      : r.state === 'failed'
+                        ? 'bad'
+                        : r.state === 'draft'
+                          ? 'neutral'
+                          : 'warn'
+                  }
+                >
+                  {states[r.state] || r.state}
+                </Chip>
+                {r.error && <small className="subline danger-text">{r.error}</small>}
+              </>
+            ),
+          },
+          {
+            title: '目标 / 生效版本',
+            cell: (r) => rev(r.desiredRevision) + ' / ' + rev(r.appliedRevision),
+          },
+          { title: '已生效证书到期', cell: (r) => time(r.appliedExpiresAt) },
+        ]}
+      />
+      {selected && (
+        <section className="form-block gap-top">
+          <h3>{selected.nodeName} · 证书指纹</h3>
+          <Details
+            items={[
+              ['Master 当前证书', <Fingerprint value={selected.targetFingerprint} />],
+              ['已发布目标', <Fingerprint value={selected.desiredFingerprint} />],
+              ['最近生效回报', <Fingerprint value={selected.appliedFingerprint} />],
+              [
+                '最近 TLS 实测',
+                selected.lastCheckAt && time(selected.lastCheckAt) !== '—'
+                  ? time(selected.lastCheckAt) + ' · ' + (selected.lastCheckOk ? '通过' : '失败')
+                  : '尚无探测记录',
+              ],
+            ]}
+          />
+        </section>
+      )}
+      {sync && (
+        <FormDialog
+          title="同步当前证书"
+          ok="确认同步"
+          close={() => setSync(false)}
+          submit={async () => {
+            const result = await request<{ updated: number }>(path + '/sync', 'POST', {})
+            setSync(false)
+            reload()
+            Message.success(
+              result.updated
+                ? '已更新 ' + result.updated + ' 个 Worker 的目标版本，请查看生效回报'
+                : '已发布的目标配置均已包含当前证书',
+            )
+          }}
+        >
+          <p>
+            将 Master 当前证书同步到已发布配置中引用它的 Worker。收到新版本后，Worker 会校验并重载
+            Nginx。
+          </p>
+        </FormDialog>
+      )}
+    </Panel>
+  )
+}

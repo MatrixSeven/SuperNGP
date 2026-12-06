@@ -398,13 +398,33 @@ func probeTLS(checks []tlsCheck, bindIP string) error {
 		if check.HTTP2 {
 			conf.NextProtos = []string{"h2", "http/1.1"}
 		}
-		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 2 * time.Second}, "tcp", net.JoinHostPort(bindIP, strconv.Itoa(check.Port)), conf)
-		if err != nil {
+		dialer := &tls.Dialer{Config: conf, NetDialer: &net.Dialer{Timeout: 2 * time.Second}}
+		if err := waitForTLS(dialer, net.JoinHostPort(bindIP, strconv.Itoa(check.Port))); err != nil {
 			return fmt.Errorf("SNI probe %s: %w", check.Domain, err)
 		}
-		_ = conn.Close()
 	}
 	return nil
+}
+
+func waitForTLS(dialer *tls.Dialer, address string) error {
+	// After reload, the revision probe can reach the new worker while another
+	// Nginx worker still accepts TLS connections with the previous certificate.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(80 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		conn, err := dialer.DialContext(ctx, "tcp", address)
+		if err == nil {
+			_ = conn.Close()
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-ticker.C:
+		}
+	}
 }
 
 // StopNginx is a local maintenance command for an already stopped Worker.

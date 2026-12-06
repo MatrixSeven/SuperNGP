@@ -14,6 +14,7 @@ import (
 )
 
 type Node struct {
+	RetiredAt         *time.Time        `json:"retiredAt,omitempty"`
 	ID                string            `json:"id"`
 	Name              string            `json:"name"`
 	Address           string            `json:"address"`
@@ -39,6 +40,10 @@ type Node struct {
 }
 
 func nodeStatus(n Node) Node {
+	if n.RetiredAt != nil {
+		n.Status = "retired"
+		return n
+	}
 	if n.LastSeen.IsZero() {
 		n.Status = "pending"
 	} else if time.Since(n.LastSeen) > 90*time.Second {
@@ -101,7 +106,7 @@ func (s *Server) editNode(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var n Node
 	err := transaction(s.db, func(tx *sql.Tx) error {
 		var err error
-		n, err = load[Node](tx, "node", r.PathValue("id"))
+		n, err = activeNode(tx, r.PathValue("id"))
 		if err != nil {
 			return err
 		}
@@ -120,7 +125,7 @@ func (s *Server) rejoinNode(_ http.ResponseWriter, r *http.Request) (any, error)
 	token := secret(32)
 	err := transaction(s.db, func(tx *sql.Tx) error {
 		var err error
-		n, err = load[Node](tx, "node", r.PathValue("id"))
+		n, err = activeNode(tx, r.PathValue("id"))
 		if err != nil {
 			return err
 		}
@@ -233,6 +238,7 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 	}
 	var failedRevision int64
 	var failure string
+	var fastMetricAck bool
 	err = transaction(s.db, func(tx *sql.Tx) error {
 		if _, e := workerIdentity(tx, r); e != nil {
 			return e
@@ -279,8 +285,12 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 				return e
 			}
 			cutoff := n.LastSeen.AddDate(0, 0, -policy.Days)
-			if m.Time.After(n.LastSeen.Add(2*time.Minute)) || m.Time.Before(cutoff) {
-				return problem(400, "指标时间超出保留范围")
+			fastMetricAck = n.LastSeen.Sub(m.Time) > 18*time.Second
+			if m.Time.Before(cutoff) || m.Time.After(n.LastSeen.Add(2*time.Minute)) {
+				// Drop samples outside the time window, but acknowledge the message
+				// so a persistent queue cannot starve heartbeats or config receipts.
+				fastMetricAck = true
+				return put(tx, "node", node, n)
 			}
 			if n.Metrics != nil && m.Time.After(n.Metrics.Time) {
 				rate := float64(m.Requests) / m.Time.Sub(n.Metrics.Time).Seconds()
@@ -319,7 +329,7 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 			return nil, err
 		}
 		out, err := s.response(node, in)
-		if err != nil || out.Snapshot != nil || out.LogQuery != nil || out.Release != nil || out.CertificateJob != nil {
+		if err != nil || out.Snapshot != nil || out.LogQuery != nil || out.Release != nil || out.CertificateJob != nil || fastMetricAck {
 			return out, err
 		}
 		select {

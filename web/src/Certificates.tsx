@@ -19,8 +19,8 @@ import {
 import { DomainForm, providers, Records } from './Dns'
 import type { Domain } from './Dns'
 import type { Cert, NodeRow, Site } from './models'
-import { NodeStatus, Revisions } from './node-ui'
-import { AcmeFields, defaultAcme } from './acme-form'
+import CertificateDeployments from './CertificateDeployments'
+import { AcmeFields, defaultAcme, IngressFields } from './acme-form'
 
 interface Check {
   scope: string
@@ -194,6 +194,7 @@ function CertSheet({
   saved: () => void
 }) {
   const [action, setAction] = useState<'renew' | 'check' | 'monitor'>(),
+    [ingress, setIngress] = useState<string[]>(),
     [includePublic, setPublic] = useState(false),
     [cancel, setCancel] = useState(false),
     [replace, setReplace] = useState(false),
@@ -204,8 +205,7 @@ function CertSheet({
     [cert.id],
     10000,
   )
-  const services = sites.filter((s) => s.enabled && s.certificateId === cert.id),
-    targets = nodes.filter((n) => services.some((s) => s.nodeIds?.includes(n.id)))
+  const services = sites.filter((s) => s.enabled && s.certificateId === cert.id)
   const workerName = (id: string) => nodes.find((n) => n.id === id)?.name || id
   return (
     <Sheet title={cert.name} close={close}>
@@ -251,6 +251,14 @@ function CertSheet({
               {cert.status === 'failed' ? '重试签发' : '立即续期'}
             </Button>
           )}
+          {cert.challenge === 'http-01' && (
+            <Button
+              disabled={cert.status === 'issuing' || cert.status === 'renewing'}
+              onClick={() => setIngress(cert.http01NodeIds || [])}
+            >
+              编辑验证入口
+            </Button>
+          )}
           {cert.siteId && cert.autoPublish === 'pending' && cert.status === 'failed' && (
             <Button onClick={() => setCancel(true)}>取消自动申请</Button>
           )}
@@ -259,18 +267,34 @@ function CertSheet({
           <Button onClick={() => setAction('monitor')}>公网探测设置</Button>
         </div>
       </Panel>
-      <Panel title="部署目标" flush>
-        <Grid
-          rows={targets}
-          rowKey={(n) => n.id}
-          empty="暂无绑定此证书的目标 Worker"
-          columns={[
-            { title: 'Worker', cell: (n) => n.name },
-            { title: '状态', cell: (n) => <NodeStatus node={n} /> },
-            { title: '目标 / 生效配置', cell: (n) => <Revisions node={n} /> },
-          ]}
-        />
-      </Panel>
+      <CertificateDeployments id={cert.id} />
+      {ingress && (
+        <FormDialog
+          title="编辑 HTTP-01 验证入口"
+          close={() => setIngress(undefined)}
+          submit={async () => {
+            await request('/certificates/' + ident(cert.id) + '/ingress', 'PUT', {
+              http01NodeIds: ingress,
+            })
+            saved()
+            setIngress(undefined)
+            Message.success('已保存下次签发使用的验证入口')
+          }}
+        >
+          <IngressFields
+            nodes={nodes}
+            ids={ingress}
+            change={setIngress}
+            inferredIds={[
+              ...new Set(
+                sites
+                  .filter((s) => s.enabled && s.domains.some((d) => cert.domains?.includes(d)))
+                  .flatMap((s) => s.nodeIds || []),
+              ),
+            ]}
+          />
+        </FormDialog>
+      )}
       <Panel
         title="TLS 探测结果"
         tools={<Refresh click={checks.reload} loading={checks.loading} />}

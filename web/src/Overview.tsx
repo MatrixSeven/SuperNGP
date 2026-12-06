@@ -38,7 +38,7 @@ export default function Overview() {
     [range, group],
     10000,
   )
-  const nodes = inventory.data?.nodes || [],
+  const nodes = inventory.data?.nodes.filter((n) => n.status !== 'retired') || [],
     online = nodes.filter((n) => n.status === 'online'),
     sampled = online.filter((n) => n.metrics && Date.now() - Date.parse(n.metrics.time) < 120000),
     focused = nodes.find((n) => n.id === focus)
@@ -116,7 +116,7 @@ export default function Overview() {
       </div>
       <div className="split">
         <Trends
-          nodes={nodes}
+          nodes={inventory.data?.nodes || []}
           sites={inventory.data?.sites || []}
           range={range}
           setRange={setRange}

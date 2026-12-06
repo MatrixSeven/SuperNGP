@@ -84,7 +84,7 @@ func beginHTTPJob(tx *sql.Tx, c *certRecord) error {
 func challengeIngress(db queryer, c certRecord, nodes []Node) (map[string][]string, error) {
 	registered := map[string]bool{}
 	for _, n := range nodes {
-		registered[n.ID] = n.OS != ""
+		registered[n.ID] = n.OS != "" && n.RetiredAt == nil
 	}
 	selected := map[string][]string{}
 	add := func(domain, node string) error {

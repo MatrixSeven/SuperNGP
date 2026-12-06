@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -18,6 +19,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -91,6 +93,44 @@ func testRuntime(t *testing.T) (*Runtime, string) {
 	})
 	return r, dir
 }
+
+func TestTLSProbeWaitsForReloadedCertificate(t *testing.T) {
+	const domain = "site.test"
+	old, next := testCert(t, domain), testCert(t, domain)
+	oldPair, err := tls.X509KeyPair([]byte(old.ChainPEM), []byte(old.KeyPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextPair, err := tls.X509KeyPair([]byte(next.ChainPEM), []byte(next.KeyPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var handshakes atomic.Int32
+	server := httptest.NewUnstartedServer(http.NotFoundHandler())
+	server.TLS = &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		if handshakes.Add(1) == 1 {
+			return &oldPair, nil
+		}
+		return &nextPair, nil
+	}}
+	server.StartTLS()
+	defer server.Close()
+	port := server.Listener.Addr().(*net.TCPAddr).Port
+	checks, err := tlsExpectations(protocol.Snapshot{
+		Certificates: []protocol.Certificate{next},
+		Sites:        []protocol.Site{{Enabled: true, Domains: []string{domain}, HTTPSPort: port, CertificateID: next.ID}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := probeTLS(checks, ""); err != nil {
+		t.Fatal(err)
+	}
+	if handshakes.Load() < 2 {
+		t.Fatal("the probe should have retried after seeing the previous certificate")
+	}
+}
+
 func TestRealRuntimePublishRollbackAndColdRecovery(t *testing.T) {
 	r, dir := testRuntime(t)
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { fmt.Fprintf(w, "%s %s", req.URL.Path, req.Host) }))

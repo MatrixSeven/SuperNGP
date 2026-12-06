@@ -200,7 +200,8 @@ func Agent(ctx context.Context, dataDir, version string) error {
 	}
 	jobs := startCertificateJobs(ctx, dataDir, client, certificates.IssueHTTP)
 	defer jobs.close()
-	meter := newSampler(r)
+	var meter *metricsOutbox
+	var metricError string
 	var lastMetric, lastRetry, lastAttempt time.Time
 	var lastNetwork string
 	for ctx.Err() == nil {
@@ -218,12 +219,30 @@ func Agent(ctx context.Context, dataDir, version string) error {
 				}
 			}
 		}
-		if time.Since(lastMetric) > 3*time.Second && (report.Metrics == nil || time.Since(lastMetric) > time.Minute) {
-			report.Metrics = meter.collect(r)
+		if time.Since(lastMetric) > 3*time.Second {
 			lastMetric = time.Now()
-			if err := r.rotate(); err != nil {
-				r.note("warn", "log rotation: "+err.Error())
+			if meter == nil {
+				meter, err = openMetrics(r)
+			} else {
+				err = nil
 			}
+			if err == nil {
+				err = meter.capture(r)
+			}
+			if err == nil {
+				err = r.rotate(meter.sampler)
+			}
+			if err != nil {
+				if err.Error() != metricError {
+					metricError = err.Error()
+					r.note("warn", "metrics/log maintenance: "+metricError)
+				}
+			} else {
+				metricError = ""
+			}
+		}
+		if meter != nil {
+			report.Metrics = meter.first()
 		}
 		if e := loadUpgrade(dataDir, &upgrade); e != nil {
 			return e
@@ -252,6 +271,11 @@ func Agent(ctx context.Context, dataDir, version string) error {
 		}
 		lastNetwork = ""
 		report.Logs = nil
+		if report.Metrics != nil {
+			if e := meter.acknowledge(report.Metrics.Time); e != nil {
+				r.note("warn", "metrics acknowledgement: "+e.Error())
+			}
+		}
 		report.Metrics = nil
 		if resp.Snapshot != nil {
 			rev := resp.Snapshot.Revision

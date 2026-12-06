@@ -1,0 +1,306 @@
+import { useState } from 'react'
+import { Button, Message } from '@arco-design/web-react'
+import { ident, request, useResource } from './api'
+import type { NodeRow, Site } from './models'
+import { Chip, Details, ErrorBox, FormDialog, Grid, LinkButton, Panel, Refresh, Sheet } from './ui'
+import { PublishDialog, rev, stateNames } from './node-ui'
+
+interface Deployment {
+  nodeId: string
+  nodeName: string
+  nodeStatus: string
+  assigned: boolean
+  status: string
+  desiredRevision: number
+  appliedRevision: number
+  attemptedRevision: number
+  applyError?: string
+  desiredPresent: boolean
+  appliedPresent: boolean
+  unconfirmed: boolean
+  draftMatchesDesired: boolean
+  draftMatchesApplied: boolean
+  draftError?: string
+  desiredSite?: Site
+  appliedSite?: Site
+}
+interface ServiceState {
+  serviceId: string
+  enabled: boolean
+  canDelete: boolean
+  blockers?: string[]
+  deployments: Deployment[]
+}
+const names: Record<string, string> = {
+  draft: '草稿待发布',
+  queued: '等待生效',
+  applied: '已生效',
+  removal_pending: '等待下线回报',
+  'not-active': '未部署',
+}
+function revisionText(version: number, present: boolean) {
+  if (!version) return '无版本'
+  return rev(version) + (present ? ' · 含此服务' : ' · 无此服务')
+}
+function Config({ title, site }: { title: string; site?: Site }) {
+  return (
+    <section className="form-block">
+      <h3>{title}</h3>
+      {site ? (
+        <Details
+          items={[
+            ['域名', site.domains.join('、')],
+            [
+              '监听',
+              [
+                site.httpPort ? 'HTTP ' + site.httpPort : '',
+                site.httpsPort ? 'HTTPS ' + site.httpsPort : '',
+              ]
+                .filter(Boolean)
+                .join(' · ') || '—',
+            ],
+            [
+              '路由',
+              site.routes
+                ?.map(
+                  (r) =>
+                    r.path +
+                    ' → ' +
+                    (r.type === 'static'
+                      ? r.staticPath || '静态目录'
+                      : r.target || '上游 ' + r.upstreamId),
+                )
+                .join('、'),
+            ],
+            ['证书 ID', site.certificateId || '—'],
+          ]}
+        />
+      ) : (
+        <p className="hint">该版本未包含此服务</p>
+      )}
+    </section>
+  )
+}
+export default function ServiceDeployments({
+  site,
+  nodes,
+  close,
+  saved,
+}: {
+  site: Site
+  nodes: NodeRow[]
+  close: () => void
+  saved: () => void
+}) {
+  const path = '/services/' + ident(site.id)
+  const { data, error, loading, reload } = useResource(
+    (s) => request<ServiceState>(path + '/deployments', 'GET', undefined, s),
+    [site.id],
+    5000,
+  )
+  const [action, setAction] = useState<'unpublish' | 'delete' | 'publish'>(),
+    [expanded, setExpanded] = useState('')
+  const rows = (data?.deployments || []).filter(
+    (r) => r.assigned || r.desiredPresent || r.appliedPresent || r.unconfirmed,
+  )
+  const selected = rows.find((r) => r.nodeId === expanded)
+  const managed = nodes.filter((n) => n.status !== 'retired' && rows.some((r) => r.nodeId === n.id))
+  const unpublishAvailable =
+    !!data &&
+    (data.enabled ||
+      rows.some(
+        (r) =>
+          r.desiredPresent ||
+          ((r.appliedPresent || r.unconfirmed) &&
+            r.applyError &&
+            r.attemptedRevision === r.desiredRevision),
+      ))
+  const refresh = () => {
+    saved()
+    reload()
+  }
+  return (
+    <Sheet title={site.name + ' · 部署与下线'} close={close}>
+      <Panel title="已保存的草稿">
+        <Details
+          items={[
+            ['配置状态', data ? (data.enabled ? '已启用' : '已停用') : '—'],
+            [
+              '分配的 Worker',
+              data
+                ? rows
+                    .filter((r) => r.assigned)
+                    .map((r) => r.nodeName)
+                    .join('、') || '未分配'
+                : '—',
+            ],
+            ['域名', site.domains.join('、')],
+          ]}
+        />
+      </Panel>
+      <Panel
+        title="逐节点部署"
+        tools={
+          <>
+            <Refresh click={reload} loading={loading} />
+            <Button disabled={!managed.length} onClick={() => setAction('publish')}>
+              发布节点配置
+            </Button>
+          </>
+        }
+        flush
+      >
+        <ErrorBox error={error} />
+        <Grid
+          rows={rows}
+          rowKey={(r) => r.nodeId}
+          empty={loading ? '正在读取部署状态' : '暂无分配或运行此服务的节点'}
+          columns={[
+            {
+              title: 'Worker',
+              cell: (r) => (
+                <>
+                  <LinkButton onClick={() => setExpanded(r.nodeId)}>{r.nodeName}</LinkButton>
+                  <small className="subline">
+                    {stateNames[r.nodeStatus] || r.nodeStatus} · {r.assigned ? '已分配' : '未分配'}
+                  </small>
+                </>
+              ),
+            },
+            {
+              title: '发布目标',
+              cell: (r) => (
+                <>
+                  {revisionText(r.desiredRevision, r.desiredPresent)}
+                  {r.desiredPresent && !r.draftMatchesDesired && (
+                    <small className="subline">与当前草稿有差异</small>
+                  )}
+                </>
+              ),
+            },
+            {
+              title: '最近生效回报',
+              cell: (r) => (
+                <>
+                  {revisionText(r.appliedRevision, r.appliedPresent)}
+                  {r.unconfirmed && <small className="subline">实际状态待确认</small>}
+                </>
+              ),
+            },
+            {
+              title: '部署状态',
+              cell: (r) => (
+                <>
+                  <Chip
+                    tone={
+                      r.applyError || r.draftError
+                        ? 'bad'
+                        : r.status === 'applied'
+                          ? 'good'
+                          : r.status === 'not-active'
+                            ? 'neutral'
+                            : 'warn'
+                    }
+                  >
+                    {names[r.status] || r.status}
+                  </Chip>
+                  {(r.applyError || r.draftError) && (
+                    <small className="subline danger-text">{r.applyError || r.draftError}</small>
+                  )}
+                </>
+              ),
+            },
+          ]}
+        />
+      </Panel>
+      {selected && (
+        <Panel
+          title={selected.nodeName + ' · 配置内容'}
+          tools={<LinkButton onClick={() => setExpanded('')}>收起</LinkButton>}
+        >
+          <div className="stack">
+            <Config title={'发布目标 ' + rev(selected.desiredRevision)} site={selected.desiredSite} />
+            <Config
+              title={'最近生效回报 ' + rev(selected.appliedRevision)}
+              site={selected.appliedSite}
+            />
+          </div>
+        </Panel>
+      )}
+      <Panel title="下线与删除">
+        <div className="stack">
+          <p className="hint">
+            下线会停用服务并向已发布节点下发移除配置。Master 收到移除回报后，可删除草稿。
+          </p>
+          {!!data?.blockers?.length && (
+            <div className="note">
+              <strong>删除前还需处理</strong>
+              <ul>
+                {data.blockers.map((b) => (
+                  <li key={b}>{b}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <div className="actions">
+            <Button disabled={!unpublishAvailable || !!error} onClick={() => setAction('unpublish')}>
+              {data?.enabled ? '下线服务' : '下发移除配置'}
+            </Button>
+            <Button
+              status="danger"
+              disabled={!data?.canDelete || !!error}
+              onClick={() => setAction('delete')}
+            >
+              删除服务
+            </Button>
+          </div>
+        </div>
+      </Panel>
+      {action === 'publish' && (
+        <PublishDialog
+          nodes={managed}
+          preselected={rows.filter((r) => r.assigned).map((r) => r.nodeId)}
+          close={() => setAction(undefined)}
+          saved={refresh}
+        />
+      )}
+      {action === 'unpublish' && (
+        <FormDialog
+          title={'下线 ' + site.name}
+          ok="停用并下发移除"
+          close={() => setAction(undefined)}
+          submit={async () => {
+            const result = await request<{ revisions: Record<string, number> }>(
+              path + '/unpublish',
+              'POST',
+              {},
+            )
+            setAction(undefined)
+            refresh()
+            Message.success(
+              Object.keys(result.revisions || {}).length
+                ? '已创建移除版本，请核对各节点的生效回报'
+                : '服务草稿已停用',
+            )
+          }}
+        >
+          <p>从所有包含此服务的目标配置中移除「{site.name}」。节点应用新版本后将停止承接此服务。</p>
+        </FormDialog>
+      )}
+      {action === 'delete' && (
+        <FormDialog
+          title="删除服务草稿"
+          ok="确认删除"
+          close={() => setAction(undefined)}
+          submit={async () => {
+            await request(path, 'DELETE')
+            saved()
+            close()
+          }}
+        >
+          <p>确认删除「{site.name}」？Master 会再次核对节点目标配置、实际回报和其他引用。</p>
+        </FormDialog>
+      )}
+    </Sheet>
+  )
+}

@@ -53,7 +53,9 @@ function Create({
   saved: () => void
 }) {
   const [source, setSource] = useState(
-      () => new URLSearchParams(location.hash.split('?')[1]).get('source') || '',
+      () =>
+        nodes.find((n) => n.id === new URLSearchParams(location.hash.split('?')[1]).get('source'))?.id ||
+        '',
     ),
     [target, setTarget] = useState(''),
     [local, setLocal] = useState(false)
@@ -184,7 +186,7 @@ export default function Migrations() {
       </Panel>
       {create && (
         <Create
-          nodes={data?.nodes || []}
+          nodes={data?.nodes.filter((n) => n.status !== 'retired') || []}
           sites={data?.sites || []}
           close={() => setCreate(false)}
           saved={reload}

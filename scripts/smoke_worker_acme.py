@@ -23,7 +23,8 @@ from smoke import Upstream, diagnostic_logs, end_process, end_worker, free_ports
 
 def verify_namespace():
     mapping = pathlib.Path("/proc/self/uid_map").read_text().split()
-    if os.geteuid() != 0 or len(mapping) != 3 or mapping[0] != "0" or mapping[1] == "0" or mapping[2] != "1":
+    if (len(mapping) != 3 or mapping[0] != str(os.geteuid()) or mapping[0] == mapping[1]
+            or mapping[2] != "1" or [name for _, name in socket.if_nameindex()] != ["lo"]):
         raise RuntimeError("execute this fixture with an isolated `unshare -Urn` user/network namespace")
     with socket.socket() as port:
         port.bind(("127.0.0.2", 80))

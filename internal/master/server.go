@@ -31,22 +31,23 @@ type Options struct {
 	UI           http.Handler
 }
 type Server struct {
-	wechat   *wechatLogin
-	db       *sql.DB
-	opts     Options
-	mux      *http.ServeMux
-	ctx      context.Context
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
-	loginMu  sync.Mutex
-	attempts map[string]attempt
-	logMu    sync.Mutex
-	logs     map[string]*logJob
-	nodeMu   sync.Mutex
-	watch    map[string]chan struct{}
-	dnsMu    sync.Mutex
-	issueMu  sync.Mutex
-	issuing  map[string]bool
+	wechat       *wechatLogin
+	db           *sql.DB
+	opts         Options
+	mux          *http.ServeMux
+	ctx          context.Context
+	cancel       context.CancelFunc
+	wg           sync.WaitGroup
+	loginMu      sync.Mutex
+	attempts     map[string]attempt
+	logMu        sync.Mutex
+	logs         map[string]*logJob
+	nodeMu       sync.Mutex
+	watch        map[string]chan struct{}
+	dnsMu        sync.Mutex
+	issueMu      sync.Mutex
+	issuing      map[string]bool
+	deliveryWake chan struct{}
 }
 type attempt struct {
 	count int
@@ -85,6 +86,7 @@ func New(opts Options) (*Server, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{wechat: wechat, db: db, opts: opts, mux: http.NewServeMux(), ctx: ctx, cancel: cancel, attempts: map[string]attempt{}, logs: map[string]*logJob{}, watch: map[string]chan struct{}{}, issuing: map[string]bool{}}
+	s.deliveryWake = make(chan struct{}, 1)
 	if err := s.bootstrap(); err != nil {
 		cancel()
 		db.Close()
@@ -93,6 +95,7 @@ func New(opts Options) (*Server, error) {
 	s.opts.Password = ""
 	s.routes()
 	s.startBackground()
+	s.startNotificationOutbox()
 	return s, nil
 }
 func (s *Server) Close() error                                     { s.cancel(); s.wg.Wait(); return s.db.Close() }

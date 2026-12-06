@@ -157,12 +157,14 @@ export function FormDialog({
   submit,
   children,
   ok = '保存',
+  disabled = false,
   wide = false,
 }: {
   title: string
   close: () => void
   submit: () => Promise<void>
   children: ReactNode
+  disabled?: boolean
   ok?: string
   wide?: boolean
 }) {
@@ -171,7 +173,7 @@ export function FormDialog({
   const id = useId()
   async function onSubmit(e: FormEvent) {
     e.preventDefault()
-    if (busy) return
+    if (busy || disabled) return
     setBusy(true)
     setError('')
     try {
@@ -196,7 +198,7 @@ export function FormDialog({
           <Button disabled={busy} onClick={close}>
             取消
           </Button>
-          <Button type="primary" htmlType="submit" form={id} loading={busy}>
+          <Button type="primary" htmlType="submit" form={id} loading={busy} disabled={disabled}>
             {ok}
           </Button>
         </div>

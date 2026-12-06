@@ -84,6 +84,8 @@ func usableCert(c certRecord, hosts []string) error {
 	return nil
 }
 func (s *Server) certificateRoutes() {
+	s.route("GET /api/certificates/{id}/deployments", true, s.certificateDeployments)
+	s.route("POST /api/certificates/{id}/sync", true, s.syncIssuedCertificate)
 	s.route("GET /api/certificates", true, func(http.ResponseWriter, *http.Request) (any, error) {
 		cs, e := list[certRecord](s.db, "certificate")
 		for i := range cs {

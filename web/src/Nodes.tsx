@@ -8,6 +8,7 @@ import type { Join, NodeRow, Site } from './models'
 
 export default function Nodes() {
   const [view, setView] = useState<'worker' | 'machine'>('worker'),
+    [scope, setScope] = useState('active'),
     [search, setSearch] = useState(''),
     [focus, setFocus] = useState(''),
     [edit, setEdit] = useState<NodeRow | null>(),
@@ -24,9 +25,13 @@ export default function Nodes() {
     7000,
   )
   const nodes =
-    data?.nodes.filter((n) =>
-      [n.name, n.hostname, n.address, n.id].some((t) => t?.toLowerCase().includes(search.toLowerCase())),
-    ) || []
+    data?.nodes
+      .filter((n) => (scope === 'retired') === (n.status === 'retired'))
+      .filter((n) =>
+        [n.name, n.hostname, n.address, n.id].some((t) =>
+          t?.toLowerCase().includes(search.toLowerCase()),
+        ),
+      ) || []
   const focused = data?.nodes.find((n) => n.id === focus),
     groups = Object.values(
       nodes.reduce<Record<string, NodeRow[]>>((o, n) => {
@@ -57,6 +62,10 @@ export default function Nodes() {
         }
       >
         <div className="toolbar">
+          <select aria-label="节点使用状态" value={scope} onChange={(e) => setScope(e.target.value)}>
+            <option value="active">在用节点</option>
+            <option value="retired">退役记录</option>
+          </select>
           <input
             aria-label="搜索节点"
             placeholder="搜索名称、主机或地址"
@@ -89,7 +98,7 @@ export default function Nodes() {
                 cell: (n) => (
                   <div className="actions">
                     <LinkButton onClick={() => setFocus(n.id)}>详情</LinkButton>
-                    <LinkButton onClick={() => setEdit(n)}>编辑</LinkButton>
+                    {n.status !== 'retired' && <LinkButton onClick={() => setEdit(n)}>编辑</LinkButton>}
                   </div>
                 ),
               },

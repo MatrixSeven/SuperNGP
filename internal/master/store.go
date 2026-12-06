@@ -64,6 +64,8 @@ func openStore(dir string) (*sql.DB, error) {
 		CREATE TABLE IF NOT EXISTS notices (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, created INTEGER NOT NULL, body BLOB NOT NULL);
 		CREATE INDEX IF NOT EXISTS notice_key ON notices(key,created);
 		CREATE TABLE IF NOT EXISTS deliveries (id INTEGER PRIMARY KEY AUTOINCREMENT, created INTEGER NOT NULL, body BLOB NOT NULL);
+		CREATE TABLE IF NOT EXISTS notification_outbox (id TEXT PRIMARY KEY, event_id TEXT NOT NULL, channel TEXT NOT NULL, created INTEGER NOT NULL, next_at INTEGER NOT NULL, body BLOB NOT NULL, UNIQUE(event_id, channel));
+		CREATE INDEX IF NOT EXISTS notification_outbox_due ON notification_outbox(next_at);
 	`)
 	if err != nil {
 		db.Close()

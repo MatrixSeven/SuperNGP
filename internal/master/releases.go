@@ -137,7 +137,7 @@ func (s *Server) targetRelease(_ http.ResponseWriter, r *http.Request) (any, err
 	node := r.PathValue("id")
 	var result Node
 	err := transaction(s.db, func(tx *sql.Tx) error {
-		n, e := load[Node](tx, "node", node)
+		n, e := activeNode(tx, node)
 		if e != nil {
 			return e
 		}

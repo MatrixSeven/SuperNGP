@@ -20,6 +20,54 @@ export const defaultAcme = (): AcmeOptions => ({
   domainId: '',
   staging: true,
 })
+export function IngressFields({
+  nodes,
+  ids,
+  change,
+  inferredIds,
+}: {
+  nodes: NodeRow[]
+  ids: string[]
+  change: (ids: string[]) => void
+  inferredIds: string[]
+}) {
+  return (
+    <section className="form-block stack">
+      <h3>HTTP-01 公网入口 Worker</h3>
+      <p className="hint">
+        选中域名解析或负载均衡可能命中的所有公网 80 端口入口，可包含独立验证节点。至少一台入口 Worker
+        需要上报 ACME 签发能力，由它向 Master 回传证书。
+      </p>
+      <div className="checks">
+        {nodes
+          .filter((n) => n.status !== 'retired')
+          .map((n) => (
+            <label className="check" key={n.id}>
+              <input
+                type="checkbox"
+                disabled={n.status === 'pending'}
+                checked={ids.includes(n.id)}
+                onChange={(e) =>
+                  change(e.target.checked ? [...ids, n.id] : ids.filter((id) => id !== n.id))
+                }
+              />
+              {n.name}
+              <NodeStatus node={n} />
+              {n.capabilities?.includes('acme-http01') && <small>可签发</small>}
+            </label>
+          ))}
+      </div>
+      {!ids.length && (
+        <small className="hint">
+          {inferredIds.length
+            ? '留空将采用域名匹配的服务入口 · ' +
+              inferredIds.map((id) => nodes.find((n) => n.id === id)?.name || id).join('、')
+            : '独立域名没有服务绑定时，须指定至少一台已接入的 Worker。'}
+        </small>
+      )}
+    </section>
+  )
+}
 export function AcmeFields({
   value,
   change,
@@ -79,43 +127,12 @@ export function AcmeFields({
           </select>
         </Field>
       ) : (
-        <section className="form-block stack">
-          <h3>HTTP-01 公网入口 Worker</h3>
-          <p className="hint">
-            选中域名解析或负载均衡可能命中的所有公网 80 端口入口，可包含独立验证节点。至少一台入口 Worker
-            需要上报 ACME 签发能力，由它向 Master 回传证书。
-          </p>
-          <div className="checks">
-            {nodes.map((n) => (
-              <label className="check" key={n.id}>
-                <input
-                  type="checkbox"
-                  disabled={n.status === 'pending'}
-                  checked={!!value.http01NodeIds?.includes(n.id)}
-                  onChange={(e) =>
-                    change({
-                      ...value,
-                      http01NodeIds: e.target.checked
-                        ? [...(value.http01NodeIds || []), n.id]
-                        : (value.http01NodeIds || []).filter((id) => id !== n.id),
-                    })
-                  }
-                />
-                {n.name}
-                <NodeStatus node={n} />
-                {n.capabilities?.includes('acme-http01') && <small>可签发</small>}
-              </label>
-            ))}
-          </div>
-          {!value.http01NodeIds?.length && (
-            <small className="hint">
-              {inferredIds.length
-                ? '留空将采用域名匹配的服务入口 · ' +
-                  inferredIds.map((id) => nodes.find((n) => n.id === id)?.name || id).join('、')
-                : '独立域名没有服务绑定时，须指定至少一台已接入的 Worker。'}
-            </small>
-          )}
-        </section>
+        <IngressFields
+          nodes={nodes}
+          ids={value.http01NodeIds || []}
+          change={(ids) => change({ ...value, http01NodeIds: ids })}
+          inferredIds={inferredIds}
+        />
       )}
       <Field label="签发环境">
         <select

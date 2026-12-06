@@ -17,7 +17,12 @@ import {
 import type { Join, NodeRow, Site } from './models'
 
 export const rev = (n?: number) => (n ? '#' + n : '—')
-export const stateNames: Record<string, string> = { online: '在线', offline: '离线', pending: '待接入' }
+export const stateNames: Record<string, string> = {
+  online: '在线',
+  offline: '离线',
+  pending: '待接入',
+  retired: '已退役',
+}
 export function NodeStatus({ node }: { node: NodeRow }) {
   return (
     <Chip tone={node.status === 'online' ? 'good' : node.status === 'pending' ? 'warn' : 'neutral'}>
@@ -159,9 +164,64 @@ export function PublishDialog({
         Message.success('已创建目标版本，请查看节点生效回报')
       }}
     >
-      <p className="hint">为选中节点生成配置快照。Worker 收到新版本后先校验配置，再启动或重载 Nginx。</p>
+      <p className="hint">
+        发布将包含选中节点的所有配置草稿。Worker 收到新版本后先校验配置，再启动或重载 Nginx。
+      </p>
       <h3>目标 Worker</h3>
       <NodeChecks nodes={nodes} value={ids} change={setIds} />
+    </FormDialog>
+  )
+}
+function RetirementDialog({
+  node,
+  close,
+  saved,
+}: {
+  node: NodeRow
+  close: () => void
+  saved: () => void
+}) {
+  const path = '/nodes/' + ident(node.id)
+  const { data, error, loading, reload } = useResource(
+    (s) =>
+      request<{ canRetire: boolean; retired: boolean; blockers: string[] }>(
+        path + '/retirement',
+        'GET',
+        undefined,
+        s,
+      ),
+    [node.id],
+    5000,
+  )
+  return (
+    <FormDialog
+      title={'退役 ' + node.name}
+      ok="确认退役"
+      disabled={!data?.canRetire || !!error || data.retired}
+      close={close}
+      submit={async () => {
+        await request(path + '/retire', 'POST', {})
+        saved()
+        Message.success('Worker 已退役，可在退役记录中查看')
+      }}
+    >
+      <p>退役后将撤销此 Worker 的接入身份，并保留节点和版本历史。请先在机器上停止 Worker 进程。</p>
+      <ErrorBox error={error} />
+      {data?.blockers?.length ? (
+        <div className="note">
+          <strong>退役前还需处理</strong>
+          <ul>
+            {data.blockers.map((b) => (
+              <li key={b}>{b}</li>
+            ))}
+          </ul>
+        </div>
+      ) : data?.canRetire ? (
+        <p>已通过配置和运行状态检查，可以退役。</p>
+      ) : null}
+      <div className="actions">
+        <Refresh click={reload} loading={loading} />
+      </div>
     </FormDialog>
   )
 }
@@ -179,6 +239,8 @@ export function NodeSheet({
   const [preview, setPreview] = useState(false),
     [rollback, setRollback] = useState<number>(),
     [publish, setPublish] = useState(false)
+  const [retire, setRetire] = useState(false)
+  const retired = node.status === 'retired'
   const [rejoin, setRejoin] = useState(false),
     [join, setJoin] = useState<Join>()
   const history = useResource(
@@ -212,6 +274,7 @@ export function NodeSheet({
             ['机器 / 地址', [node.hostname, node.address].filter(Boolean).join(' · ') || '—'],
             ['平台', [node.os, node.arch].filter(Boolean).join(' / ') || '—'],
             ['最近心跳', time(node.lastSeen)],
+            ...(retired ? [['退役时间', time(node.retiredAt)] as [string, string]] : []),
             ['Worker / Nginx', [node.version, node.nginxVersion].filter(Boolean).join(' / ') || '—'],
             [
               'Worker 能力',
@@ -255,39 +318,43 @@ export function NodeSheet({
             ['请求 / 秒', node.status === 'online' ? fmt(node.requestsPerSecond, 2) : '—'],
           ]}
         />
-        <div className="actions gap-top">
-          <a className="link-button" href={'#logs?node=' + ident(node.id)}>
-            查看节点日志
-          </a>
-          <a className="link-button" href={'#releases?node=' + ident(node.id)}>
-            升级此 Worker
-          </a>
-          <a className="link-button" href={'#migrations?source=' + ident(node.id)}>
-            从此节点迁移
-          </a>
-        </div>
-      </Panel>
-      <Panel
-        title="配置发布"
-        tools={
-          <Button type="primary" onClick={() => setPublish(true)}>
-            发布到此节点
-          </Button>
-        }
-      >
-        <div className="actions">
-          <Button onClick={() => setPreview((v) => !v)}>
-            {preview ? '收起配置预览' : '查看待发布配置'}
-          </Button>
-          <Button onClick={() => setRejoin(true)}>重新生成接入命令</Button>
-        </div>
-        {preview && (
-          <>
-            <ErrorBox error={config.error} />
-            <pre>{config.data ? config.data.config : config.loading ? '正在生成预览…' : ''}</pre>
-          </>
+        {!retired && (
+          <div className="actions gap-top">
+            <a className="link-button" href={'#logs?node=' + ident(node.id)}>
+              查看节点日志
+            </a>
+            <a className="link-button" href={'#releases?node=' + ident(node.id)}>
+              升级此 Worker
+            </a>
+            <a className="link-button" href={'#migrations?source=' + ident(node.id)}>
+              从此节点迁移
+            </a>
+          </div>
         )}
       </Panel>
+      {!retired && (
+        <Panel
+          title="配置发布"
+          tools={
+            <Button type="primary" onClick={() => setPublish(true)}>
+              发布到此节点
+            </Button>
+          }
+        >
+          <div className="actions">
+            <Button onClick={() => setPreview((v) => !v)}>
+              {preview ? '收起配置预览' : '查看待发布配置'}
+            </Button>
+            <Button onClick={() => setRejoin(true)}>重新生成接入命令</Button>
+          </div>
+          {preview && (
+            <>
+              <ErrorBox error={config.error} />
+              <pre>{config.data ? config.data.config : config.loading ? '正在生成预览…' : ''}</pre>
+            </>
+          )}
+        </Panel>
+      )}
       <Panel
         title="配置版本历史"
         tools={<Refresh click={history.reload} loading={history.loading} />}
@@ -309,11 +376,33 @@ export function NodeSheet({
             },
             {
               title: '操作',
-              cell: (r) => <LinkButton onClick={() => setRollback(r.revision)}>回退至此版</LinkButton>,
+              cell: (r) =>
+                retired ? (
+                  '—'
+                ) : (
+                  <LinkButton onClick={() => setRollback(r.revision)}>回退至此版</LinkButton>
+                ),
             },
           ]}
         />
       </Panel>
+      {!retired && (
+        <Panel title="节点退役">
+          <Button status="danger" onClick={() => setRetire(true)}>
+            检查退役条件
+          </Button>
+        </Panel>
+      )}
+      {retire && (
+        <RetirementDialog
+          node={node}
+          close={() => setRetire(false)}
+          saved={() => {
+            saved()
+            close()
+          }}
+        />
+      )}
       {rollback !== undefined && (
         <FormDialog
           title={'回退至 ' + rev(rollback)}

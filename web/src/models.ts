@@ -28,6 +28,7 @@ export interface NodeRow {
   appliedRevision: number
   attemptedRevision: number
   applyError: string
+  retiredAt?: string
   lastSeen: string
   releaseId?: string
   expectedVersion?: string
@@ -38,6 +39,7 @@ export interface NodeRow {
 }
 export interface Route {
   type?: 'proxy' | 'static'
+  staticPath?: string
   staticPaths?: Record<string, string>
   index?: string
   spaFallback?: boolean

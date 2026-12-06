@@ -21,6 +21,7 @@ import { NodeChecks, NodeSheet, PublishDialog, Revisions } from './node-ui'
 import UpstreamForm, { algorithms, nodeName, scopeLabel, usable } from './upstream-editor'
 import { RouteEditor } from './route-editor'
 import { ServiceCertificate } from './acme-form'
+import ServiceDeployments from './ServiceDeployments'
 
 function SiteForm({
   initial,
@@ -229,6 +230,7 @@ export default function Services() {
   const [tab, setTab] = useState<'sites' | 'upstreams' | 'publish'>('sites'),
     [site, setSite] = useState<Site>(),
     [issue, setIssue] = useState<Site>(),
+    [deployed, setDeployed] = useState(''),
     [workerFilter, setWorkerFilter] = useState(''),
     [group, setGroup] = useState<Upstream>(),
     [publish, setPublish] = useState(false),
@@ -248,10 +250,11 @@ export default function Services() {
     [],
     12000,
   )
-  const nodes = data?.nodes || [],
+  const nodes = (data?.nodes || []).filter((n) => n.status !== 'retired'),
     services = data?.sites || [],
     upstreams = data?.groups || [],
-    focused = nodes.find((n) => n.id === focus)
+    focused = nodes.find((n) => n.id === focus),
+    selectedService = services.find((s) => s.id === deployed)
   return (
     <>
       <Heading title="服务与路由" description="管理 HTTP 代理、静态目录、证书和服务使用的上游组。">
@@ -331,7 +334,7 @@ export default function Services() {
                 ),
               },
               {
-                title: '状态',
+                title: '草稿状态',
                 cell: (s) => (
                   <Chip tone={s.enabled ? 'good' : 'neutral'}>{s.enabled ? '启用' : '停用'}</Chip>
                 ),
@@ -402,11 +405,7 @@ export default function Services() {
                   <div className="actions">
                     <LinkButton onClick={() => setSite(s)}>编辑</LinkButton>
                     <LinkButton onClick={() => setIssue(s)}>自动申请证书</LinkButton>
-                    <LinkButton
-                      onClick={() => setDel({ path: '/services/' + ident(s.id), name: s.name })}
-                    >
-                      删除
-                    </LinkButton>
+                    <LinkButton onClick={() => setDeployed(s.id)}>部署与下线</LinkButton>
                   </div>
                 ),
               },
@@ -471,6 +470,14 @@ export default function Services() {
             ]}
           />
         </Panel>
+      )}
+      {selectedService && (
+        <ServiceDeployments
+          site={selectedService}
+          nodes={nodes}
+          close={() => setDeployed('')}
+          saved={reload}
+        />
       )}
       {site && (
         <SiteForm

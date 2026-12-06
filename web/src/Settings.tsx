@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Button, Message } from '@arco-design/web-react'
-import { message, request, time, useResource } from './api'
+import { ident, message, request, time, useResource } from './api'
 import {
   Chip,
   Details,
@@ -9,6 +9,7 @@ import {
   FormDialog,
   Grid,
   Heading,
+  LinkButton,
   Panel,
   Refresh,
   Segments,
@@ -28,12 +29,41 @@ interface Event {
 }
 interface Delivery {
   id: string
+  state?: string
+  attempt?: number
+  nextAttemptAt?: string
+  canRetry?: boolean
   eventId: string
   channel: string
   time: string
   ok: boolean
   status: number
   error: string
+}
+const deliveryStateNames: Record<string, string> = {
+  pending: '等待投递',
+  retrying: '等待自动重试',
+  delivered: '已送达',
+  failed: '投递失败',
+  cancelled: '已取消',
+}
+function DeliveryState({ receipt }: { receipt: Delivery }) {
+  const state = receipt.state || (receipt.ok ? 'delivered' : 'failed')
+  return (
+    <Chip
+      tone={
+        state === 'delivered'
+          ? 'good'
+          : state === 'failed'
+            ? 'bad'
+            : state === 'cancelled'
+              ? 'neutral'
+              : 'warn'
+      }
+    >
+      {deliveryStateNames[state] || state}
+    </Chip>
+  )
 }
 function Editor({ current, close, saved }: { current: Settings; close: () => void; saved: () => void }) {
   const [enabled, setEnabled] = useState(current.enabled),
@@ -115,6 +145,7 @@ function Editor({ current, close, saved }: { current: Settings; close: () => voi
 }
 export default function SettingsPage() {
   const [retention, setRetention] = useState<number>(),
+    [retry, setRetry] = useState<Delivery>(),
     [edit, setEdit] = useState(false),
     [testing, setTesting] = useState(''),
     [testError, setTestError] = useState(''),
@@ -130,7 +161,7 @@ export default function SettingsPage() {
       return { settings, events, deliveries, retention }
     },
     [],
-    15000,
+    7000,
   )
   async function test(channel: 'webhook' | 'bark') {
     if (testing) return
@@ -267,14 +298,36 @@ export default function SettingsPage() {
               { title: '渠道', cell: (r) => r.channel },
               {
                 title: '结果',
-                cell: (r) => <Chip tone={r.ok ? 'good' : 'bad'}>{r.ok ? '已送达' : '失败'}</Chip>,
+                cell: (r) => <DeliveryState receipt={r} />,
               },
               { title: 'HTTP', cell: (r) => r.status || '—' },
+              { title: '尝试次数', cell: (r) => r.attempt ?? (r.state === 'pending' ? 0 : '—') },
+              { title: '下次尝试', cell: (r) => time(r.nextAttemptAt) },
               { title: '原因', cell: (r) => r.error || '—' },
+              {
+                title: '操作',
+                cell: (r) =>
+                  r.canRetry ? <LinkButton onClick={() => setRetry(r)}>重新投递</LinkButton> : '—',
+              },
             ]}
           />
         )}
       </Panel>
+      {retry && (
+        <FormDialog
+          title="重新投递告警"
+          ok="加入投递队列"
+          close={() => setRetry(undefined)}
+          submit={async () => {
+            await request('/deliveries/' + ident(retry.id) + '/retry', 'POST', {})
+            setRetry(undefined)
+            reload()
+            Message.success('已加入投递队列')
+          }}
+        >
+          <p>使用当前配置的 {retry.channel} 渠道重新发送这条告警。接收方可能会收到重复通知。</p>
+        </FormDialog>
+      )}
       {edit && data && <Editor current={data.settings} saved={reload} close={() => setEdit(false)} />}
     </>
   )

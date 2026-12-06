@@ -35,9 +35,7 @@ func (s *Server) configRoutes() {
 		s.route(method+" /api/services"+suffix, true, s.saveSite)
 		s.route(method+" /api/upstreams"+suffix, true, s.saveUpstream)
 	}
-	s.route("DELETE /api/services/{id}", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
-		return ok(), remove(s.db, "site", r.PathValue("id"))
-	})
+	s.lifecycleRoutes()
 	s.route("DELETE /api/upstreams/{id}", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return ok(), transaction(s.db, func(tx *sql.Tx) error {
 			sites, err := list[protocol.Site](tx, "site")
@@ -135,8 +133,8 @@ func (s *Server) saveSite(_ http.ResponseWriter, r *http.Request) (any, error) {
 			return e
 		}
 		for _, n := range site.NodeIDs {
-			if _, e := load[Node](tx, "node", n); e != nil {
-				return problem(400, "节点不存在")
+			if _, e := mappingNode(tx, n); e != nil {
+				return e
 			}
 		}
 		for i, d := range site.Domains {
@@ -196,7 +194,7 @@ func buildSnapshot(db queryer, node string, include func(protocol.Site) bool) (p
 	if err != nil {
 		return snap, err
 	}
-	n, err := load[Node](db, "node", node)
+	n, err := activeNode(db, node)
 	if err != nil {
 		return snap, err
 	}
@@ -344,6 +342,13 @@ func (s *Server) rollback(_ http.ResponseWriter, r *http.Request) (any, error) {
 		snap, e := revision(tx, node, in.Revision)
 		if e != nil {
 			return e
+		}
+		for _, site := range snap.Sites {
+			if _, err := load[protocol.Site](tx, "site", site.ID); errors.Is(err, sql.ErrNoRows) {
+				return problem(409, "历史版本含已删除的服务 %s，无法回退到该版本", site.Name)
+			} else if err != nil {
+				return err
+			}
 		}
 		if e = checkCapabilities(n, snap); e != nil {
 			return e

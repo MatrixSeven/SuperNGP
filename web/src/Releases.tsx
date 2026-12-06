@@ -173,11 +173,13 @@ export default function Releases() {
         tools={
           <select aria-label="筛选兼容节点" value={target} onChange={(e) => setTarget(e.target.value)}>
             <option value="">全部平台版本</option>
-            {data?.nodes.map((n) => (
-              <option key={n.id} value={n.id}>
-                {n.name} · {n.os || '平台未知'}
-              </option>
-            ))}
+            {data?.nodes
+              .filter((n) => n.status !== 'retired')
+              .map((n) => (
+                <option key={n.id} value={n.id}>
+                  {n.name} · {n.os || '平台未知'}
+                </option>
+              ))}
           </select>
         }
         flush
@@ -254,7 +256,7 @@ export default function Releases() {
       {rollout && (
         <Rollout
           rel={rollout}
-          nodes={data?.nodes || []}
+          nodes={data?.nodes.filter((n) => n.status !== 'retired') || []}
           close={() => setRollout(undefined)}
           saved={reload}
         />

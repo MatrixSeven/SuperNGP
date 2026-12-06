@@ -7,11 +7,11 @@
 在开发机安装 Go 1.26 或更新版本、Node.js 与 npm。`make build` 生成宿主平台二进制，`make release` 交叉构建 Linux、Windows 的 amd64 与 arm64 并输出 `SHA256SUMS`。管理页面内嵌在发行版 Master 中。
 
 ```sh
-make release VERSION=v1.2.0
-./bin/v1.2.0/master-linux-amd64 \
+make release VERSION=v1.3.0
+./bin/v1.3.0/master-linux-amd64 \
   --listen 127.0.0.1:8080 \
   --data-dir ./data/master \
-  --artifacts-dir ./bin/v1.2.0
+  --artifacts-dir ./bin/v1.3.0
 ```
 
 打开 `http://127.0.0.1:8080`。首次启动默认账号 `admin`，随机密码保存在 Master 数据目录的 `initial-admin-password`。也可首次启动前由主管服务使用 `SUPER_NGP_ADMIN_PASSWORD` 提供密码。数据目录应由 Master 的专用系统身份读写。
@@ -52,11 +52,14 @@ Master 可用专用的应用接入微信扫码与微信内授权。为 Master �
 
 - **证书**。站点支持自动申请并部署，证书页也支持单独申请或导入。HTTP-01 由入口 Worker 发起 ACME 请求，签发后将证书回传 Master。选择域名解析或负载均衡实际命中的所有公网 80 端口入口，这组 Worker 可与最终 HTTPS 部署节点不同。省略入口时按站点推断。DNS-01 由 Master 使用阿里云云解析或腾讯云 DNSPod，适合有 DNS API 或使用泛域名时。签发和续签后 Master 自动向绑定服务的 Worker 发布并重载，节点页显示实际生效版本和 TLS 探测结果。HTTP-01 需要至少一台入口 Worker 已升级至 v1.2.0。
 - **独立 SSL 监控和通知**。填写具体域名或 IP、端口和到期阈值。启用后定期探测，可立即检查。面板显示实际证书的过期日期、颁发者、信任结果和探测状态。在「告警与设置」保存 Bark 或 Webhook 地址后，可分别发送测试并查看投递状态。
+- **核对证书生效**。证书详情展示 Master 最新指纹、Worker 目标和 Worker 已加载指纹，可对照过期日期和最近的真实 TLS 探测。配置回退后想保留当前站点规则并恢复新版证书时，可从这里重新同步该证书。
+- **告警重试**。网络中断、429、5xx 等临时失败会退避重试。队列可在 Master 重启后恢复；手动处理好接收端后，可重试带入口的终态告警。Webhook 使用稳定的 `Idempotency-Key`，接收端可据此去重。
 - **上游与静态目录**。共享组通过站点绑定到任意 Worker，专属组需要配置适用节点，可逐节点覆盖后端。本地静态目录按 Worker 映射到站点 URL，访问 `/assets/` 等非根目录时使用带末尾斜杠的前缀。目录文件由目标机管理。Linux 静态文件开启 Nginx 符号链接限制，Windows 检查目录内已存在的重解析点，运行期间应由管理员管理文件树。
 - **协议**。代理路由可选择普通 HTTP、WebSocket 或 SSE。SSE 默认读超时 3600 秒，可覆盖。HTTP/2 作用于客户端到 Worker 的 HTTPS 连接，需 Worker 广告能力。Nginx 要支持 `http2 on`，版本至少为 1.25.1 且编译了 HTTP/2 模块。[Nginx HTTP/2](https://nginx.org/en/docs/http/ngx_http_v2_module.html#http2)
 - **迁移**。选择源 Worker 和新 Worker，生成目标修订，等待生效并通过探测后，提交绑定迁移。随后在解析页或入口负载均衡切换流量，确认后退役源配置。旧机损坏时依然可以用 Master 存储的配置派发给新节点。
+- **服务下线与 Worker 退役**。服务列表可查看并撤下指定服务，等节点确认撤下后再删除其记录。其他站点继续运行已发布配置。Worker 退役入口显示尚在运行的站点、签发任务和配置引用等阻塞信息。校验通过后撤销连接凭据并保留历史。
 - **Worker 升级**。在「版本与升级」上传目标平台的 Worker 二进制，版本号与该二进制 `version` 输出一致，然后选择目标节点。Worker 下载并验证签名和摘要，启动候选进程，成功后回报版本。Nginx 仍由现有实例服务。确认一个节点升级成功后可继续发布给其他节点。
-- **日志和统计**。日志可按 Worker、服务、类型、关键字、状态码查阅。为每个日志文件设置大小和保留份数，设置后通过配置发布到 Worker。指标保留默认 7 天，可配置为 1–90 天。统计按 Worker、机器或服务聚合，可导出 CSV。
+- **日志和统计**。日志可按 Worker、服务、类型、关键字、状态码查阅。为每个日志文件设置大小和保留份数，设置后通过配置发布到 Worker。Worker 持久化尚未确认的样本，重连后回补。指标保留默认 7 天，可配置为 1–90 天。统计按 Worker、机器或服务聚合，可导出 CSV。
 - **备份**。借助 SQLite 在线备份命令备份 `master.db`，或停掉 Master 后复制整个数据目录。ACME 账号目录与发行文件也在目录内。备份包含凭据、私钥和升级签名密钥，应按 Master 数据目录同等级存放。Worker 数据目录包含它的身份和本地已生效版本，换机器通过面板迁移配置并生成新身份。
 
 Linux 推荐在已支持的发行版和架构使用原生 Nginx。Windows 官方版是控制台程序，由 Worker 服务包装，官方限制为一个 Nginx 工作进程处理请求。Windows ARM64 的 Go 二进制是原生的，官方 Windows Nginx 为 x86，运行依赖目标 Windows 的模拟支持。 [Nginx Windows 说明](https://nginx.org/en/docs/windows.html)
@@ -67,8 +70,8 @@ Linux 推荐在已支持的发行版和架构使用原生 Nginx。Windows 官方
 make test
 NGP_TEST_NGINX=/absolute/path/to/nginx go test ./internal/worker
 NGP_TEST_PEBBLE=/absolute/path/to/pebble go test -run TestACMEHTTPPebble ./internal/certificates
-CGO_ENABLED=0 go build -ldflags '-X main.version=v1.2.1-smoke' -o bin/worker-upgrade ./cmd/worker
-python scripts/smoke.py --release-dir bin/v1.2.0 --upgrade-worker bin/worker-upgrade --routing-v11 \
+CGO_ENABLED=0 go build -ldflags '-X main.version=v1.3.1-smoke' -o bin/worker-upgrade ./cmd/worker
+python scripts/smoke.py --release-dir bin/v1.3.0 --upgrade-worker bin/worker-upgrade --lifecycle-v13 \
   --nginx /absolute/path/to/nginx
 ```
 

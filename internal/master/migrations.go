@@ -45,6 +45,9 @@ func (s *Server) migrationRoutes() {
 }
 func activeMigration(m migration) bool { return m.Status == "staged" || m.Status == "verified" }
 func guardMigration(db queryer, node string) error {
+	if _, err := activeNode(db, node); err != nil {
+		return err
+	}
 	ms, e := list[migration](db, "migration")
 	if e != nil {
 		return e
@@ -464,15 +467,7 @@ func (s *Server) retireMigration(_ http.ResponseWriter, r *http.Request) (any, e
 		if e != nil {
 			return e
 		}
-		snap.Sites = slices.DeleteFunc(snap.Sites, func(site protocol.Site) bool { return slices.Contains(m.SiteIDs, site.ID) })
-		snap.Certificates = slices.DeleteFunc(snap.Certificates, func(c protocol.Certificate) bool {
-			return !slices.ContainsFunc(snap.Sites, func(site protocol.Site) bool { return site.CertificateID == c.ID })
-		})
-		snap.Upstreams = slices.DeleteFunc(snap.Upstreams, func(u protocol.Upstream) bool {
-			return !slices.ContainsFunc(snap.Sites, func(site protocol.Site) bool {
-				return slices.ContainsFunc(site.Routes, func(r protocol.Route) bool { return r.UpstreamID == u.ID })
-			})
-		})
+		snap = filterSites(snap, func(site protocol.Site) bool { return !slices.Contains(m.SiteIDs, site.ID) })
 		if e = saveRevision(tx, &src, snap); e != nil {
 			return e
 		}

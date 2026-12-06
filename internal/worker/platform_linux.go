@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 func syncDir(dir string) {
@@ -60,3 +62,17 @@ func processAlive(pid int) bool {
 
 // Nginx checks the entire path on each static file open with disable_symlinks.
 func validateStaticTree(string) error { return nil }
+
+// Birth time distinguishes reused inodes on filesystems that provide it.
+func fileIdentity(f *os.File) (string, int64, error) {
+	var st unix.Statx_t
+	if err := unix.Statx(int(f.Fd()), "", unix.AT_EMPTY_PATH, unix.STATX_BASIC_STATS|unix.STATX_BTIME, &st); err == nil {
+		return fmt.Sprintf("%x:%x:%x:%d:%d", st.Dev_major, st.Dev_minor, st.Ino, st.Btime.Sec, st.Btime.Nsec), int64(st.Size), nil
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return "", 0, err
+	}
+	raw := info.Sys().(*syscall.Stat_t)
+	return fmt.Sprintf("%x:%x", raw.Dev, raw.Ino), info.Size(), nil
+}

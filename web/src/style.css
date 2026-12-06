@@ -923,3 +923,8 @@ pre {
 .wechat-entry .arco-btn-disabled .arco-icon {
   color: inherit;
 }
+
+.fingerprint {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}

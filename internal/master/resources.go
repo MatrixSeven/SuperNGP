@@ -76,7 +76,7 @@ func resolveSite(db queryer, draft protocol.Site, node string) (protocol.Site, [
 }
 
 func mappingNode(db queryer, id string) (Node, error) {
-	n, err := load[Node](db, "node", id)
+	n, err := activeNode(db, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return n, problem(400, "Worker %s 不存在", id)
 	}

@@ -109,7 +109,7 @@ export default function Logs() {
     [],
     15000,
   )
-  const nodes = base.data?.nodes || [],
+  const nodes = base.data?.nodes.filter((n) => n.status !== 'retired') || [],
     machines = Array.from(new Set(nodes.map((n) => n.hostname || n.address || n.name)))
   const filtered = nodes.filter((n) => !machine || (n.hostname || n.address || n.name) === machine),
     node =

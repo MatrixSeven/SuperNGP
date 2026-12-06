@@ -156,7 +156,42 @@ func (r *Runtime) query(q protocol.LogQuery) protocol.LogResult {
 	}
 	return result
 }
-func (r *Runtime) rotate() error {
+
+// Segment 0 is the live log. Higher suffixes are older rotations.
+type logSegment struct {
+	path   string
+	number int
+}
+
+func logSegments(base string) ([]logSegment, error) {
+	dir, name := filepath.Dir(base), filepath.Base(base)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var result []logSegment
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		n := 0
+		if entry.Name() != name {
+			suffix, ok := strings.CutPrefix(entry.Name(), name+".")
+			if !ok {
+				continue
+			}
+			n, err = strconv.Atoi(suffix)
+			if err != nil || n < 1 || strconv.Itoa(n) != suffix {
+				continue
+			}
+		}
+		result = append(result, logSegment{filepath.Join(dir, entry.Name()), n})
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].number > result[j].number })
+	return result, nil
+}
+
+func (r *Runtime) rotate(meter *sampler) (err error) {
 	policy := r.state.LogPolicy
 	size := policy.MaxMegabytes
 	if size <= 0 {
@@ -168,59 +203,118 @@ func (r *Runtime) rotate() error {
 		keep = 3
 	}
 	keep = min(keep, 100)
-	var reopen bool
-	for _, kind := range []string{"access", "error", "worker", "startup"} {
-		path := r.logPath(kind)
-		st, err := os.Stat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if st.Size() < int64(size)<<20 {
-			continue
-		}
-		for i := keep; i > 1; i-- {
-			if err := os.Rename(fmt.Sprintf("%s.%d", path, i-1), fmt.Sprintf("%s.%d", path, i)); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
+	reopen := false
+	defer func() {
+		// An unrelated rotation error must not strand Nginx writing to a renamed file.
+		if reopen {
+			if _, ok := r.actual(); ok {
+				err = errors.Join(err, r.invoke("entry.conf", "-s", "reopen"))
 			}
 		}
-		if err := os.Rename(path, path+".1"); err != nil {
-			return err
+	}()
+	for _, kind := range []string{"access", "error", "worker", "startup"} {
+		base := r.logPath(kind)
+		segments, e := logSegments(base)
+		if e != nil {
+			return e
 		}
-		if kind == "access" || kind == "error" {
-			reopen = true
+		current, e := os.Stat(base)
+		if e != nil && !errors.Is(e, os.ErrNotExist) {
+			return e
 		}
-	}
-	if reopen {
-		if _, ok := r.actual(); ok {
-			return r.invoke("entry.conf", "-s", "reopen")
+		rotateCurrent := e == nil && current.Size() >= int64(size)<<20
+		if current == nil && (kind == "error" || kind == "access" && policy.Enabled) {
+			// Retry reopen if a previous signal failed after renaming the file.
+			if _, e := os.Stat(base + ".1"); e == nil {
+				reopen = true
+			}
+		}
+		for _, seg := range segments {
+			if seg.number < keep || seg.number == keep && !rotateCurrent {
+				continue
+			}
+			if kind == "access" {
+				consumed, e := meter.consumed(seg.path)
+				if e != nil {
+					return e
+				}
+				if !consumed {
+					// Finish accounting for this segment before the retention
+					// window removes it. Size is a rotation threshold, not a write cap.
+					rotateCurrent = false
+					continue
+				}
+			}
+			if seg.number > keep {
+				if e := os.Remove(seg.path); e != nil {
+					return e
+				}
+			}
+		}
+		if !rotateCurrent {
+			continue
+		}
+		for _, seg := range segments {
+			if seg.number >= keep {
+				continue
+			}
+			if e := os.Rename(seg.path, fmt.Sprintf("%s.%d", base, seg.number+1)); e != nil {
+				return e
+			}
+			if seg.number == 0 && (kind == "access" || kind == "error") {
+				reopen = true
+			}
 		}
 	}
 	return nil
 }
 
+type fileCursor struct {
+	Offset   int64 `json:"offset"`
+	Skipping bool  `json:"skipping,omitempty"`
+}
 type sampler struct {
 	previousRequests, previousProbes int64
 	hasRequests                      bool
 	busy, total                      uint64
-	info                             os.FileInfo
-	offset                           int64
+	cursors                          map[string]fileCursor
 }
 
-func newSampler(r *Runtime) *sampler {
-	s := &sampler{}
-	// Skip traffic from before this agent session. A log first created by a
-	// future deployment starts at offset zero, so its first requests count.
-	if info, err := os.Stat(r.logPath("access")); err == nil {
-		s.info = info
-		s.offset = info.Size()
+func newSampler(r *Runtime) (*sampler, error) {
+	s := &sampler{cursors: map[string]fileCursor{}}
+	// On the first run after upgrading, all existing logs were handled by the
+	// previous agent. From this baseline on, resume from the durable checkpoint.
+	segments, err := logSegments(r.logPath("access"))
+	if err != nil {
+		return nil, err
 	}
-	return s
+	for _, seg := range segments {
+		f, err := os.Open(seg.path)
+		if err != nil {
+			return nil, err
+		}
+		id, size, err := fileIdentity(f)
+		_ = f.Close()
+		if err != nil {
+			return nil, err
+		}
+		s.cursors[id] = fileCursor{Offset: size}
+	}
+	return s, nil
 }
-
-func (s *sampler) collect(r *Runtime) *protocol.Metrics {
+func (s *sampler) consumed(path string) (bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	id, size, err := fileIdentity(f)
+	if err != nil {
+		return false, err
+	}
+	return s.cursors[id].Offset >= size, nil
+}
+func (s *sampler) collect(r *Runtime) (*protocol.Metrics, error) {
 	m := &protocol.Metrics{Time: time.Now().UTC()}
 	busy, total, used, mem := hostSample()
 	if s.total > 0 && total > s.total && busy >= s.busy {
@@ -253,46 +347,77 @@ func (s *sampler) collect(r *Runtime) *protocol.Metrics {
 			}
 		}
 	}
-	f, err := os.Open(r.logPath("access"))
+	segments, err := logSegments(r.logPath("access"))
 	if err != nil {
-		return m
+		return nil, err
 	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return m
-	}
-	if s.info == nil || !os.SameFile(s.info, info) || info.Size() < s.offset {
-		s.offset = 0
-	}
-	s.info = info
-	// Recent-log queries are bounded tails, but metrics must count every new
-	// request. Stream a bounded batch from the cursor and pick up any backlog
-	// on the next heartbeat. Incomplete and oversized rows never grow memory.
-	end := min(info.Size(), s.offset+(32<<20))
-	reader := bufio.NewReaderSize(io.NewSectionReader(f, s.offset, end-s.offset), 64<<10)
-	var consumed int64
-	oversized := false
 	stats := map[string]*protocol.SiteMetrics{}
-	for {
-		line, e := reader.ReadSlice('\n')
-		consumed += int64(len(line))
-		if errors.Is(e, bufio.ErrBufferFull) {
-			oversized = true
+	budget := int64(32 << 20)
+	positions := map[string]fileCursor{}
+	for _, seg := range segments {
+		f, err := os.Open(seg.path)
+		if err != nil {
+			return nil, err
+		}
+		id, size, err := fileIdentity(f)
+		if err != nil {
+			f.Close()
+			return nil, err
+		}
+		if _, seen := positions[id]; seen {
+			f.Close()
 			continue
 		}
-		if e != nil {
-			// A record longer than the entire batch cannot be a valid Nginx log
-			// entry. Move past this fragment to keep subsequent batches flowing.
-			if oversized && end < info.Size() {
-				s.offset += consumed
-			}
-			break
+		pos := s.cursors[id]
+		if pos.Offset > size {
+			pos = fileCursor{}
 		}
-		s.offset += consumed
-		consumed = 0
-		if oversized {
-			oversized = false
+		if budget > 0 && size > pos.Offset {
+			n := min(size-pos.Offset, budget)
+			err = countLogLines(io.NewSectionReader(f, pos.Offset, n), &pos, stats)
+			budget -= n
+		}
+		f.Close()
+		if err != nil {
+			return nil, err
+		}
+		positions[id] = pos
+	}
+	s.cursors = positions
+	var loggedRequests int64
+	for _, v := range stats {
+		m.Sites = append(m.Sites, *v)
+		loggedRequests += v.Requests
+	}
+	if r.state.LogPolicy.Enabled || !r.stub {
+		// Keep node and service counters on the same completed requests. A
+		// stub_status baseline can miss traffic before the first sample or restart.
+		m.Requests = loggedRequests
+	}
+	return m, nil
+}
+func countLogLines(r io.Reader, pos *fileCursor, stats map[string]*protocol.SiteMetrics) error {
+	reader := bufio.NewReaderSize(r, 64<<10)
+	for {
+		line, err := reader.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			pos.Offset += int64(len(line))
+			pos.Skipping = true
+			continue
+		}
+		if errors.Is(err, io.EOF) {
+			// Incomplete normal rows are read again once their newline arrives.
+			if pos.Skipping {
+				pos.Offset += int64(len(line))
+			}
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		pos.Offset += int64(len(line))
+		if pos.Skipping {
+			pos.Skipping = false
 			continue
 		}
 		entry, ok := decodeLine("access", line)
@@ -314,15 +439,4 @@ func (s *sampler) collect(r *Runtime) *protocol.Metrics {
 			v.Errors5xx++
 		}
 	}
-	var loggedRequests int64
-	for _, v := range stats {
-		m.Sites = append(m.Sites, *v)
-		loggedRequests += v.Requests
-	}
-	if r.state.LogPolicy.Enabled || !r.stub {
-		// Keep node and service counters on the same completed requests. A
-		// stub_status baseline can miss traffic before the first sample or restart.
-		m.Requests = loggedRequests
-	}
-	return m
 }
