@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""Exercise the two binaries against a real Nginx and isolated loopback hosts."""
+
+import argparse
+import contextlib
+import http.cookiejar
+import http.server
+import json
+import os
+import pathlib
+import secrets
+import signal
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+
+
+def free_ports(count):
+    with contextlib.ExitStack() as stack:
+        listeners = [stack.enter_context(socket.socket()) for _ in range(count)]
+        for listener in listeners:
+            listener.bind(("", 0))
+        return [listener.getsockname()[1] for listener in listeners]
+
+
+def wait_for(probe, label, timeout=55):
+    end = time.monotonic() + timeout
+    last_error = None
+    while time.monotonic() < end:
+        try:
+            result = probe()
+            if result:
+                return result
+        except (OSError, urllib.error.URLError) as error:
+            last_error = error
+        time.sleep(0.2)
+    raise RuntimeError(f"{label}: {last_error or 'timeout'}")
+
+
+def end_process(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=28)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def end_worker(process):
+    # Bootstrap is a shell command. Signal its private process group to stop the
+    # supervisor even when the shell has delegated to a child.
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    end_process(process)
+
+
+def stop_nginx(worker, data, env):
+    end = time.monotonic() + 8
+    while True:
+        result = subprocess.run([worker, "stop-nginx", "--data-dir", data], env=env, timeout=8, capture_output=True)
+        if result.returncode == 0:
+            return
+        if time.monotonic() >= end:
+            raise RuntimeError(result.stderr.decode(errors="replace"))
+        time.sleep(0.2)
+
+
+@contextlib.contextmanager
+def diagnostic_logs(directory):
+    try:
+        yield
+    except Exception:
+        for path in sorted(directory.rglob("*.log")):
+            if path.name == "access.log":
+                continue
+            with path.open("rb") as log:
+                log.seek(max(0, path.stat().st_size - 2200))
+                detail = log.read().decode(errors="replace").strip()
+            if detail:
+                print(f"{path.relative_to(directory)}\n{detail}", file=sys.stderr)
+        raise
+
+
+def capture_console(base, password, directory):
+    from playwright.sync_api import expect, sync_playwright
+
+    output = pathlib.Path(directory)
+    output.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": 1440, "height": 960})
+        page.goto(base, wait_until="domcontentloaded")
+        page.get_by_label("账号").fill("admin")
+        page.get_by_label("密码").fill(password)
+        page.get_by_role("button", name="登录控制台").click()
+        expect(page.get_by_role("heading", name="运行总览")).to_be_visible()
+        expect(page.get_by_role("button", name="worker-a", exact=True).first).to_be_visible()
+        page.screenshot(path=output / "super-ngp-overview.png", animations="disabled")
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.goto(base + "/#nodes", wait_until="domcontentloaded")
+        expect(page.get_by_role("heading", name="机器与 Worker")).to_be_visible()
+        expect(page.get_by_role("button", name="worker-b", exact=True).first).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.screenshot(path=output / "super-ngp-mobile.png", animations="disabled")
+        browser.close()
+
+
+class Upstream(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = ("super-ngp upstream " + self.path).encode()
+        self.send_response(200 if self.path != "/broken" else 503)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command == "GET":
+            self.wfile.write(body)
+
+    do_HEAD = do_GET
+
+    def log_message(self, *_):
+        pass
+
+
+def smoke(args):
+    release = pathlib.Path(args.release_dir).resolve()
+    master = release / "master-linux-amd64"
+    worker = release / "worker-linux-amd64"
+    upgrade = pathlib.Path(args.upgrade_worker).resolve()
+    nginx = pathlib.Path(args.nginx).resolve()
+    upgrade_version = subprocess.check_output([upgrade, "version"], text=True).strip()
+    initial_version = subprocess.check_output([worker, "version"], text=True).strip()
+    assert upgrade_version != initial_version, "upgrade must have a different compiled version"
+    env = dict(os.environ, PATH=str(nginx.parent) + os.pathsep + os.environ["PATH"])
+    master_port, listen, conflicting, ssl_port = free_ports(4)
+    base = f"http://127.0.0.1:{master_port}"
+    upstream = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+    upstream_addr = f"127.0.0.1:{upstream.server_port}"
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+    )
+
+    def request(path, method="GET", data=None, headers=None, want=200):
+        headers = dict(headers or {})
+        if data is not None and not isinstance(data, bytes):
+            headers["Content-Type"] = "application/json"
+            data = json.dumps(data).encode()
+        req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+        try:
+            res = opener.open(req, timeout=33)
+        except urllib.error.HTTPError as error:
+            res = error
+        with res:
+            payload = res.read()
+            if res.status != want:
+                raise RuntimeError(f"{method} {path}: got {res.status}, expected {want}: {payload[:1200]!r}")
+            if "application/json" in res.headers.get("Content-Type", ""):
+                return json.loads(payload)
+            return payload
+
+    with tempfile.TemporaryDirectory(prefix="super-ngp-smoke-") as temp, contextlib.ExitStack() as stack:
+        stack.callback(upstream.server_close)
+        stack.callback(upstream.shutdown)
+        root = pathlib.Path(temp)
+        stack.enter_context(diagnostic_logs(root))
+        password = secrets.token_urlsafe(24)
+
+        def start_master():
+            with (root / "master.log").open("ab") as log:
+                instance = subprocess.Popen(
+                    [master, "--data-dir", root / "master", "--listen", f"127.0.0.1:{master_port}",
+                     "--public-url", base, "--artifacts-dir", release],
+                    stdout=log, stderr=log, env=dict(env, SUPER_NGP_ADMIN_PASSWORD=password),
+                )
+            stack.callback(end_process, instance)
+            wait_for(lambda: request("/healthz") if instance.poll() is None else False, "Master startup")
+            return instance
+
+        controller = start_master()
+        request("/api/nodes", want=401)
+        request("/api/login", "POST", {"username": "admin", "password": password})
+        assert b"Super NGP" in request("/")
+
+        def start_worker(name, address):
+            node = request("/api/nodes", "POST", {"name": name, "address": address})
+            home = root / name
+            home.mkdir()
+            assert node["linux_command"].endswith(")"), "Linux join command contract changed"
+            # Extend the real join command with the sandbox address, to exercise its bootstrap download.
+            command = node["linux_command"][:-1] + f" --bind-ip {address})"
+            with (home / "worker.log").open("wb") as log:
+                p = subprocess.Popen(["bash", "-c", command], cwd=home, env=env, stdout=log, stderr=log, start_new_session=True)
+            data = home / "super-ngp" / "data"
+            stack.callback(lambda: subprocess.run([worker, "stop-nginx", "--data-dir", data], env=env, timeout=8, capture_output=True))
+            stack.callback(end_worker, p)
+            wait_for(lambda: (data / "identity.json").exists(), f"{name} enrollment")
+            request("/api/bootstrap/linux/amd64", headers={"Authorization": "Bearer " + node["token"]}, want=401)
+            return node["id"], p, data
+
+        def node_row(node):
+            return next(row for row in request("/api/nodes") if row["id"] == node)
+
+        def applied(node, revision):
+            return node_row(node)["appliedRevision"] == revision
+
+        def publish(node):
+            return request(f"/api/nodes/{node}/publish", "POST", {})["revisions"][node]
+
+        def proxy(address, port, path, expected=200):
+            req = urllib.request.Request(f"http://{address}:{port}{path}", headers={"Host": "smoke.example.test"})
+            try:
+                response = opener.open(req, timeout=3)
+            except urllib.error.HTTPError as error:
+                response = error
+            with response:
+                body = response.read()
+                assert response.status == expected, (path, response.status, body[:300])
+                return body
+
+        first, first_process, first_data = start_worker("worker-a", "127.0.0.2")
+        second, _, _ = start_worker("worker-b", "127.0.0.3")
+        service = request("/api/services", "POST", {
+            "name": "联调代理", "domains": ["smoke.example.test"], "httpPort": listen, "httpsPort": 0,
+            "enabled": True, "nodeIds": [first], "redirectHttps": False,
+            "routes": [{"path": "/", "target": "http://" + upstream_addr, "webSocket": True}],
+        })
+        site_id = service["id"]
+        rev1 = publish(first)
+        wait_for(lambda: applied(first, rev1), "publish initial reverse proxy")
+        assert proxy("127.0.0.2", listen, "/first") == b"super-ngp upstream /first"
+        proxy("127.0.0.2", listen, "/broken", expected=503)
+        entries = request(f"/api/nodes/{first}/logs?kind=access&service={site_id}&status=503")
+        assert any(row["siteId"] == site_id and row["path"] == "/broken" for row in entries), entries
+        wait_for(lambda: any(row["id"] == site_id and row["errors5xx"] >= 1 for row in request("/api/reports?group=service&range=1h")), "metrics rollup")
+        node_report = next(row for row in request("/api/reports?group=node&range=1h") if row["id"] == first)
+        assert node_report["requests"] >= 2 and node_report["errors5xx"] >= 1, node_report
+        print("PASS enrollment, real Nginx publish, normalized logs and service reports", flush=True)
+        if args.screenshots:
+            capture_console(base, password, args.screenshots)
+            print("PASS actual Chromium desktop and mobile console", flush=True)
+
+        with socket.socket() as conflict:
+            conflict.bind(("127.0.0.2", conflicting))
+            conflict.listen()
+            request(f"/api/services/{site_id}", "PUT", dict(service, httpPort=conflicting))
+            bad_revision = publish(first)
+            wait_for(lambda: node_row(first)["attemptedRevision"] == bad_revision and node_row(first)["applyError"], "reject conflicting listener")
+            assert applied(first, rev1)
+            assert proxy("127.0.0.2", listen, "/still-running").endswith(b"/still-running")
+        request(f"/api/services/{site_id}", "PUT", service)
+        restored = request(f"/api/nodes/{first}/rollback", "POST", {"revision": rev1})["revision"]
+        wait_for(lambda: applied(first, restored), "rollback")
+        print("PASS conflicting release preserved live config and rollback produced a new revision", flush=True)
+
+        end_process(controller)
+        end_worker(first_process)
+        stop_nginx(worker, first_data, env)
+        with (root / "worker-restart.log").open("wb") as log:
+            first_process = subprocess.Popen([worker, "run", "--data-dir", first_data], stdout=log, stderr=log, env=env, start_new_session=True)
+        stack.callback(end_worker, first_process)
+        assert wait_for(lambda: proxy("127.0.0.2", listen, "/offline"), "cold start with Master unavailable").endswith(b"/offline")
+        controller = start_master()
+        wait_for(lambda: applied(first, restored), "restore reporting after Master restart")
+        print("PASS actual config on disk can restart Nginx without Master", flush=True)
+
+        boundary = secrets.token_hex(20)
+        parts = []
+        for key, value in {"version": upgrade_version, "os": "linux", "arch": "amd64"}.items():
+            parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode())
+        parts += [f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="worker"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode(),
+                  upgrade.read_bytes(), f"\r\n--{boundary}--\r\n".encode()]
+        package = request("/api/releases", "POST", b"".join(parts), {"Content-Type": "multipart/form-data; boundary=" + boundary})
+        request(f"/api/nodes/{first}/update", "POST", {"release_id": package["id"]})
+        wait_for(lambda: node_row(first)["version"] == upgrade_version and node_row(first)["upgradeStatus"] == "applied", "signed upgrade")
+        assert proxy("127.0.0.2", listen, "/upgraded").endswith(b"/upgraded")
+        assert node_row(second)["version"] == initial_version
+        print("PASS signed remote upgrade, actual version and proxy checked", flush=True)
+
+        def create_certificate(serial):
+            cert, key = root / f"cert-{serial}.pem", root / f"key-{serial}.pem"
+            subprocess.run(["openssl", "req", "-new", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                            "-nodes", "-days", "60", "-set_serial", str(serial), "-subj", "/CN=smoke.example.test",
+                            "-addext", "subjectAltName=DNS:smoke.example.test", "-out", cert, "-keyout", key],
+                           capture_output=True, check=True)
+            return {"chainPem": cert.read_text(), "keyPem": key.read_text()}
+
+        def presented_cert(address, pem):
+            context = ssl.create_default_context(cadata=pem)
+            with socket.create_connection((address, ssl_port), timeout=3) as conn:
+                with context.wrap_socket(conn, server_hostname="smoke.example.test") as session:
+                    return session.getpeercert()["serialNumber"]
+
+        cert1 = create_certificate(10)
+        cert = request("/api/certificates", "POST", dict(cert1, name="联调证书", domains=["smoke.example.test"]))
+        cert_id = cert["id"]
+        secure_service = dict(service, httpsPort=ssl_port, certificateId=cert_id)
+        request(f"/api/services/{site_id}", "PUT", secure_service)
+        tls_revision = publish(first)
+        wait_for(lambda: applied(first, tls_revision), "publish HTTPS")
+        assert presented_cert("127.0.0.2", cert1["chainPem"]) == "0A"
+        cert2 = create_certificate(11)
+        request(f"/api/certificates/{cert_id}", "PUT", cert2)
+        wait_for(lambda: node_row(first)["appliedRevision"] > tls_revision, "certificate sync")
+        assert presented_cert("127.0.0.2", cert2["chainPem"]) == "0B"
+        checks = request(f"/api/certificates/{cert_id}/check", "POST", {})
+        assert any(c["nodeId"] == first and c["ok"] for c in checks), checks
+        print("PASS certificate replacement synced to Worker, actual SNI certificate changed", flush=True)
+
+        transfer = request("/api/migrations", "POST", {"sourceId": first, "targetId": second, "allowLocalUpstreams": True})
+        move_path = f"/api/migrations/{transfer['id']}"
+        wait_for(lambda: applied(second, transfer["targetRevision"]), "apply migration on new Worker")
+        request(move_path + "/verify", "POST", {})
+        assert presented_cert("127.0.0.3", cert2["chainPem"]) == "0B"
+        request(move_path + "/commit", "POST", {})
+        actual = next(row for row in request("/api/services") if row["id"] == site_id)
+        assert actual["nodeIds"] == [second], actual
+        assert proxy("127.0.0.2", listen, "/before-dns").endswith(b"/before-dns")
+        assert proxy("127.0.0.3", listen, "/after-dns").endswith(b"/after-dns")
+        request(move_path + "/retire", "POST", {})
+        wait_for(lambda: node_row(first)["appliedRevision"] == node_row(first)["desiredRevision"], "retire old node config")
+        assert proxy("127.0.0.3", listen, "/new-only").endswith(b"/new-only")
+        print("PASS verified dual-Worker migration, assignment, old-node drain and target traffic", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--release-dir", required=True)
+    parser.add_argument("--upgrade-worker", required=True)
+    parser.add_argument("--nginx", required=True)
+    parser.add_argument("--screenshots", help="capture desktop and mobile views with an installed Playwright Chromium")
+    smoke(parser.parse_args())

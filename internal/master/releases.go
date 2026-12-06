@@ -1,0 +1,189 @@
+package master
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"debug/buildinfo"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"time"
+
+	"super-ngp/internal/protocol"
+)
+
+type signingKey []byte
+
+func (k signingKey) public() string {
+	return base64.StdEncoding.EncodeToString(ed25519.PrivateKey(k).Public().(ed25519.PublicKey))
+}
+func releaseKey(tx *sql.Tx) (signingKey, error) {
+	k, err := load[signingKey](tx, "system", "release-key")
+	if errors.Is(err, sql.ErrNoRows) {
+		_, priv, e := ed25519.GenerateKey(rand.Reader)
+		if e != nil {
+			return nil, e
+		}
+		k = signingKey(priv)
+		err = put(tx, "system", "release-key", k)
+	}
+	if err == nil && len(k) != ed25519.PrivateKeySize {
+		return nil, errors.New("invalid stored release signing key")
+	}
+	return k, err
+}
+
+var versionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$`)
+
+func (s *Server) releaseRoutes() {
+	s.route("GET /api/releases", true, func(http.ResponseWriter, *http.Request) (any, error) { return list[protocol.Release](s.db, "release") })
+	s.route("POST /api/releases", true, s.uploadRelease)
+	s.route("POST /api/nodes/{id}/update", true, s.targetRelease)
+	s.route("GET "+protocol.ReleasePath+"{id}", false, s.downloadRelease)
+}
+func (s *Server) uploadRelease(w http.ResponseWriter, r *http.Request) (any, error) {
+	const maxBinary = 128 << 20
+	r.Body = http.MaxBytesReader(w, r.Body, maxBinary+(1<<20))
+	if e := r.ParseMultipartForm(2 << 20); e != nil {
+		return nil, problem(400, "无效上传或超过 128 MiB")
+	}
+	defer r.MultipartForm.RemoveAll()
+	rel := protocol.Release{ID: id(), Version: r.FormValue("version"), OS: r.FormValue("os"), Arch: r.FormValue("arch")}
+	if !versionPattern.MatchString(rel.Version) || (rel.OS != "linux" && rel.OS != "windows") || (rel.Arch != "amd64" && rel.Arch != "arm64") {
+		return nil, problem(400, "版本或目标平台无效")
+	}
+	src, _, err := r.FormFile("file")
+	if err != nil {
+		return nil, problem(400, "缺少 Worker 二进制文件")
+	}
+	defer src.Close()
+	dir := filepath.Join(s.opts.DataDir, "releases")
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	f, err := os.CreateTemp(dir, "upload-")
+	if err != nil {
+		return nil, err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	digest := sha256.New()
+	rel.Size, err = io.Copy(io.MultiWriter(f, digest), io.LimitReader(src, maxBinary+1))
+	if err == nil {
+		err = f.Sync()
+	}
+	ce := f.Close()
+	if err != nil {
+		return nil, err
+	}
+	if ce != nil {
+		return nil, ce
+	}
+	if rel.Size <= 0 || rel.Size > maxBinary {
+		return nil, problem(400, "Worker 包大小无效")
+	}
+	info, e := buildinfo.ReadFile(tmp)
+	if e != nil || info.Path != "super-ngp/cmd/worker" {
+		return nil, problem(400, "文件不是此项目的 Go Worker 可执行文件")
+	}
+	settings := map[string]string{}
+	for _, kv := range info.Settings {
+		settings[kv.Key] = kv.Value
+	}
+	if settings["GOOS"] != rel.OS || settings["GOARCH"] != rel.Arch {
+		return nil, problem(400, "二进制平台与发布目标不一致")
+	}
+	rel.SHA256 = hex.EncodeToString(digest.Sum(nil))
+	path := filepath.Join(dir, rel.ID)
+	if err = os.Rename(tmp, path); err != nil {
+		return nil, err
+	}
+	err = transaction(s.db, func(tx *sql.Tx) error {
+		rs, e := list[protocol.Release](tx, "release")
+		if e != nil {
+			return e
+		}
+		for _, old := range rs {
+			if rel.OS == old.OS && rel.Arch == old.Arch && rel.Version == old.Version {
+				return problem(409, "此平台与版本已经发布")
+			}
+		}
+		k, e := releaseKey(tx)
+		if e != nil {
+			return e
+		}
+		rel.Sign(ed25519.PrivateKey(k))
+		return put(tx, "release", rel.ID, rel)
+	})
+	if err != nil {
+		_ = os.Remove(path)
+	}
+	return rel, err
+}
+func (s *Server) targetRelease(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var in struct {
+		ReleaseID string `json:"release_id"`
+	}
+	if e := read(r, &in); e != nil {
+		return nil, e
+	}
+	node := r.PathValue("id")
+	var result Node
+	err := transaction(s.db, func(tx *sql.Tx) error {
+		n, e := load[Node](tx, "node", node)
+		if e != nil {
+			return e
+		}
+		rel, e := load[protocol.Release](tx, "release", in.ReleaseID)
+		if e != nil {
+			return e
+		}
+		if rel.OS != n.OS || rel.Arch != n.Arch {
+			return problem(409, "Worker 平台不匹配")
+		}
+		n.ReleaseID, n.ExpectedVersion, n.UpgradeStatus, n.UpgradeError = rel.ID, rel.Version, "pending", ""
+		n.UpgradeAttempt = id()
+		if n.Version == rel.Version {
+			n.UpgradeStatus = "current"
+		}
+		result = n
+		return put(tx, "node", node, n)
+	})
+	if err == nil {
+		s.wake(node)
+	}
+	return nodeStatus(result), err
+}
+func (s *Server) downloadRelease(w http.ResponseWriter, r *http.Request) (any, error) {
+	node, err := workerIdentity(s.db, r)
+	if err != nil {
+		return nil, err
+	}
+	n, err := load[Node](s.db, "node", node)
+	if err != nil {
+		return nil, err
+	}
+	if n.ReleaseID == "" || n.ReleaseID != r.PathValue("id") {
+		return nil, problem(403, "此版本未分配给节点")
+	}
+	rel, err := load[protocol.Release](s.db, "release", n.ReleaseID)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(filepath.Join(s.opts.DataDir, "releases", rel.ID))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("ETag", `"`+rel.SHA256+`"`)
+	http.ServeContent(w, r, "worker", time.Time{}, f)
+	return nil, nil
+}

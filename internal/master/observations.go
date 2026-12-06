@@ -1,0 +1,378 @@
+package master
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"super-ngp/internal/protocol"
+)
+
+type logJob struct {
+	node   string
+	query  protocol.LogQuery
+	result chan protocol.LogResult
+}
+
+func (s *Server) observationRoutes() {
+	s.route("GET /api/nodes/{id}/logs", true, s.requestLogs)
+	s.route("GET /api/nodes/{id}/metrics", true, s.nodeMetrics)
+	s.route("GET /api/reports", true, s.reports)
+	s.alertRoutes()
+	s.retentionRoutes()
+}
+func (s *Server) requestLogs(_ http.ResponseWriter, r *http.Request) (any, error) {
+	node := r.PathValue("id")
+	n, err := load[Node](s.db, "node", node)
+	if err != nil {
+		return nil, err
+	}
+	if nodeStatus(n).Status != "online" {
+		return nil, problem(409, "Worker 尚未在线")
+	}
+	q := r.URL.Query()
+	query := protocol.LogQuery{ID: id(), Kind: q.Get("kind"), SiteID: q.Get("service"), Search: q.Get("search"), Limit: 100}
+	if query.Kind == "" {
+		query.Kind = "access"
+	}
+	if !slices.Contains([]string{"access", "error", "worker"}, query.Kind) || len(query.Search) > 512 {
+		return nil, problem(400, "日志类型或搜索条件无效")
+	}
+	if v := q.Get("limit"); v != "" {
+		query.Limit, err = strconv.Atoi(v)
+		if err != nil || query.Limit < 1 || query.Limit > 500 {
+			return nil, problem(400, "条数应在 1 到 500 之间")
+		}
+	}
+	if v := q.Get("since"); v != "" {
+		query.Since, err = time.Parse(time.RFC3339Nano, v)
+		if err != nil {
+			return nil, problem(400, "日志起始时间无效")
+		}
+	}
+	if v := q.Get("status"); v != "" {
+		query.Status, err = strconv.Atoi(v)
+		if err != nil || query.Status < 100 || query.Status > 599 {
+			return nil, problem(400, "状态码无效")
+		}
+	}
+	job := &logJob{node, query, make(chan protocol.LogResult, 1)}
+	s.logMu.Lock()
+	if len(s.logs) >= 128 {
+		s.logMu.Unlock()
+		return nil, problem(429, "请等待正在查询的日志")
+	}
+	s.logs[query.ID] = job
+	s.logMu.Unlock()
+	defer func() { s.logMu.Lock(); delete(s.logs, query.ID); s.logMu.Unlock() }()
+	s.wake(node)
+	timer := time.NewTimer(30 * time.Second)
+	defer timer.Stop()
+	select {
+	case result := <-job.result:
+		if result.Error != "" {
+			return nil, problem(502, "Worker 读取失败：%s", result.Error)
+		}
+		entries := result.Entries
+		if entries == nil {
+			entries = []protocol.LogEntry{}
+		}
+		if len(entries) > query.Limit {
+			entries = entries[:query.Limit]
+		}
+		return entries, nil
+	case <-timer.C:
+		return nil, problem(504, "等待 Worker 日志超时")
+	case <-r.Context().Done():
+		return nil, problem(408, "日志请求已取消")
+	case <-s.ctx.Done():
+		return nil, problem(503, "Master 正在关闭")
+	}
+}
+func (s *Server) nextLog(node string) *protocol.LogQuery {
+	s.logMu.Lock()
+	defer s.logMu.Unlock()
+	for _, job := range s.logs {
+		if job.node == node {
+			q := job.query
+			return &q
+		}
+	}
+	return nil
+}
+func (s *Server) finishLog(node string, result protocol.LogResult) {
+	s.logMu.Lock()
+	defer s.logMu.Unlock()
+	job := s.logs[result.ID]
+	if job == nil || job.node != node {
+		return
+	}
+	select {
+	case job.result <- result:
+	default:
+	}
+	delete(s.logs, result.ID)
+}
+func reportRange(r *http.Request) (time.Duration, error) {
+	switch r.URL.Query().Get("range") {
+	case "1h":
+		return time.Hour, nil
+	case "", "24h":
+		return 24 * time.Hour, nil
+	case "30d":
+		return 30 * 24 * time.Hour, nil
+	case "90d":
+		return 90 * 24 * time.Hour, nil
+	case "7d":
+		return 7 * 24 * time.Hour, nil
+	default:
+		return 0, problem(400, "时间范围无效")
+	}
+}
+func (s *Server) nodeMetrics(_ http.ResponseWriter, r *http.Request) (any, error) {
+	d, e := reportRange(r)
+	if e != nil {
+		return nil, e
+	}
+	node := r.PathValue("id")
+	if _, e := load[Node](s.db, "node", node); e != nil {
+		return nil, e
+	}
+	rows, e := s.db.Query("SELECT body FROM samples WHERE worker=? AND time>=? ORDER BY time", node, time.Now().Add(-d).UnixMilli())
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	// Merge into 600 chart buckets. Counters add, while gauges use their latest reading.
+	samples := []protocol.Metrics{}
+	var prev int64 = -1
+	var bucket map[string]int
+	for rows.Next() {
+		var b []byte
+		var m protocol.Metrics
+		if e = rows.Scan(&b); e != nil {
+			return nil, e
+		}
+		if e = json.Unmarshal(b, &m); e != nil {
+			return nil, e
+		}
+		k := m.Time.UnixMilli() / max(int64(1), d.Milliseconds()/600)
+		if k != prev {
+			samples = append(samples, protocol.Metrics{})
+			prev = k
+			bucket = map[string]int{}
+		}
+		dst := &samples[len(samples)-1]
+		dst.Time, dst.CPUPercent, dst.MemoryPercent, dst.Connections = m.Time, m.CPUPercent, m.MemoryPercent, m.Connections
+		dst.Requests += m.Requests
+		for _, v := range m.Sites {
+			idx, ok := bucket[v.SiteID]
+			if !ok {
+				idx = len(dst.Sites)
+				bucket[v.SiteID] = idx
+				dst.Sites = append(dst.Sites, protocol.SiteMetrics{SiteID: v.SiteID})
+			}
+			sm := &dst.Sites[idx]
+			sm.Requests += v.Requests
+			sm.Errors4xx += v.Errors4xx
+			sm.Errors5xx += v.Errors5xx
+			sm.Bytes += v.Bytes
+			sm.SumLatencyMS += v.SumLatencyMS
+		}
+	}
+	return samples, rows.Err()
+}
+
+type reportRow struct {
+	ID                string  `json:"id"`
+	Name              string  `json:"name"`
+	Requests          int64   `json:"requests"`
+	Errors4xx         int64   `json:"errors4xx"`
+	Errors5xx         int64   `json:"errors5xx"`
+	Bytes             int64   `json:"bytes"`
+	AvgLatencyMS      float64 `json:"avgLatencyMs"`
+	CPUPercent        float64 `json:"cpuPercent"`
+	MemoryPercent     float64 `json:"memoryPercent"`
+	Connections       int64   `json:"connections"`
+	RequestsPerSecond float64 `json:"requestsPerSecond"`
+	SampleCount       int64   `json:"sampleCount"`
+	latencyCount      int64
+}
+
+func (s *Server) reports(w http.ResponseWriter, r *http.Request) (any, error) {
+	d, e := reportRange(r)
+	if e != nil {
+		return nil, e
+	}
+	group := r.URL.Query().Get("group")
+	if group == "" {
+		group = "node"
+	}
+	if group != "node" && group != "machine" && group != "service" {
+		return nil, problem(400, "分组无效")
+	}
+	nodes, e := list[Node](s.db, "node")
+	if e != nil {
+		return nil, e
+	}
+	sites, e := list[protocol.Site](s.db, "site")
+	if e != nil {
+		return nil, e
+	}
+	names := map[string]string{}
+	for _, site := range sites {
+		names[site.ID] = site.Name
+	}
+	workers := map[string]Node{}
+	out := map[string]*reportRow{}
+	get := func(id, name string) *reportRow {
+		v := out[id]
+		if v == nil {
+			if name == "" {
+				name = id
+			}
+			v = &reportRow{ID: id, Name: name}
+			out[id] = v
+		}
+		return v
+	}
+	for _, n := range nodes {
+		workers[n.ID] = n
+		if group == "node" {
+			get(n.ID, n.Name)
+		} else if group == "machine" {
+			get(machineID(n), machineID(n))
+		}
+	}
+	if group == "service" {
+		for _, site := range sites {
+			get(site.ID, site.Name)
+		}
+	}
+	rows, e := s.db.Query("SELECT worker,body FROM samples WHERE time>=?", time.Now().Add(-d).UnixMilli())
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var node string
+		var b []byte
+		var m protocol.Metrics
+		if e = rows.Scan(&node, &b); e != nil {
+			return nil, e
+		}
+		if e = json.Unmarshal(b, &m); e != nil {
+			return nil, e
+		}
+		var target *reportRow
+		if group != "service" {
+			n := workers[node]
+			key, label := node, n.Name
+			if group == "machine" {
+				key, label = machineID(n), machineID(n)
+			}
+			target = get(key, label)
+			target.Requests += m.Requests
+			target.CPUPercent += m.CPUPercent
+			target.MemoryPercent += m.MemoryPercent
+			target.Connections += m.Connections
+			target.SampleCount++
+		}
+		for _, sm := range m.Sites {
+			row := target
+			if group == "service" {
+				row = get(sm.SiteID, names[sm.SiteID])
+				row.Requests += sm.Requests
+				row.SampleCount++
+			}
+			row.Errors4xx += sm.Errors4xx
+			row.Errors5xx += sm.Errors5xx
+			row.Bytes += sm.Bytes
+			row.AvgLatencyMS += sm.SumLatencyMS
+			row.latencyCount += sm.Requests
+		}
+	}
+	if e := rows.Err(); e != nil {
+		return nil, e
+	}
+	res := make([]reportRow, 0, len(out))
+	for _, row := range out {
+		if row.SampleCount > 0 {
+			row.CPUPercent /= float64(row.SampleCount)
+			row.MemoryPercent /= float64(row.SampleCount)
+			row.Connections /= row.SampleCount
+		}
+		if row.latencyCount > 0 {
+			row.AvgLatencyMS /= float64(row.latencyCount)
+		}
+		row.RequestsPerSecond = float64(row.Requests) / d.Seconds()
+		res = append(res, *row)
+	}
+	slices.SortFunc(res, func(a, b reportRow) int {
+		if a.Requests > b.Requests {
+			return -1
+		}
+		if a.Requests < b.Requests {
+			return 1
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	if r.URL.Query().Get("format") == "csv" {
+		return nil, exportReport(w, res)
+	}
+	return res, nil
+}
+func machineID(n Node) string {
+	if n.Hostname != "" {
+		return n.Hostname
+	}
+	if n.Address != "" {
+		return n.Address
+	}
+	return n.ID
+}
+func history(db *sql.DB, table string) ([]json.RawMessage, error) {
+	switch table {
+	case "notices", "deliveries":
+	default:
+		return nil, fmt.Errorf("unknown history")
+	}
+	rows, err := db.Query("SELECT body FROM " + table + " ORDER BY id DESC LIMIT 200")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []json.RawMessage{}
+	for rows.Next() {
+		var item json.RawMessage
+		if e := rows.Scan(&item); e != nil {
+			return nil, e
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+func waitUntil(ctx context.Context, interval time.Duration, fn func() (bool, error)) error {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		done, e := fn()
+		if e != nil {
+			return e
+		}
+		if done {
+			return nil
+		}
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}

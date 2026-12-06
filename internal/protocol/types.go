@@ -1,0 +1,205 @@
+package protocol
+
+import (
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"time"
+)
+
+const (
+	JoinPath    = "/api/worker/join"
+	SyncPath    = "/api/worker/sync"
+	ReleasePath = "/api/worker/releases/"
+)
+
+type JoinRequest struct {
+	Token    string `json:"token"`
+	Hostname string `json:"hostname"`
+	OS       string `json:"os"`
+	Arch     string `json:"arch"`
+	Version  string `json:"version"`
+}
+
+type JoinResponse struct {
+	NodeID           string `json:"nodeId"`
+	Token            string `json:"token"`
+	ReleasePublicKey string `json:"releasePublicKey"`
+}
+
+type Route struct {
+	Path           string `json:"path"`
+	Target         string `json:"target,omitempty"`
+	UpstreamID     string `json:"upstreamId,omitempty"`
+	WebSocket      bool   `json:"webSocket"`
+	TimeoutSeconds int    `json:"timeoutSeconds,omitempty"`
+	StripPrefix    bool   `json:"stripPrefix,omitempty"`
+}
+
+type UpstreamServer struct {
+	Address string `json:"address"`
+	Weight  int    `json:"weight,omitempty"`
+	Backup  bool   `json:"backup,omitempty"`
+}
+
+type Upstream struct {
+	ID        string           `json:"id"`
+	Name      string           `json:"name"`
+	Algorithm string           `json:"algorithm"`        // round_robin, least_conn, ip_hash
+	Scheme    string           `json:"scheme,omitempty"` // http or https
+	Servers   []UpstreamServer `json:"servers"`
+}
+
+type Site struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Domains       []string `json:"domains"`
+	HTTPPort      int      `json:"httpPort"`
+	HTTPSPort     int      `json:"httpsPort"`
+	CertificateID string   `json:"certificateId,omitempty"`
+	RedirectHTTPS bool     `json:"redirectHttps"`
+	Enabled       bool     `json:"enabled"`
+	Routes        []Route  `json:"routes"`
+	NodeIDs       []string `json:"nodeIds,omitempty"`
+}
+
+type Certificate struct {
+	ID       string `json:"id"`
+	ChainPEM string `json:"chainPem"`
+	KeyPEM   string `json:"keyPem"`
+}
+
+type Challenge struct {
+	Domain           string `json:"domain"`
+	Token            string `json:"token"`
+	KeyAuthorization string `json:"keyAuthorization"`
+}
+
+type LogPolicy struct {
+	Enabled      bool   `json:"enabled"`
+	MaxMegabytes int    `json:"maxMegabytes"`
+	KeepFiles    int    `json:"keepFiles"`
+	ErrorLevel   string `json:"errorLevel,omitempty"`
+}
+
+type Snapshot struct {
+	Revision     int64         `json:"revision"`
+	Sites        []Site        `json:"sites"`
+	Upstreams    []Upstream    `json:"upstreams"`
+	Certificates []Certificate `json:"certificates"`
+	Challenges   []Challenge   `json:"challenges,omitempty"`
+	LogPolicy    LogPolicy     `json:"logPolicy"`
+}
+
+type Metrics struct {
+	Time          time.Time     `json:"time"`
+	CPUPercent    float64       `json:"cpuPercent"`
+	MemoryPercent float64       `json:"memoryPercent"`
+	Connections   int64         `json:"connections"`
+	Requests      int64         `json:"requests"`
+	Sites         []SiteMetrics `json:"sites,omitempty"`
+}
+
+// Counts describe the time window ending at Metrics.Time, rather than process lifetime totals.
+type SiteMetrics struct {
+	SiteID       string  `json:"siteId"`
+	Requests     int64   `json:"requests"`
+	Errors4xx    int64   `json:"errors4xx"`
+	Errors5xx    int64   `json:"errors5xx"`
+	Bytes        int64   `json:"bytes"`
+	SumLatencyMS float64 `json:"sumLatencyMs"`
+}
+
+type LogQuery struct {
+	ID     string    `json:"id"`
+	SiteID string    `json:"siteId,omitempty"`
+	Kind   string    `json:"kind,omitempty"` // access, error, or worker
+	Search string    `json:"search,omitempty"`
+	Status int       `json:"status,omitempty"`
+	Limit  int       `json:"limit"`
+	Since  time.Time `json:"since,omitempty"`
+}
+
+type LogEntry struct {
+	Time       time.Time `json:"time"`
+	Kind       string    `json:"kind"`
+	SiteID     string    `json:"siteId,omitempty"`
+	Level      string    `json:"level,omitempty"`
+	Host       string    `json:"host,omitempty"`
+	Method     string    `json:"method,omitempty"`
+	Path       string    `json:"path,omitempty"`
+	Client     string    `json:"client,omitempty"`
+	RequestID  string    `json:"requestId,omitempty"`
+	Status     int       `json:"status,omitempty"`
+	Upstream   string    `json:"upstream,omitempty"`
+	DurationMS float64   `json:"durationMs,omitempty"`
+	Bytes      int64     `json:"bytes,omitempty"`
+	Revision   int64     `json:"revision,omitempty"`
+	Message    string    `json:"message,omitempty"`
+}
+
+type LogResult struct {
+	ID      string     `json:"id"`
+	Entries []LogEntry `json:"entries"`
+	Error   string     `json:"error,omitempty"`
+}
+
+type Release struct {
+	ID        string `json:"id"`
+	Version   string `json:"version"`
+	OS        string `json:"os"`
+	Arch      string `json:"arch"`
+	SHA256    string `json:"sha256"`
+	Size      int64  `json:"size"`
+	Signature string `json:"signature"`
+}
+
+type UpgradeResult struct {
+	Attempt   string `json:"attempt,omitempty"`
+	ReleaseID string `json:"releaseId"`
+	Status    string `json:"status"`
+	Error     string `json:"error,omitempty"`
+}
+
+type SyncRequest struct {
+	NodeID            string         `json:"nodeId"`
+	Version           string         `json:"version"`
+	NginxVersion      string         `json:"nginxVersion"`
+	AppliedRevision   int64          `json:"appliedRevision"`
+	AttemptedRevision int64          `json:"attemptedRevision"`
+	ApplyError        string         `json:"applyError,omitempty"`
+	Metrics           *Metrics       `json:"metrics,omitempty"`
+	Logs              *LogResult     `json:"logs,omitempty"`
+	Upgrade           *UpgradeResult `json:"upgrade,omitempty"`
+}
+
+type SyncResponse struct {
+	UpgradeAttempt string    `json:"upgradeAttempt,omitempty"`
+	Snapshot       *Snapshot `json:"snapshot,omitempty"`
+	LogQuery       *LogQuery `json:"logQuery,omitempty"`
+	Release        *Release  `json:"release,omitempty"`
+}
+
+func (release Release) signatureMessage() []byte {
+	// All six fields, including size and target, are authenticated by the signature.
+	release.Signature = ""
+	message, _ := json.Marshal(release)
+	return message
+}
+
+func (release *Release) Sign(key ed25519.PrivateKey) {
+	release.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(key, release.signatureMessage()))
+}
+
+func (release Release) Verify(publicKey string) error {
+	key, err := base64.StdEncoding.DecodeString(publicKey)
+	if err != nil || len(key) != ed25519.PublicKeySize {
+		return errors.New("invalid release public key")
+	}
+	signature, err := base64.StdEncoding.DecodeString(release.Signature)
+	if err != nil || !ed25519.Verify(ed25519.PublicKey(key), release.signatureMessage(), signature) {
+		return errors.New("invalid release signature")
+	}
+	return nil
+}

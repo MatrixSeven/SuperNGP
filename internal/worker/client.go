@@ -1,0 +1,291 @@
+package worker
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"super-ngp/internal/protocol"
+)
+
+type identity struct{ Master, NodeID, Token, ReleasePublicKey, Nginx string }
+type LocalOptions struct {
+	DataDir, Master, Token, Nginx, Version, BindIP string
+	AllowHTTP                                      bool
+}
+type api struct {
+	id     identity
+	client *http.Client
+}
+
+func newAPI(id identity) *api {
+	return &api{id: id, client: &http.Client{Timeout: 35 * time.Second, CheckRedirect: noRedirect}}
+}
+func validateMaster(raw string, allowHTTP bool) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	if u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("master must be an http(s) base URL without credentials")
+	}
+	loop := strings.EqualFold(u.Hostname(), "localhost") || net.ParseIP(u.Hostname()).IsLoopback()
+	if u.Scheme != "https" && !(u.Scheme == "http" && (allowHTTP || loop)) {
+		return "", errors.New("use HTTPS or explicitly allow private-network HTTP with --allow-http")
+	}
+	return strings.TrimRight(u.String(), "/"), nil
+}
+func (a *api) post(ctx context.Context, path string, body, result any) error {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.id.Master+path, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if a.id.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+a.id.Token)
+	}
+	res, err := a.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 && res.StatusCode != 201 {
+		return fmt.Errorf("master %s HTTP %d", path, res.StatusCode)
+	}
+	const maxResponse = 16 << 20
+	b, err := io.ReadAll(io.LimitReader(res.Body, maxResponse+1))
+	if err != nil {
+		return err
+	}
+	if len(b) > maxResponse {
+		return errors.New("master response exceeds size limit")
+	}
+	return json.Unmarshal(b, result)
+}
+func acquire(dir, name string) (*os.File, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_RDWR|os.O_CREATE, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err = lockFile(f); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("%s already in use: %w", dir, err)
+	}
+	return f, nil
+}
+func Join(ctx context.Context, opts LocalOptions) error {
+	if opts.Token == "" {
+		return errors.New("provide the one-time --token")
+	}
+	master, err := validateMaster(opts.Master, opts.AllowHTTP)
+	if err != nil {
+		return err
+	}
+	lock, err := acquire(opts.DataDir, "worker.lock")
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	idFile := filepath.Join(opts.DataDir, "identity.json")
+	if _, err := os.Stat(idFile); err == nil {
+		return errors.New("worker already enrolled; use run with this data directory")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	binary, err := resolveNginx(opts.DataDir, opts.Nginx)
+	if err != nil {
+		return err
+	}
+	rt, err := openRuntime(opts.DataDir, binary)
+	if err != nil {
+		return err
+	}
+	if opts.BindIP != "" {
+		ip := net.ParseIP(opts.BindIP)
+		if ip == nil || ip.To4() == nil || strings.Contains(opts.BindIP, ":") {
+			return errors.New("--bind-ip requires a local IPv4 address")
+		}
+		ln, err := net.Listen("tcp4", net.JoinHostPort(ip.String(), "0"))
+		if err != nil {
+			return fmt.Errorf("--bind-ip: %w", err)
+		}
+		_ = ln.Close()
+	}
+	rt.state.BindIP = opts.BindIP
+	if err := writeJSON(filepath.Join(rt.Dir, "state.json"), rt.state); err != nil {
+		return err
+	}
+	id := identity{Master: master, Nginx: binary}
+	host, err := os.Hostname()
+	if err != nil {
+		return err
+	}
+	request := protocol.JoinRequest{Token: opts.Token, Hostname: host, OS: runtime.GOOS, Arch: runtime.GOARCH, Version: opts.Version}
+	var joined protocol.JoinResponse
+	if err = newAPI(id).post(ctx, protocol.JoinPath, request, &joined); err != nil {
+		return err
+	}
+	key, err := base64.StdEncoding.DecodeString(joined.ReleasePublicKey)
+	if err != nil || len(key) != ed25519.PublicKeySize || joined.NodeID == "" || joined.Token == "" {
+		return errors.New("master returned incomplete identity or invalid release key")
+	}
+	id.NodeID = joined.NodeID
+	id.Token = joined.Token
+	id.ReleasePublicKey = joined.ReleasePublicKey
+	return writeJSON(idFile, id)
+}
+
+var ErrUpgrade = errors.New("switch to staged worker release")
+
+func Agent(ctx context.Context, dataDir, version string) error {
+	lock, err := acquire(dataDir, "worker.lock")
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	var id identity
+	if err := readJSON(filepath.Join(dataDir, "identity.json"), &id); err != nil {
+		return fmt.Errorf("read enrollment: %w", err)
+	}
+	r, err := openRuntime(dataDir, id.Nginx)
+	if err != nil {
+		return err
+	}
+	client := newAPI(id)
+	report := protocol.SyncRequest{NodeID: id.NodeID, Version: version, NginxVersion: r.Version}
+	var upgrade upgradeState
+	if err = loadUpgrade(dataDir, &upgrade); err != nil {
+		return err
+	}
+	// Candidate readiness requires the enrolled identity, selected runtime and
+	// previous confirmed config to load before the supervisor accepts this binary.
+	if err = r.recover(); err != nil {
+		if upgrade.Pending != "" {
+			return err
+		}
+		report.ApplyError = err.Error()
+		r.note("error", "offline recovery: "+err.Error())
+	} else if upgrade.Pending != "" {
+		if err := confirmUpgrade(dataDir, version); err != nil {
+			return err
+		}
+	}
+	meter := newSampler(r)
+	var lastMetric, lastRetry, lastAttempt time.Time
+	var lastNetwork string
+	for ctx.Err() == nil {
+		if rev, ok := r.actual(); ok && rev == r.state.Revision {
+			report.AppliedRevision = rev
+		} else {
+			report.AppliedRevision = 0
+			if r.state.Revision > 0 && time.Since(lastRetry) > 5*time.Second {
+				lastRetry = time.Now()
+				if err := r.recover(); err != nil {
+					report.ApplyError = err.Error()
+				} else {
+					report.AppliedRevision = r.state.Revision
+					report.ApplyError = ""
+				}
+			}
+		}
+		if time.Since(lastMetric) > 3*time.Second && (report.Metrics == nil || time.Since(lastMetric) > time.Minute) {
+			report.Metrics = meter.collect(r)
+			lastMetric = time.Now()
+			if err := r.rotate(); err != nil {
+				r.note("warn", "log rotation: "+err.Error())
+			}
+		}
+		if e := loadUpgrade(dataDir, &upgrade); e != nil {
+			return e
+		}
+		report.Upgrade = upgrade.Result
+		var resp protocol.SyncResponse
+		err = client.post(ctx, protocol.SyncPath, report, &resp)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err != nil {
+			if err.Error() != lastNetwork {
+				r.note("warn", err.Error())
+				lastNetwork = err.Error()
+			}
+			if !pause(ctx, 2*time.Second) {
+				return nil
+			}
+			continue
+		}
+		lastNetwork = ""
+		report.Logs = nil
+		report.Metrics = nil
+		if resp.Snapshot != nil {
+			rev := resp.Snapshot.Revision
+			if rev != report.AttemptedRevision || time.Since(lastAttempt) > 30*time.Second {
+				lastAttempt = time.Now()
+				report.AttemptedRevision = rev
+				if err := r.Apply(*resp.Snapshot); err != nil {
+					report.ApplyError = err.Error()
+					r.note("error", fmt.Sprintf("apply %d: %s", rev, err))
+				} else {
+					report.ApplyError = ""
+					r.note("info", fmt.Sprintf("applied revision %d", rev))
+				}
+			} else if report.ApplyError != "" {
+				if !pause(ctx, time.Second) {
+					return nil
+				}
+			}
+		}
+		if resp.LogQuery != nil {
+			logs := r.query(*resp.LogQuery)
+			report.Logs = &logs
+		}
+		if resp.Release != nil && !(upgrade.Result != nil && upgrade.Result.ReleaseID == resp.Release.ID && upgrade.Result.Attempt == resp.UpgradeAttempt) {
+			if err := stageUpgrade(ctx, dataDir, client, *resp.Release, resp.UpgradeAttempt); err != nil {
+				upgrade.Result = &protocol.UpgradeResult{ReleaseID: resp.Release.ID, Attempt: resp.UpgradeAttempt, Status: "failed", Error: err.Error()}
+				if err := saveUpgrade(dataDir, upgrade); err != nil {
+					return err
+				}
+				r.note("error", "upgrade: "+upgrade.Result.Error)
+			} else {
+				return ErrUpgrade
+			}
+		}
+		// Supports servers returning an empty response immediately and avoids busy polling.
+		if resp.Snapshot == nil && resp.LogQuery == nil && resp.Release == nil {
+			if !pause(ctx, 250*time.Millisecond) {
+				return nil
+			}
+		}
+	}
+	return nil
+}
+func pause(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}

@@ -1,0 +1,381 @@
+package master
+
+import (
+	"database/sql"
+	"errors"
+
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"super-ngp/internal/protocol"
+	"super-ngp/internal/worker"
+)
+
+var domainPattern = regexp.MustCompile(`^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+
+func domainOK(name string, wild bool) bool {
+	if wild {
+		name = strings.TrimPrefix(name, "*.")
+	}
+	return len(name) <= 253 && domainPattern.MatchString(name)
+}
+func (s *Server) configRoutes() {
+	s.route("GET /api/services", true, func(http.ResponseWriter, *http.Request) (any, error) { return list[protocol.Site](s.db, "site") })
+	s.route("GET /api/upstreams", true, func(http.ResponseWriter, *http.Request) (any, error) {
+		return list[protocol.Upstream](s.db, "upstream")
+	})
+	for _, method := range []string{"POST", "PUT"} {
+		suffix := ""
+		if method == "PUT" {
+			suffix = "/{id}"
+		}
+		s.route(method+" /api/services"+suffix, true, s.saveSite)
+		s.route(method+" /api/upstreams"+suffix, true, s.saveUpstream)
+	}
+	s.route("DELETE /api/services/{id}", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		return ok(), remove(s.db, "site", r.PathValue("id"))
+	})
+	s.route("DELETE /api/upstreams/{id}", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		return ok(), transaction(s.db, func(tx *sql.Tx) error {
+			sites, err := list[protocol.Site](tx, "site")
+			if err != nil {
+				return err
+			}
+			for _, site := range sites {
+				for _, route := range site.Routes {
+					if route.UpstreamID == r.PathValue("id") {
+						return problem(409, "服务 %s 正在使用此上游", site.Name)
+					}
+				}
+			}
+			return remove(tx, "upstream", r.PathValue("id"))
+		})
+	})
+	s.route("GET /api/log-policy", true, func(http.ResponseWriter, *http.Request) (any, error) { return logPolicy(s.db) })
+	s.route("PUT /api/log-policy", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		var p protocol.LogPolicy
+		if e := read(r, &p); e != nil {
+			return nil, e
+		}
+		if p.MaxMegabytes < 1 || p.MaxMegabytes > 4096 || p.KeepFiles < 1 || p.KeepFiles > 100 || !slices.Contains([]string{"", "debug", "info", "notice", "warn", "error", "crit", "alert", "emerg"}, p.ErrorLevel) {
+			return nil, problem(400, "日志大小、保留数或级别无效")
+		}
+		return p, put(s.db, "system", "logPolicy", p)
+	})
+	s.route("GET /api/nodes/{id}/preview", true, s.preview)
+	s.route("GET /api/nodes/{id}/revisions", true, s.revisions)
+	s.route("POST /api/publish", true, s.publish)
+	s.route("POST /api/nodes/{id}/publish", true, s.publish)
+	s.route("POST /api/nodes/{id}/rollback", true, s.rollback)
+	s.migrationRoutes()
+}
+func ok() any { return map[string]bool{"ok": true} }
+func logPolicy(db queryer) (protocol.LogPolicy, error) {
+	p, err := load[protocol.LogPolicy](db, "system", "logPolicy")
+	if errors.Is(err, sql.ErrNoRows) {
+		return protocol.LogPolicy{Enabled: true, MaxMegabytes: 32, KeepFiles: 5, ErrorLevel: "warn"}, nil
+	}
+	return p, err
+}
+func objectID(db queryer, r *http.Request, kind string) (string, error) {
+	path := r.PathValue("id")
+	if path == "" {
+		return id(), nil
+	}
+	var exists int
+	return path, db.QueryRow("SELECT 1 FROM objects WHERE kind=? AND id=?", kind, path).Scan(&exists)
+}
+func validateRendered(snap protocol.Snapshot) (string, error) {
+	if snap.Revision == 0 {
+		snap.Revision = 1
+	}
+	// Pick a preview-only loopback probe port distinct from managed listeners.
+	port := 18999
+	for _, site := range snap.Sites {
+		if site.HTTPPort == port || site.HTTPSPort == port {
+			port = 0
+			break
+		}
+	}
+	if port == 0 {
+		used := map[int]bool{}
+		for _, site := range snap.Sites {
+			used[site.HTTPPort] = true
+			used[site.HTTPSPort] = true
+		}
+		for p := 18000; p <= 65535; p++ {
+			if !used[p] {
+				port = p
+				break
+			}
+		}
+	}
+	out, e := worker.Render(snap, "/managed/revisions/"+strconv.FormatInt(snap.Revision, 10), port, "preview", true)
+	if e != nil {
+		return "", problem(400, "Nginx 配置无效：%s", e)
+	}
+	return out, nil
+}
+func (s *Server) saveSite(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var site protocol.Site
+	if err := read(r, &site); err != nil {
+		return nil, err
+	}
+	site.Name = strings.TrimSpace(site.Name)
+	if site.Name == "" || len(site.Name) > 128 || len(site.Domains) == 0 || len(site.Domains) > 100 || len(site.Routes) > 100 || len(site.NodeIDs) > 1024 {
+		return nil, problem(400, "服务名称、域名、路由或节点数量无效")
+	}
+	err := transaction(s.db, func(tx *sql.Tx) error {
+		var e error
+		site.ID, e = objectID(tx, r, "site")
+		if e != nil {
+			return e
+		}
+		for _, n := range site.NodeIDs {
+			if _, e := load[Node](tx, "node", n); e != nil {
+				return problem(400, "节点不存在")
+			}
+		}
+		for i, d := range site.Domains {
+			site.Domains[i] = strings.ToLower(strings.TrimSpace(d))
+			if !domainOK(site.Domains[i], true) {
+				return problem(400, "域名无效")
+			}
+		}
+		if site.CertificateID != "" {
+			if _, e := load[certRecord](tx, "certificate", site.CertificateID); e != nil {
+				return problem(400, "证书不存在")
+			}
+		}
+		// Editing an HTTPS site can precede issuance. Only publication requires the actual keypair.
+		up, err := list[protocol.Upstream](tx, "upstream")
+		if err != nil {
+			return err
+		}
+		check := site
+		check.Enabled = true
+		snap := protocol.Snapshot{Sites: []protocol.Site{check}, Upstreams: up}
+		if site.CertificateID != "" {
+			snap.Certificates = []protocol.Certificate{{ID: site.CertificateID}}
+		}
+		if _, err := validateRendered(snap); err != nil {
+			return err
+		}
+		return put(tx, "site", site.ID, site)
+	})
+	return site, err
+}
+func (s *Server) saveUpstream(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var u protocol.Upstream
+	if err := read(r, &u); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(u.Name) == "" || len(u.Name) > 128 || len(u.Servers) > 1024 {
+		return nil, problem(400, "上游名称或服务器数量无效")
+	}
+	err := transaction(s.db, func(tx *sql.Tx) error {
+		var e error
+		u.ID, e = objectID(tx, r, "upstream")
+		if e != nil {
+			return e
+		}
+		if _, e = validateRendered(protocol.Snapshot{Upstreams: []protocol.Upstream{u}}); e != nil {
+			return e
+		}
+		return put(tx, "upstream", u.ID, u)
+	})
+	return u, err
+}
+func build(db queryer, node string, extra []string) (protocol.Snapshot, error) {
+	var snap protocol.Snapshot
+	p, e := logPolicy(db)
+	if e != nil {
+		return snap, e
+	}
+	snap.LogPolicy = p
+	sites, e := list[protocol.Site](db, "site")
+	if e != nil {
+		return snap, e
+	}
+	ups := map[string]bool{}
+	certs := map[string]bool{}
+	for _, site := range sites {
+		if !site.Enabled || (!slices.Contains(site.NodeIDs, node) && !slices.Contains(extra, site.ID)) {
+			continue
+		}
+		// Node assignments belong to Master; identity lists are not part of deployable config.
+		site.NodeIDs = nil
+		snap.Sites = append(snap.Sites, site)
+		if site.HTTPSPort > 0 {
+			c, e := load[certRecord](db, "certificate", site.CertificateID)
+			if e != nil {
+				return snap, e
+			}
+			if c.KeyPEM == "" || c.ChainPEM == "" {
+				return snap, problem(409, "服务 %s 的证书尚未签发", site.Name)
+			}
+			if e = usableCert(c, site.Domains); e != nil {
+				return snap, problem(409, "服务 %s：%s", site.Name, e)
+			}
+			if !certs[site.CertificateID] {
+				snap.Certificates = append(snap.Certificates, protocol.Certificate{ID: c.ID, ChainPEM: c.ChainPEM, KeyPEM: c.KeyPEM})
+			}
+			certs[c.ID] = true
+		}
+		for _, r := range site.Routes {
+			if r.UpstreamID != "" && !ups[r.UpstreamID] {
+				u, e := load[protocol.Upstream](db, "upstream", r.UpstreamID)
+				if e != nil {
+					return snap, e
+				}
+				snap.Upstreams = append(snap.Upstreams, u)
+				ups[u.ID] = true
+			}
+		}
+	}
+	return snap, nil
+}
+func (s *Server) preview(_ http.ResponseWriter, r *http.Request) (any, error) {
+	node := r.PathValue("id")
+	if _, err := load[Node](s.db, "node", node); err != nil {
+		return nil, err
+	}
+	var cfg string
+	var sites []protocol.Site
+	err := transaction(s.db, func(tx *sql.Tx) error {
+		snap, e := build(tx, node, nil)
+		if e != nil {
+			return e
+		}
+		sites = snap.Sites
+		cfg, e = validateRendered(snap)
+		return e
+	})
+	return map[string]any{"config": cfg, "sites": sites}, err
+}
+func (s *Server) publish(_ http.ResponseWriter, r *http.Request) (any, error) {
+	ids := []string{r.PathValue("id")}
+	if ids[0] == "" {
+		var in struct {
+			NodeIDs []string `json:"nodeIds"`
+		}
+		if e := read(r, &in); e != nil {
+			return nil, e
+		}
+		ids = in.NodeIDs
+	}
+	if len(ids) == 0 {
+		return nil, problem(400, "请选择发布目标")
+	}
+	out := map[string]int64{}
+	err := transaction(s.db, func(tx *sql.Tx) error {
+		for _, key := range ids {
+			if out[key] != 0 {
+				continue
+			}
+			n, e := load[Node](tx, "node", key)
+			if e != nil {
+				return e
+			}
+			if err := guardMigration(tx, key); err != nil {
+				return err
+			}
+			snap, e := build(tx, key, nil)
+			if e != nil {
+				return e
+			}
+			if e = preserveChallenges(tx, n, &snap); e != nil {
+				return e
+			}
+			if _, e = validateRendered(snap); e != nil {
+				return e
+			}
+			if e = saveRevision(tx, &n, snap); e != nil {
+				return e
+			}
+			out[key] = n.DesiredRevision
+		}
+		return nil
+	})
+	if err == nil {
+		s.wake(ids...)
+	}
+	return map[string]any{"revisions": out}, err
+}
+func preserveChallenges(tx *sql.Tx, n Node, snap *protocol.Snapshot) error {
+	if n.DesiredRevision == 0 {
+		return nil
+	}
+	old, err := revision(tx, n.ID, n.DesiredRevision)
+	if err == nil {
+		snap.Challenges = old.Challenges
+	}
+	return err
+}
+func (s *Server) rollback(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var in struct{ Revision int64 }
+	if e := read(r, &in); e != nil {
+		return nil, e
+	}
+	node := r.PathValue("id")
+	var rev int64
+	err := transaction(s.db, func(tx *sql.Tx) error {
+		n, e := load[Node](tx, "node", node)
+		if e != nil {
+			return e
+		}
+		if e = guardMigration(tx, node); e != nil {
+			return e
+		}
+		snap, e := revision(tx, node, in.Revision)
+		if e != nil {
+			return e
+		}
+		if e = preserveChallenges(tx, n, &snap); e != nil {
+			return e
+		}
+		if e = saveRevision(tx, &n, snap); e != nil {
+			return e
+		}
+		rev = n.DesiredRevision
+		return nil
+	})
+	if err == nil {
+		s.wake(node)
+	}
+	return map[string]any{"revision": rev}, err
+}
+func (s *Server) revisions(_ http.ResponseWriter, r *http.Request) (any, error) {
+	node := r.PathValue("id")
+	n, err := load[Node](s.db, "node", node)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query("SELECT id,created FROM revisions WHERE worker=? ORDER BY id DESC LIMIT 100", node)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []map[string]any{}
+	for rows.Next() {
+		var rev, stamp int64
+		if err = rows.Scan(&rev, &stamp); err != nil {
+			return nil, err
+		}
+		status := "historical"
+		switch {
+		case rev == n.AppliedRevision:
+			status = "applied"
+		case rev == n.AttemptedRevision && n.ApplyError != "":
+			status = "failed"
+		case rev == n.DesiredRevision:
+			status = "pending"
+		}
+		result = append(result, map[string]any{"revision": rev, "createdAt": time.Unix(stamp, 0).UTC(), "status": status})
+	}
+	return result, rows.Err()
+}

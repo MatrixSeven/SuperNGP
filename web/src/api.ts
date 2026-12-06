@@ -1,0 +1,99 @@
+import { useCallback, useEffect, useState } from 'react'
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
+export async function request<T>(
+  path: string,
+  method = 'GET',
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  const multipart = body instanceof FormData
+  const response = await fetch('/api' + path, {
+    method,
+    signal,
+    credentials: 'same-origin',
+    headers: body === undefined || multipart ? {} : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : multipart ? body : JSON.stringify(body),
+  })
+  const raw = await response.text()
+  let result
+  try {
+    result = raw ? JSON.parse(raw) : null
+  } catch {
+    throw new ApiError(response.status, 'Master 返回了无法读取的响应（HTTP ' + response.status + '）')
+  }
+  if (!response.ok) {
+    if (response.status === 401 && path !== '/login' && path !== '/session')
+      window.dispatchEvent(new Event('session-ended'))
+    throw new ApiError(response.status, result?.error || response.statusText)
+  }
+  return result as T
+}
+
+export function useResource<T>(
+  loader: (signal: AbortSignal) => Promise<T>,
+  dependencies: readonly unknown[],
+  interval = 0,
+) {
+  const [data, setData] = useState<T>()
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [version, setVersion] = useState(0)
+  const reload = useCallback(() => setVersion((v) => v + 1), [])
+  useEffect(() => {
+    setData(undefined)
+    setError('')
+  }, dependencies)
+  useEffect(() => {
+    const controller = new AbortController()
+    let busy = false
+    async function run() {
+      if (busy) return
+      busy = true
+      setLoading(true)
+      try {
+        const result = await loader(controller.signal)
+        if (!controller.signal.aborted) {
+          setData(result)
+          setError('')
+        }
+      } catch (e) {
+        if (!controller.signal.aborted) setError(message(e))
+      } finally {
+        busy = false
+        if (!controller.signal.aborted) setLoading(false)
+      }
+    }
+    void run()
+    const timer = interval
+      ? window.setInterval(() => {
+          if (!document.hidden) void run()
+        }, interval)
+      : undefined
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+    }
+  }, [...dependencies, interval, version])
+  return { data, error, loading, reload }
+}
+
+export const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+export const ident = (id: string) => encodeURIComponent(id)
+export function time(value?: string | number) {
+  if (!value || String(value).startsWith('0001-')) return '—'
+  const date = new Date(typeof value === 'number' && value < 1e12 ? value * 1000 : value)
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('zh-CN', { hour12: false })
+}
+export const fmt = (value?: number | null, digits = 0) =>
+  value == null || !Number.isFinite(value)
+    ? '—'
+    : value.toLocaleString('zh-CN', { maximumFractionDigits: digits })

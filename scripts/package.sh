@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+version=${VERSION:-v0.0.0-dev}
+build_dir=${BUILDDIR:-bin}
+go_cmd=${GO:-go}
+release_dir="$build_dir/$version"
+mkdir -p "$release_dir"
+
+for target in linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
+  platform=${target%/*}
+  architecture=${target#*/}
+  extension=
+  if [[ $platform == windows ]]; then extension=.exe; fi
+  env GOOS="$platform" GOARCH="$architecture" CGO_ENABLED=0 \
+    "$go_cmd" build -tags webui -trimpath -ldflags "-X main.version=$version" \
+    -o "$release_dir/master-$platform-$architecture$extension" ./cmd/master
+  env GOOS="$platform" GOARCH="$architecture" CGO_ENABLED=0 \
+    "$go_cmd" build -trimpath -ldflags "-X main.version=$version" \
+    -o "$release_dir/worker-$platform-$architecture$extension" ./cmd/worker
+done
+
+(
+  cd "$release_dir"
+  sha256sum master-* worker-* > SHA256SUMS
+  sha256sum -c SHA256SUMS
+)

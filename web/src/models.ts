@@ -1,0 +1,166 @@
+export interface Metric {
+  time: string
+  cpuPercent: number
+  memoryPercent: number
+  connections: number
+  requests: number
+  sites?: {
+    siteId: string
+    requests: number
+    errors4xx: number
+    errors5xx: number
+    bytes: number
+    sumLatencyMs: number
+  }[]
+}
+export interface NodeRow {
+  id: string
+  name: string
+  address: string
+  status: string
+  hostname: string
+  os: string
+  arch: string
+  version: string
+  nginxVersion: string
+  desiredRevision: number
+  appliedRevision: number
+  attemptedRevision: number
+  applyError: string
+  lastSeen: string
+  releaseId?: string
+  expectedVersion?: string
+  upgradeStatus?: string
+  upgradeError?: string
+  requestsPerSecond?: number | null
+  metrics?: Metric
+}
+export interface Route {
+  path: string
+  target?: string
+  upstreamId?: string
+  webSocket: boolean
+  timeoutSeconds?: number
+  stripPrefix?: boolean
+}
+export interface Site {
+  id: string
+  name: string
+  domains: string[]
+  httpPort: number
+  httpsPort: number
+  certificateId?: string
+  redirectHttps: boolean
+  enabled: boolean
+  routes: Route[]
+  nodeIds?: string[]
+}
+export interface Backend {
+  address: string
+  weight: number
+  backup: boolean
+}
+export interface Upstream {
+  id: string
+  name: string
+  algorithm: string
+  scheme: string
+  servers: Backend[]
+}
+export interface Cert {
+  id: string
+  name: string
+  domains: string[]
+  email: string
+  challenge: string
+  dnsProvider: string
+  staging: boolean
+  status: string
+  expiresAt?: string
+  lastAttempt?: string
+  publicProbe?: boolean
+  lastError?: string
+  issuer?: string
+  serial?: string
+  updatedAt?: string
+}
+export interface Report {
+  sampleCount: number
+  id: string
+  name: string
+  requests: number
+  errors4xx: number
+  errors5xx: number
+  bytes: number
+  avgLatencyMs: number
+  cpuPercent: number
+  memoryPercent: number
+  connections: number
+  requestsPerSecond: number
+}
+export interface Join {
+  id: string
+  name: string
+  linux_command: string
+  windows_command: string
+  expiresInHours: number
+}
+export interface Policy {
+  enabled: boolean
+  maxMegabytes: number
+  keepFiles: number
+  errorLevel: string
+}
+export interface LogRow {
+  time: string
+  kind: string
+  siteId?: string
+  level?: string
+  host?: string
+  method?: string
+  path?: string
+  client?: string
+  requestId?: string
+  status?: number
+  upstream?: string
+  durationMs?: number
+  bytes?: number
+  revision?: number
+  message?: string
+}
+export interface Release {
+  id: string
+  version: string
+  os: string
+  arch: string
+  sha256: string
+  size: number
+}
+export const blankSite = (): Site => ({
+  id: '',
+  name: '',
+  domains: [],
+  httpPort: 80,
+  httpsPort: 0,
+  redirectHttps: false,
+  enabled: true,
+  routes: [{ path: '/', target: '', webSocket: false, timeoutSeconds: 60 }],
+  nodeIds: [],
+})
+export const blankUpstream = (): Upstream => ({
+  id: '',
+  name: '',
+  scheme: 'http',
+  algorithm: 'round_robin',
+  servers: [{ address: '', weight: 1, backup: false }],
+})
+export const bytes = (n?: number) =>
+  n == null
+    ? '—'
+    : n < 1024
+      ? n + ' B'
+      : n < 1048576
+        ? (n / 1024).toFixed(1) + ' KiB'
+        : n < 1073741824
+          ? (n / 1048576).toFixed(1) + ' MiB'
+          : (n / 1073741824).toFixed(2) + ' GiB'

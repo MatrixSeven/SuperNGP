@@ -1,0 +1,458 @@
+package master
+
+import (
+	"context"
+	"crypto/tls"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"super-ngp/internal/protocol"
+)
+
+type migration struct {
+	ID                  string    `json:"id"`
+	SourceID            string    `json:"sourceId"`
+	TargetID            string    `json:"targetId"`
+	SiteIDs             []string  `json:"siteIds"`
+	AllowLocalUpstreams bool      `json:"allowLocalUpstreams"`
+	Status              string    `json:"status"`
+	SourceRevision      int64     `json:"sourceRevision"`
+	PreviousRevision    int64     `json:"previousRevision"`
+	TargetRevision      int64     `json:"targetRevision"`
+	CreatedAt           time.Time `json:"createdAt"`
+	VerifiedAddress     string    `json:"verifiedAddress,omitempty"`
+	VerifiedAt          time.Time `json:"verifiedAt"`
+	LastError           string    `json:"lastError,omitempty"`
+	Probes              []string  `json:"probes,omitempty"`
+}
+
+func (s *Server) migrationRoutes() {
+	s.route("GET /api/migrations", true, func(http.ResponseWriter, *http.Request) (any, error) { return list[migration](s.db, "migration") })
+	s.route("POST /api/migrations", true, s.stageMigration)
+	s.route("POST /api/migrations/{id}/verify", true, s.verifyMigration)
+	s.route("POST /api/migrations/{id}/commit", true, s.commitMigration)
+	s.route("POST /api/migrations/{id}/cancel", true, s.cancelMigration)
+	s.route("POST /api/migrations/{id}/retire", true, s.retireMigration)
+}
+func activeMigration(m migration) bool { return m.Status == "staged" || m.Status == "verified" }
+func guardMigration(db queryer, node string) error {
+	ms, e := list[migration](db, "migration")
+	if e != nil {
+		return e
+	}
+	for _, m := range ms {
+		if (activeMigration(m) && (node == m.TargetID || node == m.SourceID)) || (m.Status == "committed" && node == m.SourceID) {
+			return problem(409, "节点有正在进行的迁移 %s，请先结束迁移", m.ID)
+		}
+	}
+	return nil
+}
+func sameConfig(a, b protocol.Snapshot) bool {
+	a.Revision, b.Revision = 0, 0
+	a.Challenges, b.Challenges = nil, nil
+	ba, _ := json.Marshal(a)
+	bb, _ := json.Marshal(b)
+	return string(ba) == string(bb)
+}
+func isLocal(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || strings.HasSuffix(host, ".localhost") || ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
+}
+func hasLocalUpstream(snap protocol.Snapshot) bool {
+	for _, site := range snap.Sites {
+		for _, route := range site.Routes {
+			u, e := url.Parse(route.Target)
+			if e == nil && isLocal(u.Hostname()) {
+				return true
+			}
+		}
+	}
+	for _, up := range snap.Upstreams {
+		for _, v := range up.Servers {
+			host, _, _ := net.SplitHostPort(v.Address)
+			if isLocal(host) {
+				return true
+			}
+		}
+	}
+	return false
+}
+func (s *Server) stageMigration(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var input struct {
+		SourceID            string `json:"sourceId"`
+		TargetID            string `json:"targetId"`
+		AllowLocalUpstreams bool   `json:"allowLocalUpstreams"`
+	}
+	if e := read(r, &input); e != nil {
+		return nil, e
+	}
+	if input.SourceID == "" || input.TargetID == "" || input.SourceID == input.TargetID {
+		return nil, problem(400, "请选择两个不同的节点")
+	}
+	m := migration{ID: id(), SourceID: input.SourceID, TargetID: input.TargetID, AllowLocalUpstreams: input.AllowLocalUpstreams, Status: "staged", CreatedAt: time.Now().UTC()}
+	err := transaction(s.db, func(tx *sql.Tx) error {
+		src, e := load[Node](tx, "node", m.SourceID)
+		if e != nil {
+			return e
+		}
+		dst, e := load[Node](tx, "node", m.TargetID)
+		if e != nil {
+			return e
+		}
+		if e = guardMigration(tx, src.ID); e != nil {
+			return e
+		}
+		if e = guardMigration(tx, dst.ID); e != nil {
+			return e
+		}
+		if dst.OS == "" || dst.Address == "" {
+			return problem(409, "目标节点需要先接入并设置可探测地址")
+		}
+		draft, e := build(tx, src.ID, nil)
+		if e != nil {
+			return e
+		}
+		if src.DesiredRevision == 0 || len(draft.Sites) == 0 {
+			return problem(409, "来源节点没有已发布的启用服务")
+		}
+		old, e := revision(tx, src.ID, src.DesiredRevision)
+		if e != nil {
+			return e
+		}
+		if !sameConfig(draft, old) {
+			return problem(409, "来源节点有未发布的编辑，请先发布或还原")
+		}
+		if !m.AllowLocalUpstreams && hasLocalUpstream(old) {
+			return problem(409, "来源配置包含本机上游，请先确认目标主机提供相同后端")
+		}
+		current, e := build(tx, dst.ID, nil)
+		if e != nil {
+			return e
+		}
+		if dst.DesiredRevision != 0 {
+			installed, e := revision(tx, dst.ID, dst.DesiredRevision)
+			if e != nil {
+				return e
+			}
+			if !sameConfig(current, installed) {
+				return problem(409, "目标节点有未发布的编辑，请先发布或还原")
+			}
+		} else if len(current.Sites) > 0 {
+			return problem(409, "请先发布目标节点上的现有服务")
+		}
+		sites, e := list[protocol.Site](tx, "site")
+		if e != nil {
+			return e
+		}
+		for _, site := range sites {
+			if slices.Contains(site.NodeIDs, src.ID) {
+				m.SiteIDs = append(m.SiteIDs, site.ID)
+			}
+		}
+		snap, e := build(tx, dst.ID, m.SiteIDs)
+		if e != nil {
+			return e
+		}
+		if e = preserveChallenges(tx, dst, &snap); e != nil {
+			return e
+		}
+		if _, e = validateRendered(snap); e != nil {
+			return e
+		}
+		m.SourceRevision, m.PreviousRevision = src.DesiredRevision, dst.DesiredRevision
+		if e = saveRevision(tx, &dst, snap); e != nil {
+			return e
+		}
+		m.TargetRevision = dst.DesiredRevision
+		return put(tx, "migration", m.ID, m)
+	})
+	if err == nil {
+		s.wake(m.TargetID)
+	}
+	return m, err
+}
+func checkStaged(db queryer, m migration) (Node, protocol.Snapshot, error) {
+	var snap protocol.Snapshot
+	dst, e := load[Node](db, "node", m.TargetID)
+	if e != nil {
+		return dst, snap, e
+	}
+	src, e := load[Node](db, "node", m.SourceID)
+	if e != nil {
+		return dst, snap, e
+	}
+	if src.DesiredRevision != m.SourceRevision || dst.DesiredRevision != m.TargetRevision {
+		return dst, snap, problem(409, "配置版本已变化，请取消并重新准备迁移")
+	}
+	if nodeStatus(dst).Status != "online" || dst.AppliedRevision != m.TargetRevision || dst.ApplyError != "" {
+		return dst, snap, problem(409, "目标节点尚未在线确认迁移版本")
+	}
+	snap, e = revision(db, dst.ID, m.TargetRevision)
+	if e != nil {
+		return dst, snap, e
+	}
+	curr, e := build(db, dst.ID, m.SiteIDs)
+	if e != nil {
+		return dst, snap, e
+	}
+	if !sameConfig(curr, snap) {
+		return dst, snap, problem(409, "准备后编辑了服务，请取消并重新准备迁移")
+	}
+	sites, e := list[protocol.Site](db, "site")
+	if e != nil {
+		return dst, snap, e
+	}
+	var assigned []string
+	for _, site := range sites {
+		if slices.Contains(site.NodeIDs, m.SourceID) {
+			assigned = append(assigned, site.ID)
+		}
+	}
+	if !slices.Equal(assigned, m.SiteIDs) {
+		return dst, snap, problem(409, "来源分配已变化，请重新准备")
+	}
+	return dst, snap, nil
+}
+func (s *Server) verifyMigration(_ http.ResponseWriter, r *http.Request) (any, error) {
+	key := r.PathValue("id")
+	m, e := load[migration](s.db, "migration", key)
+	if e != nil {
+		return nil, e
+	}
+	if !activeMigration(m) {
+		return nil, problem(409, "迁移状态不允许验证")
+	}
+	n, snap, e := checkStaged(s.db, m)
+	if e != nil {
+		return nil, e
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	probes, probeErr := migrationProbes(ctx, n, snap, m.SiteIDs)
+	err := transaction(s.db, func(tx *sql.Tx) error {
+		latest, err := load[migration](tx, "migration", key)
+		if err != nil {
+			return err
+		}
+		if !activeMigration(latest) {
+			return problem(409, "迁移状态已变化")
+		}
+		checked, _, err := checkStaged(tx, m)
+		if err != nil {
+			return err
+		}
+		if checked.Address != n.Address {
+			return problem(409, "目标探测地址在验证时已变更")
+		}
+		m.VerifiedAddress = n.Address
+		m.Probes = probes
+		m.Status = "verified"
+		m.VerifiedAt = time.Now().UTC()
+		m.LastError = ""
+		if probeErr != nil {
+			m.Status = "staged"
+			m.VerifiedAt = time.Time{}
+			m.LastError = probeErr.Error()
+		}
+		return put(tx, "migration", key, m)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if probeErr != nil {
+		return nil, problem(409, "目标验证失败：%s", probeErr)
+	}
+	return m, nil
+}
+func migrationProbes(ctx context.Context, n Node, snap protocol.Snapshot, moving []string) ([]string, error) {
+	probes := []string{}
+	certs := map[string]certRecord{}
+	for _, c := range snap.Certificates {
+		certs[c.ID] = certRecord{ChainPEM: c.ChainPEM, KeyPEM: c.KeyPEM}
+	}
+	for _, site := range snap.Sites {
+		if !slices.Contains(moving, site.ID) {
+			continue
+		}
+		for _, host := range site.Domains {
+			host = probeHost(host)
+			for _, port := range []int{site.HTTPPort, site.HTTPSPort} {
+				if port == 0 {
+					continue
+				}
+				scheme := "http"
+				var tlsConf *tls.Config
+				if port == site.HTTPSPort {
+					scheme = "https"
+					tlsConf = tlsConfig(certs[site.CertificateID], host)
+				}
+				addr := net.JoinHostPort(n.Address, strconv.Itoa(port))
+				tr := &http.Transport{Proxy: nil, DisableKeepAlives: true, TLSClientConfig: tlsConf, DialContext: func(c context.Context, _, _ string) (net.Conn, error) {
+					return (&net.Dialer{Timeout: 4 * time.Second}).DialContext(c, "tcp", addr)
+				}}
+				client := http.Client{Transport: tr, Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+				for _, route := range site.Routes {
+					u := url.URL{Scheme: scheme, Host: net.JoinHostPort(host, strconv.Itoa(port)), Path: route.Path}
+					req, e := http.NewRequestWithContext(ctx, "HEAD", u.String(), nil)
+					if e != nil {
+						return probes, e
+					}
+					resp, e := client.Do(req)
+					if e != nil {
+						return probes, fmt.Errorf("%s: %w", u.String(), e)
+					}
+					resp.Body.Close()
+					probes = append(probes, fmt.Sprintf("%s → %d", u.String(), resp.StatusCode))
+					if resp.StatusCode < 200 || resp.StatusCode >= 400 {
+						return probes, fmt.Errorf("%s 返回 HTTP %d", u.String(), resp.StatusCode)
+					}
+				}
+				tr.CloseIdleConnections()
+			}
+		}
+	}
+	if len(probes) == 0 {
+		return nil, fmt.Errorf("没有可验证的已启用路由")
+	}
+	return probes, nil
+}
+func (s *Server) commitMigration(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var m migration
+	e := transaction(s.db, func(tx *sql.Tx) error {
+		var err error
+		m, err = load[migration](tx, "migration", r.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		if m.Status != "verified" || time.Since(m.VerifiedAt) > 10*time.Minute {
+			return problem(409, "请先在十分钟内完成目标节点验证")
+		}
+		dst, _, err := checkStaged(tx, m)
+		if err != nil {
+			return err
+		}
+		if dst.Address != m.VerifiedAddress {
+			return problem(409, "目标探测地址已变更，请重新验证")
+		}
+		for _, id := range m.SiteIDs {
+			site, e := load[protocol.Site](tx, "site", id)
+			if e != nil {
+				return e
+			}
+			site.NodeIDs = slices.DeleteFunc(site.NodeIDs, func(v string) bool { return v == m.SourceID })
+			if !slices.Contains(site.NodeIDs, m.TargetID) {
+				site.NodeIDs = append(site.NodeIDs, m.TargetID)
+			}
+			if e = put(tx, "site", id, site); e != nil {
+				return e
+			}
+		}
+		// The source still serves its frozen revision through DNS propagation.
+		m.Status = "committed"
+		return put(tx, "migration", m.ID, m)
+	})
+	return m, e
+}
+func (s *Server) cancelMigration(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var m migration
+	e := transaction(s.db, func(tx *sql.Tx) error {
+		var err error
+		m, err = load[migration](tx, "migration", r.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		if !activeMigration(m) {
+			return problem(409, "只有准备中或已验证的迁移可取消")
+		}
+		dst, err := load[Node](tx, "node", m.TargetID)
+		if err != nil {
+			return err
+		}
+		var snap protocol.Snapshot
+		if m.PreviousRevision != 0 {
+			snap, err = revision(tx, dst.ID, m.PreviousRevision)
+			if err != nil {
+				return err
+			}
+		} else {
+			snap.LogPolicy, err = logPolicy(tx)
+			if err != nil {
+				return err
+			}
+		}
+		// Keep newly issued certificate versions and any inflight challenges when cancelling a stage.
+		for i, c := range snap.Certificates {
+			current, e := load[certRecord](tx, "certificate", c.ID)
+			if e != nil {
+				return e
+			}
+			snap.Certificates[i] = protocol.Certificate{ID: c.ID, ChainPEM: current.ChainPEM, KeyPEM: current.KeyPEM}
+		}
+		if err = preserveChallenges(tx, dst, &snap); err != nil {
+			return err
+		}
+		if err = saveRevision(tx, &dst, snap); err != nil {
+			return err
+		}
+		m.Status = "cancelled"
+		return put(tx, "migration", m.ID, m)
+	})
+	if e == nil {
+		s.wake(m.TargetID)
+	}
+	return m, e
+}
+func (s *Server) retireMigration(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var m migration
+	e := transaction(s.db, func(tx *sql.Tx) error {
+		var err error
+		m, err = load[migration](tx, "migration", r.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		if m.Status != "committed" {
+			return problem(409, "请先提交已验证的迁移")
+		}
+		src, e := load[Node](tx, "node", m.SourceID)
+		if e != nil {
+			return e
+		}
+		dst, e := load[Node](tx, "node", m.TargetID)
+		if e != nil {
+			return e
+		}
+		if nodeStatus(dst).Status != "online" || dst.AppliedRevision != dst.DesiredRevision || dst.ApplyError != "" {
+			return problem(409, "目标节点运行配置尚未确认")
+		}
+		snap, e := revision(tx, src.ID, src.DesiredRevision)
+		if e != nil {
+			return e
+		}
+		snap.Sites = slices.DeleteFunc(snap.Sites, func(site protocol.Site) bool { return slices.Contains(m.SiteIDs, site.ID) })
+		snap.Certificates = slices.DeleteFunc(snap.Certificates, func(c protocol.Certificate) bool {
+			return !slices.ContainsFunc(snap.Sites, func(site protocol.Site) bool { return site.CertificateID == c.ID })
+		})
+		snap.Upstreams = slices.DeleteFunc(snap.Upstreams, func(u protocol.Upstream) bool {
+			return !slices.ContainsFunc(snap.Sites, func(site protocol.Site) bool {
+				return slices.ContainsFunc(site.Routes, func(r protocol.Route) bool { return r.UpstreamID == u.ID })
+			})
+		})
+		if e = saveRevision(tx, &src, snap); e != nil {
+			return e
+		}
+		m.Status = "retired"
+		return put(tx, "migration", m.ID, m)
+	})
+	if e == nil {
+		s.wake(m.SourceID)
+	}
+	return m, e
+}
