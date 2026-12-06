@@ -34,7 +34,16 @@ func main() {
 	if (*tlsCert == "") != (*tlsKey == "") {
 		log.Fatal("both --tls-cert and --tls-key are required")
 	}
-	s, err := master.New(master.Options{DataDir: *data, ArtifactsDir: *artifacts, PublicURL: *origin, Username: *username, Password: os.Getenv("SUPER_NGP_ADMIN_PASSWORD"), Version: version, UI: web.Handler()})
+	wechatOrigin := os.Getenv("NGP_WECHAT_PUBLIC_ORIGIN")
+	if wechatOrigin == "" {
+		wechatOrigin = *origin
+	}
+	adminIDs := os.Getenv("NGP_WECHAT_ADMIN_IDS")
+	if adminIDs == "" {
+		adminIDs = os.Getenv("NGP_WECHAT_ADMIN_ID")
+	}
+	wc := master.WechatConfig{AppID: os.Getenv("NGP_WECHAT_APP_ID"), AppSecret: os.Getenv("NGP_WECHAT_APP_SECRET"), AdminIDs: adminIDs, Environment: os.Getenv("NGP_WECHAT_ENV"), ProviderURL: os.Getenv("NGP_WECHAT_PROVIDER_URL"), GatewayURL: os.Getenv("NGP_WECHAT_GATEWAY_URL"), Channel: os.Getenv("NGP_WECHAT_CHANNEL"), PublicOrigin: wechatOrigin}
+	s, err := master.New(master.Options{Wechat: wc, DataDir: *data, ArtifactsDir: *artifacts, PublicURL: *origin, Username: *username, Password: os.Getenv("SUPER_NGP_ADMIN_PASSWORD"), Version: version, UI: web.Handler()})
 	if err != nil {
 		log.Fatal(err)
 	}

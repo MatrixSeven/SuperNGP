@@ -66,7 +66,7 @@ export default function Overview() {
     {
       title: '启用服务',
       value: inventory.data ? inventory.data.sites.filter((s) => s.enabled).length : '—',
-      sub: '共 ' + (inventory.data?.sites.length ?? '—') + ' 个反向代理服务',
+      sub: '共 ' + (inventory.data?.sites.length ?? '—') + ' 个受管服务',
       icon: IconBranch,
     },
     {

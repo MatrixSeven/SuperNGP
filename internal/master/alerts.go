@@ -40,7 +40,18 @@ type alertEvent struct {
 	Time    time.Time `json:"time"`
 }
 
+type deliveryReceipt struct {
+	ID      string    `json:"id"`
+	EventID string    `json:"eventId"`
+	Channel string    `json:"channel"`
+	Time    time.Time `json:"time"`
+	OK      bool      `json:"ok"`
+	Status  int       `json:"status"`
+	Error   string    `json:"error,omitempty"`
+}
+
 func (s *Server) alertRoutes() {
+	s.route("POST /api/notifications/test", true, s.testNotification)
 	s.route("GET /api/events", true, func(http.ResponseWriter, *http.Request) (any, error) { return history(s.db, "notices") })
 	s.route("GET /api/deliveries", true, func(http.ResponseWriter, *http.Request) (any, error) { return history(s.db, "deliveries") })
 	s.route("GET /api/notifications", true, func(http.ResponseWriter, *http.Request) (any, error) { n, e := settings(s.db); return n.view(), e })
@@ -80,6 +91,33 @@ func (s *Server) alertRoutes() {
 		})
 		return n.view(), e
 	})
+}
+
+func (s *Server) testNotification(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var input struct {
+		Channel string `json:"channel"`
+	}
+	if err := read(r, &input); err != nil {
+		return nil, err
+	}
+	cfg, err := settings(s.db)
+	if err != nil {
+		return nil, err
+	}
+	var endpoint string
+	switch input.Channel {
+	case "bark":
+		endpoint = cfg.BarkURL
+	case "webhook":
+		endpoint = cfg.WebhookURL
+	default:
+		return nil, problem(400, "请选择 Bark 或 Webhook")
+	}
+	if endpoint == "" {
+		return nil, problem(409, "请先保存该通知通道的地址")
+	}
+	event := alertEvent{ID: id(), Type: "notification_test", Title: "Super NGP 测试通知", Message: "通知通道测试", Time: time.Now().UTC()}
+	return s.deliver(r.Context(), event, input.Channel, endpoint)
 }
 func (s *Server) notice(key, kind, title, message string) {
 	event := alertEvent{ID: id(), Type: kind, Title: title, Message: message, Time: time.Now().UTC()}
@@ -123,16 +161,21 @@ func (s *Server) notice(key, kind, title, message string) {
 			continue
 		}
 		s.wg.Add(1)
-		go func() { defer s.wg.Done(); s.deliver(event, target.channel, target.url) }()
+		go func() {
+			defer s.wg.Done()
+			if _, err := s.deliver(s.ctx, event, target.channel, target.url); err != nil {
+				log.Printf("master: record notification delivery: %v", err)
+			}
+		}()
 	}
 }
-func (s *Server) deliver(event alertEvent, channel, endpoint string) {
+func (s *Server) deliver(ctx context.Context, event alertEvent, channel, endpoint string) (deliveryReceipt, error) {
 	var payload any = event
 	if channel == "bark" {
 		payload = map[string]string{"title": event.Title, "body": event.Message, "group": "Super NGP"}
 	}
 	body, _ := json.Marshal(payload)
-	ctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(body))
 	code := 0
@@ -164,15 +207,14 @@ func (s *Server) deliver(event alertEvent, channel, endpoint string) {
 			detail = "无法连接通知服务"
 		}
 	}
-	now := time.Now().UTC()
-	out, _ := json.Marshal(map[string]any{"id": id(), "eventId": event.ID, "channel": channel, "time": now, "ok": err == nil, "status": code, "error": detail})
-	if err := transaction(s.db, func(tx *sql.Tx) error {
-		if _, e := tx.Exec("INSERT INTO deliveries(created,body) VALUES(?,?)", now.Unix(), out); e != nil {
+	receipt := deliveryReceipt{ID: id(), EventID: event.ID, Channel: channel, Time: time.Now().UTC(), OK: err == nil, Status: code, Error: detail}
+	out, _ := json.Marshal(receipt)
+	err = transaction(s.db, func(tx *sql.Tx) error {
+		if _, e := tx.Exec("INSERT INTO deliveries(created,body) VALUES(?,?)", receipt.Time.Unix(), out); e != nil {
 			return e
 		}
 		_, e := tx.Exec("DELETE FROM deliveries WHERE id<=(SELECT id FROM deliveries ORDER BY id DESC LIMIT 1 OFFSET 2000)")
 		return e
-	}); err != nil {
-		log.Printf("master: record notification delivery: %v", err)
-	}
+	})
+	return receipt, err
 }

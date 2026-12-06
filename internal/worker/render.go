@@ -113,9 +113,22 @@ func routeTarget(r protocol.Route, ups map[string]protocol.Upstream) (string, er
 	return u.Scheme + "://" + u.Host + p, nil
 }
 
-func routeBlock(b *strings.Builder, r protocol.Route, ups map[string]protocol.Upstream) error {
+func routeBlock(b *strings.Builder, r protocol.Route, ups map[string]protocol.Upstream, routeIndex int) error {
 	if !pathPattern.MatchString(r.Path) || r.TimeoutSeconds < 0 || r.TimeoutSeconds > 86400 {
 		return errors.New("invalid route path or timeout")
+	}
+	switch r.Type {
+	case "static":
+		return staticBlock(b, r, routeIndex)
+	case "", "proxy":
+	default:
+		return fmt.Errorf("unknown route type %q", r.Type)
+	}
+	if r.StaticPath != "" || len(r.StaticPaths) > 0 || r.Index != "" || r.SPAFallback {
+		return errors.New("proxy routes cannot set static directory fields")
+	}
+	if r.SSE && r.WebSocket {
+		return errors.New("SSE and WebSocket require separate routes")
 	}
 	target, err := routeTarget(r, ups)
 	if err != nil {
@@ -135,7 +148,14 @@ func routeBlock(b *strings.Builder, r protocol.Route, ups map[string]protocol.Up
 	} else {
 		b.WriteString("      proxy_set_header Connection \"\";\n")
 	}
-	fmt.Fprintf(b, "      proxy_connect_timeout %ds;\n      proxy_send_timeout %ds;\n      proxy_read_timeout %ds;\n    }\n", timeout, timeout, timeout)
+	readTimeout := timeout
+	if r.SSE {
+		if r.TimeoutSeconds == 0 {
+			readTimeout = 3600
+		}
+		b.WriteString("      proxy_buffering off;\n      proxy_cache off;\n      proxy_ignore_headers X-Accel-Buffering;\n      proxy_hide_header Cache-Control;\n      add_header Cache-Control \"no-store, no-transform\" always;\n      add_header X-Accel-Buffering no always;\n      gzip off;\n      proxy_set_header Accept-Encoding \"\";\n")
+	}
+	fmt.Fprintf(b, "      proxy_connect_timeout %ds;\n      proxy_send_timeout %ds;\n      proxy_read_timeout %ds;\n    }\n", timeout, timeout, readTimeout)
 	return nil
 }
 
@@ -230,6 +250,9 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 		if site.HTTPPort == 0 && site.HTTPSPort == 0 {
 			return "", fmt.Errorf("site %s needs a listener", site.ID)
 		}
+		if site.HTTP2 && site.HTTPSPort == 0 {
+			return "", errors.New("HTTP/2 requires a TLS listener")
+		}
 		if site.RedirectHTTPS && (site.HTTPPort == 0 || site.HTTPSPort == 0) {
 			return "", errors.New("HTTPS redirect requires both listeners")
 		}
@@ -275,6 +298,9 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 				b.WriteString("    access_log logs/access.log ngp;\n")
 			}
 			if tlsPort {
+				if site.HTTP2 {
+					b.WriteString("    http2 on;\n")
+				}
 				base := filepath.Join(revisionDir, site.CertificateID)
 				c, _ := nginxPath(base + ".crt")
 				k, _ := nginxPath(base + ".key")
@@ -292,7 +318,7 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 			} else {
 				root := false
 				paths := map[string]bool{}
-				for _, r := range site.Routes {
+				for routeIndex, r := range site.Routes {
 					if paths[r.Path] {
 						return "", fmt.Errorf("duplicate path %s", r.Path)
 					}
@@ -300,7 +326,7 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 					if r.Path == "/" {
 						root = true
 					}
-					if err := routeBlock(&b, r, up); err != nil {
+					if err := routeBlock(&b, r, up, routeIndex); err != nil {
 						return "", fmt.Errorf("site %s: %w", site.ID, err)
 					}
 				}

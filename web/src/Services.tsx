@@ -15,14 +15,13 @@ import {
   Segments,
 } from './ui'
 import { blankSite, blankUpstream } from './models'
-import type { Backend, Cert, NodeRow, Route, Site, Upstream } from './models'
+import type { Cert, NodeRow, Site, Upstream } from './models'
 import { NodeChecks, NodeSheet, PublishDialog, Revisions } from './node-ui'
 
-const algorithms: Record<string, string> = {
-  round_robin: '加权轮询',
-  least_conn: '最少连接',
-  ip_hash: 'IP 哈希',
-}
+import UpstreamForm, { algorithms, nodeName, scopeLabel, usable } from './upstream-editor'
+import { RouteEditor } from './route-editor'
+import { ServiceCertificate } from './acme-form'
+
 function SiteForm({
   initial,
   nodes,
@@ -43,16 +42,19 @@ function SiteForm({
   function field<K extends keyof Site>(key: K, v: Site[K]) {
     setSite((p) => ({ ...p, [key]: v }))
   }
-  function route(i: number, patch: Partial<Route>) {
-    field(
-      'routes',
-      site.routes.map((r, j) => (j === i ? { ...r, ...patch } : r)),
-    )
-  }
+  const targets = site.nodeIds || []
+  const needs = [
+    ...(site.http2 ? ['http2'] : []),
+    ...(site.routes.some((r) => r.type === 'static') ? ['static'] : []),
+    ...(site.routes.some((r) => r.sse) ? ['sse'] : []),
+  ]
+  const missing = nodes.filter(
+    (n) => targets.includes(n.id) && needs.some((key) => !n.capabilities?.includes(key)),
+  )
   return (
     <FormDialog
       wide
-      title={site.id ? '编辑服务' : '新建反向代理服务'}
+      title={site.id ? '编辑服务' : '新建服务'}
       close={close}
       ok="保存配置"
       submit={async () => {
@@ -64,6 +66,11 @@ function SiteForm({
             .filter(Boolean),
         }
         if (!payload.domains.length || !site.routes.length) throw Error('请至少添加一个域名和一条路由')
+        for (const r of site.routes) {
+          if (r.upstreamId && !upstreams.some((u) => u.id === r.upstreamId && usable(u, targets)))
+            throw Error(r.path + ' 的上游组未覆盖所选 Worker')
+          if (r.type === 'static' && !r.path.endsWith('/')) throw Error('静态目录路径前缀应以 / 结尾')
+        }
         await request(
           '/services' + (site.id ? '/' + ident(site.id) : ''),
           site.id ? 'PUT' : 'POST',
@@ -106,7 +113,13 @@ function SiteForm({
             max={65535}
             required
             value={site.httpsPort}
-            onChange={(e) => field('httpsPort', Number(e.target.value))}
+            onChange={(e) =>
+              setSite({
+                ...site,
+                httpsPort: Number(e.target.value),
+                http2: Number(e.target.value) > 0 && site.http2,
+              })
+            }
           />
         </Field>
       </div>
@@ -114,7 +127,9 @@ function SiteForm({
         <select
           value={site.certificateId || ''}
           required={site.httpsPort > 0}
-          onChange={(e) => field('certificateId', e.target.value)}
+          onChange={(e) =>
+            setSite({ ...site, certificateId: e.target.value, http2: !!e.target.value && site.http2 })
+          }
         >
           <option value="">选择证书</option>
           {certs.map((c) => (
@@ -142,10 +157,22 @@ function SiteForm({
           HTTP 跳转 HTTPS
         </label>
       </div>
-      <h3>目标 Worker</h3>
+      <div className="stack">
+        <label className="check">
+          <input
+            type="checkbox"
+            disabled={!site.httpsPort || !site.certificateId}
+            checked={!!site.http2}
+            onChange={(e) => field('http2', e.target.checked)}
+          />
+          启用入站 HTTP/2
+        </label>
+        <small className="hint">配置 HTTPS 端口和证书后，可允许客户端通过 TLS ALPN 协商 HTTP/2。</small>
+      </div>
+      <h3>目标 Worker（可多选）</h3>
       <NodeChecks nodes={nodes} value={site.nodeIds || []} change={(v) => field('nodeIds', v)} />
       <div className="panel-head slim">
-        <h3>反向代理路由</h3>
+        <h3>路由</h3>
         <Button
           onClick={() =>
             field('routes', [
@@ -157,197 +184,43 @@ function SiteForm({
           添加路由
         </Button>
       </div>
+      {missing.length > 0 && (
+        <p className="note">
+          {missing
+            .map(
+              (n) =>
+                n.name +
+                '（缺少 ' +
+                needs.filter((key) => !n.capabilities?.includes(key)).join('、') +
+                '）',
+            )
+            .join('；')}
+          。可先保存草稿，发布前请升级或接入支持这些功能的 Worker。
+        </p>
+      )}
       {site.routes.map((r, i) => (
-        <div key={i} className="form-block stack">
-          <div className="form-grid">
-            <Field label="路径前缀">
-              <input required value={r.path} onChange={(e) => route(i, { path: e.target.value })} />
-            </Field>
-            <Field label="代理方式">
-              <select
-                value={r.target !== undefined || r.upstreamId === undefined ? 'url' : 'group'}
-                onChange={(e) =>
-                  route(
-                    i,
-                    e.target.value === 'url'
-                      ? { upstreamId: undefined, target: '' }
-                      : { upstreamId: upstreams[0]?.id || '', target: undefined },
-                  )
-                }
-              >
-                <option value="url">目标 URL</option>
-                <option value="group">上游组</option>
-              </select>
-            </Field>
-            {r.target !== undefined || r.upstreamId === undefined ? (
-              <Field label="代理目标">
-                <input
-                  required
-                  type="url"
-                  value={r.target || ''}
-                  placeholder="http://127.0.0.1:8080"
-                  onChange={(e) => route(i, { target: e.target.value })}
-                />
-              </Field>
-            ) : (
-              <Field label="上游组">
-                <select
-                  required
-                  value={r.upstreamId}
-                  onChange={(e) => route(i, { upstreamId: e.target.value })}
-                >
-                  <option value="">选择上游组</option>
-                  {upstreams.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.name}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            )}
-            <Field label="超时（秒）">
-              <input
-                type="number"
-                min={1}
-                max={3600}
-                value={r.timeoutSeconds || 60}
-                onChange={(e) => route(i, { timeoutSeconds: Number(e.target.value) })}
-              />
-            </Field>
-          </div>
-          <div className="checks">
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={r.webSocket}
-                onChange={(e) => route(i, { webSocket: e.target.checked })}
-              />
-              WebSocket
-            </label>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={!!r.stripPrefix}
-                onChange={(e) => route(i, { stripPrefix: e.target.checked })}
-              />
-              移除路径前缀
-            </label>
-            {site.routes.length > 1 && (
-              <LinkButton
-                onClick={() =>
+        <RouteEditor
+          key={i}
+          route={r}
+          targetIds={targets}
+          nodes={nodes}
+          upstreams={upstreams}
+          change={(v) =>
+            field(
+              'routes',
+              site.routes.map((old, j) => (j === i ? v : old)),
+            )
+          }
+          remove={
+            site.routes.length > 1
+              ? () =>
                   field(
                     'routes',
                     site.routes.filter((_, j) => j !== i),
                   )
-                }
-              >
-                移除此路由
-              </LinkButton>
-            )}
-          </div>
-        </div>
-      ))}
-    </FormDialog>
-  )
-}
-function UpstreamForm({
-  initial,
-  close,
-  saved,
-}: {
-  initial: Upstream
-  close: () => void
-  saved: () => void
-}) {
-  const [item, set] = useState(initial)
-  const server = (i: number, fields: Partial<Backend>) =>
-    set({ ...item, servers: item.servers.map((s, j) => (i === j ? { ...s, ...fields } : s)) })
-  return (
-    <FormDialog
-      title={item.id ? '编辑上游组' : '创建上游组'}
-      close={close}
-      submit={async () => {
-        await request(
-          '/upstreams' + (item.id ? '/' + ident(item.id) : ''),
-          item.id ? 'PUT' : 'POST',
-          item,
-        )
-        saved()
-        close()
-      }}
-    >
-      <Field label="上游组名称">
-        <input required value={item.name} onChange={(e) => set({ ...item, name: e.target.value })} />
-      </Field>
-      <div className="form-grid">
-        <Field label="转发协议">
-          <select
-            value={item.scheme || 'http'}
-            onChange={(e) => set({ ...item, scheme: e.target.value })}
-          >
-            <option>http</option>
-            <option>https</option>
-          </select>
-        </Field>
-        <Field label="负载均衡算法">
-          <select value={item.algorithm} onChange={(e) => set({ ...item, algorithm: e.target.value })}>
-            {Object.entries(algorithms).map(([id, label]) => (
-              <option key={id} value={id}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </Field>
-      </div>
-      <div className="panel-head slim">
-        <h3>后端服务器</h3>
-        <Button
-          onClick={() =>
-            set({ ...item, servers: [...item.servers, { address: '', weight: 1, backup: false }] })
+              : undefined
           }
-        >
-          添加后端
-        </Button>
-      </div>
-      {item.servers.map((s, i) => (
-        <div key={i} className="form-block stack">
-          <div className="form-grid">
-            <Field label="地址与端口">
-              <input
-                required
-                value={s.address}
-                placeholder="10.0.0.10:8080"
-                onChange={(e) => server(i, { address: e.target.value })}
-              />
-            </Field>
-            <Field label="权重">
-              <input
-                required
-                type="number"
-                min={1}
-                value={s.weight || 1}
-                onChange={(e) => server(i, { weight: Number(e.target.value) })}
-              />
-            </Field>
-          </div>
-          <div className="actions">
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={s.backup}
-                onChange={(e) => server(i, { backup: e.target.checked })}
-              />
-              备用节点
-            </label>
-            {item.servers.length > 1 && (
-              <LinkButton
-                onClick={() => set({ ...item, servers: item.servers.filter((_, j) => j !== i) })}
-              >
-                移除
-              </LinkButton>
-            )}
-          </div>
-        </div>
+        />
       ))}
     </FormDialog>
   )
@@ -355,6 +228,8 @@ function UpstreamForm({
 export default function Services() {
   const [tab, setTab] = useState<'sites' | 'upstreams' | 'publish'>('sites'),
     [site, setSite] = useState<Site>(),
+    [issue, setIssue] = useState<Site>(),
+    [workerFilter, setWorkerFilter] = useState(''),
     [group, setGroup] = useState<Upstream>(),
     [publish, setPublish] = useState(false),
     [search, setSearch] = useState(''),
@@ -379,7 +254,7 @@ export default function Services() {
     focused = nodes.find((n) => n.id === focus)
   return (
     <>
-      <Heading title="服务与路由" description="配置反向代理和上游，按目标节点发布并核对生效版本。">
+      <Heading title="服务与路由" description="管理 HTTP 代理、静态目录、证书和服务使用的上游组。">
         <Refresh click={reload} loading={loading} />
         <Button onClick={() => setPublish(true)}>批量发布</Button>
         {tab !== 'publish' && (
@@ -398,12 +273,31 @@ export default function Services() {
           value={tab}
           onChange={setTab}
           items={[
-            ['sites', '反向代理服务'],
+            ['sites', '服务清单'],
             ['upstreams', '上游组'],
             ['publish', '配置发布'],
           ]}
         />
       </div>
+      {tab !== 'publish' && (
+        <div className="toolbar">
+          <label>
+            Worker{' '}
+            <select
+              aria-label="筛选 Worker"
+              value={workerFilter}
+              onChange={(e) => setWorkerFilter(e.target.value)}
+            >
+              <option value="">全部 Worker</option>
+              {nodes.map((n) => (
+                <option key={n.id} value={n.id}>
+                  {n.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
       {tab === 'sites' ? (
         <Panel
           title="服务清单"
@@ -419,10 +313,12 @@ export default function Services() {
           flush
         >
           <Grid
-            rows={services.filter((s) =>
-              [s.name, ...s.domains].join(' ').toLowerCase().includes(search.toLowerCase()),
+            rows={services.filter(
+              (s) =>
+                (!workerFilter || s.nodeIds?.includes(workerFilter)) &&
+                [s.name, ...s.domains].join(' ').toLowerCase().includes(search.toLowerCase()),
             )}
-            empty="暂无反向代理服务"
+            empty="暂无匹配的服务"
             rowKey={(s) => s.id}
             columns={[
               {
@@ -443,11 +339,55 @@ export default function Services() {
               {
                 title: '监听端口',
                 cell: (s) =>
-                  [s.httpPort ? 'HTTP ' + s.httpPort : '', s.httpsPort ? 'HTTPS ' + s.httpsPort : '']
+                  [
+                    s.httpPort ? 'HTTP ' + s.httpPort : '',
+                    s.httpsPort ? 'HTTPS ' + s.httpsPort + (s.http2 ? ' · HTTP/2' : '') : '',
+                  ]
                     .filter(Boolean)
                     .join(' · '),
               },
-              { title: '路由', cell: (s) => s.routes.map((r) => r.path).join('、') },
+              {
+                title: '路由',
+                cell: (s) =>
+                  s.routes
+                    .map(
+                      (r) =>
+                        r.path +
+                        (r.type === 'static'
+                          ? ' · 静态目录'
+                          : r.sse
+                            ? ' · SSE'
+                            : r.webSocket
+                              ? ' · WebSocket'
+                              : ''),
+                    )
+                    .join('、'),
+              },
+              {
+                title: '证书',
+                cell: (s) => {
+                  const attached = data?.certs.find((c) => c.id === s.certificateId),
+                    plan = data?.certs.filter((c) => c.siteId === s.id).at(-1)
+                  return (
+                    <>
+                      {attached?.name || '未绑定'}
+                      {plan && (
+                        <a className="subline link-button" href={'#certificates?id=' + ident(plan.id)}>
+                          {plan.status === 'cancelled'
+                            ? '自动申请已取消'
+                            : plan.status === 'failed'
+                              ? '签发失败 · 查看与重试'
+                              : plan.autoPublish === 'failed'
+                                ? '自动发布失败 · 查看'
+                                : plan.autoPublish === 'published'
+                                  ? '查看已签发证书'
+                                  : '查看自动申请进度'}
+                        </a>
+                      )}
+                    </>
+                  )
+                },
+              },
               {
                 title: '目标 Worker',
                 cell: (s) =>
@@ -461,6 +401,7 @@ export default function Services() {
                 cell: (s) => (
                   <div className="actions">
                     <LinkButton onClick={() => setSite(s)}>编辑</LinkButton>
+                    <LinkButton onClick={() => setIssue(s)}>自动申请证书</LinkButton>
                     <LinkButton
                       onClick={() => setDel({ path: '/services/' + ident(s.id), name: s.name })}
                     >
@@ -475,7 +416,7 @@ export default function Services() {
       ) : tab === 'upstreams' ? (
         <Panel title="负载均衡上游" flush>
           <Grid
-            rows={upstreams}
+            rows={upstreams.filter((u) => !workerFilter || usable(u, [workerFilter]))}
             rowKey={(u) => u.id}
             empty="暂无上游组"
             columns={[
@@ -483,9 +424,22 @@ export default function Services() {
                 title: '上游组',
                 cell: (u) => <LinkButton onClick={() => setGroup(u)}>{u.name}</LinkButton>,
               },
+              { title: '适用 Worker', cell: (u) => scopeLabel(u, nodes) },
               { title: '算法', cell: (u) => algorithms[u.algorithm] || u.algorithm },
               { title: '协议', cell: (u) => u.scheme || 'http' },
-              { title: '后端地址', cell: (u) => u.servers.map((s) => s.address).join('、') },
+              {
+                title: '后端地址',
+                cell: (u) => (
+                  <>
+                    {(u.servers || []).map((s) => s.address).join('、') || '按节点配置'}
+                    {Object.entries(u.nodeServers || {}).map(([id, rows]) => (
+                      <small key={id} className="subline">
+                        {nodeName(nodes, id)} · {rows.map((s) => s.address).join('、')}
+                      </small>
+                    ))}
+                  </>
+                ),
+              },
               {
                 title: '操作',
                 cell: (u) => (
@@ -528,7 +482,10 @@ export default function Services() {
           saved={reload}
         />
       )}
-      {group && <UpstreamForm initial={group} close={() => setGroup(undefined)} saved={reload} />}
+      {group && (
+        <UpstreamForm initial={group} nodes={nodes} close={() => setGroup(undefined)} saved={reload} />
+      )}
+      {issue && <ServiceCertificate site={issue} close={() => setIssue(undefined)} saved={reload} />}
       {publish && (
         <PublishDialog nodes={nodes} preselected={[]} close={() => setPublish(false)} saved={reload} />
       )}

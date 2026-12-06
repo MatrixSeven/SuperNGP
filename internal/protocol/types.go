@@ -29,12 +29,18 @@ type JoinResponse struct {
 }
 
 type Route struct {
-	Path           string `json:"path"`
-	Target         string `json:"target,omitempty"`
-	UpstreamID     string `json:"upstreamId,omitempty"`
-	WebSocket      bool   `json:"webSocket"`
-	TimeoutSeconds int    `json:"timeoutSeconds,omitempty"`
-	StripPrefix    bool   `json:"stripPrefix,omitempty"`
+	Path           string            `json:"path"`
+	Type           string            `json:"type,omitempty"` // proxy (default) or static
+	Target         string            `json:"target,omitempty"`
+	UpstreamID     string            `json:"upstreamId,omitempty"`
+	WebSocket      bool              `json:"webSocket"`
+	SSE            bool              `json:"sse,omitempty"`
+	TimeoutSeconds int               `json:"timeoutSeconds,omitempty"`
+	StripPrefix    bool              `json:"stripPrefix,omitempty"`
+	StaticPaths    map[string]string `json:"staticPaths,omitempty"` // Master, keyed by Worker ID
+	StaticPath     string            `json:"staticPath,omitempty"`  // resolved in a Worker snapshot
+	Index          string            `json:"index,omitempty"`
+	SPAFallback    bool              `json:"spaFallback,omitempty"`
 }
 
 type UpstreamServer struct {
@@ -44,11 +50,14 @@ type UpstreamServer struct {
 }
 
 type Upstream struct {
-	ID        string           `json:"id"`
-	Name      string           `json:"name"`
-	Algorithm string           `json:"algorithm"`        // round_robin, least_conn, ip_hash
-	Scheme    string           `json:"scheme,omitempty"` // http or https
-	Servers   []UpstreamServer `json:"servers"`
+	ID          string                      `json:"id"`
+	Name        string                      `json:"name"`
+	Algorithm   string                      `json:"algorithm"`        // round_robin, least_conn, ip_hash
+	Scheme      string                      `json:"scheme,omitempty"` // http or https
+	Servers     []UpstreamServer            `json:"servers"`
+	Scope       string                      `json:"scope,omitempty"` // shared (legacy default) or workers
+	NodeIDs     []string                    `json:"nodeIds,omitempty"`
+	NodeServers map[string][]UpstreamServer `json:"nodeServers,omitempty"`
 }
 
 type Site struct {
@@ -57,6 +66,7 @@ type Site struct {
 	Domains       []string `json:"domains"`
 	HTTPPort      int      `json:"httpPort"`
 	HTTPSPort     int      `json:"httpsPort"`
+	HTTP2         bool     `json:"http2,omitempty"`
 	CertificateID string   `json:"certificateId,omitempty"`
 	RedirectHTTPS bool     `json:"redirectHttps"`
 	Enabled       bool     `json:"enabled"`
@@ -166,6 +176,7 @@ type SyncRequest struct {
 	NodeID            string         `json:"nodeId"`
 	Version           string         `json:"version"`
 	NginxVersion      string         `json:"nginxVersion"`
+	Capabilities      []string       `json:"capabilities,omitempty"`
 	AppliedRevision   int64          `json:"appliedRevision"`
 	AttemptedRevision int64          `json:"attemptedRevision"`
 	ApplyError        string         `json:"applyError,omitempty"`

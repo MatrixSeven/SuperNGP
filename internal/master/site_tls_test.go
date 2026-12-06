@@ -1,0 +1,116 @@
+package master
+
+import (
+	"crypto/tls"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+	"time"
+)
+
+func TestIssuedSitePublishesOnlyRequestedSite(t *testing.T) {
+	f := newFixture(t)
+	node := f.joined("target").NodeID
+	site := f.site(node, "autotls", 18081)
+	untouched := f.site(node, "sibling", 18082)
+	initial := f.publish(node)
+	untouched.Routes[0].Target = "http://127.0.0.1:9099"
+	f.call("PUT", "/api/services/"+untouched.ID, untouched, 200, "", nil)
+
+	var certificate certRecord
+	chain, key := pair(t, site.Domains[0])
+	certificate = certRecord{ID: id(), SiteID: site.ID, Status: "issuing", AutoPublish: "pending", ChainPEM: chain, KeyPEM: key}
+	for _, entry := range []struct {
+		kind, id string
+		value    any
+	}{
+		{"certificate", certificate.ID, certificate},
+		{"site-tls-current", site.ID, certificate.ID},
+		{"site-tls-plan", certificate.ID, siteTLSPlan{Fingerprint: siteFingerprint(site), HTTPSPort: 18443, RedirectHTTPS: true}},
+	} {
+		if err := put(f.core.db, entry.kind, entry.id, entry.value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.core.installCertificate(&certificate); err != nil {
+		t.Fatal(err)
+	}
+	n, err := load[Node](f.core.db, "node", node)
+	if err != nil || n.DesiredRevision <= initial || certificate.AutoPublish != "published" {
+		t.Fatalf("certificate did not publish: %v %s %s", err, certificate.AutoPublish, certificate.AutoPublishError)
+	}
+	snap, err := revision(f.core.db, node, n.DesiredRevision)
+	if err != nil || len(snap.Certificates) != 1 || snap.Certificates[0].ID != certificate.ID || len(snap.Sites) != 2 {
+		t.Fatalf("unexpected site snapshot: %v", err)
+	}
+	for _, siteInSnapshot := range snap.Sites {
+		if siteInSnapshot.ID == site.ID && (siteInSnapshot.HTTPSPort != 18443 || !siteInSnapshot.RedirectHTTPS) {
+			t.Fatalf("site TLS plan missing: %+v", siteInSnapshot)
+		}
+		if siteInSnapshot.ID == untouched.ID && siteInSnapshot.Routes[0].Target == untouched.Routes[0].Target {
+			t.Fatal("automatic TLS also activated an unrelated draft")
+		}
+	}
+	// A concurrent recovery pass after the first confirmation is idempotent.
+	certificate.AutoPublish = "pending"
+	f.core.publishIssuedSite(&certificate)
+	rechecked, err := load[Node](f.core.db, "node", node)
+	if err != nil || rechecked.DesiredRevision != n.DesiredRevision || certificate.AutoPublish != "published" {
+		t.Fatal("automatic TLS repeated or overwrote a completed publish")
+	}
+}
+
+func TestSSLMonitorAndNotificationReceipt(t *testing.T) {
+	f := newFixture(t)
+	received := make(chan alertEvent, 8)
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var ev alertEvent
+		if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&ev) != nil {
+			w.WriteHeader(400)
+			return
+		}
+		received <- ev
+		w.WriteHeader(204)
+	}))
+	defer webhook.Close()
+	f.call("PUT", "/api/notifications", map[string]any{"enabled": true, "webhookUrl": webhook.URL}, 200, "", nil)
+	var receipt deliveryReceipt
+	f.call("POST", "/api/notifications/test", map[string]string{"channel": "webhook"}, 200, "", &receipt)
+	if !receipt.OK || receipt.Status != 204 || receipt.Channel != "webhook" || receipt.ID == "" {
+		t.Fatalf("unexpected receipt %+v", receipt)
+	}
+
+	chain, key := pair(t, "local.test")
+	pair, err := tls.X509KeyPair([]byte(chain), []byte(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsEndpoint := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	tlsEndpoint.TLS = &tls.Config{Certificates: []tls.Certificate{pair}}
+	tlsEndpoint.StartTLS()
+	defer tlsEndpoint.Close()
+	host, port, _ := net.SplitHostPort(tlsEndpoint.Listener.Addr().String())
+	n, _ := strconv.Atoi(port)
+	var monitor sslMonitor
+	f.call("POST", "/api/ssl-monitors", sslMonitorConfig{Name: "standalone", Host: host, Port: n, WarningDays: 120, Enabled: true}, 200, "", &monitor)
+	f.call("POST", "/api/ssl-monitors/"+monitor.ID+"/check", nil, 200, "", &monitor)
+	if monitor.Status != "expiring" || monitor.Verified || monitor.ExpiresAt.IsZero() || monitor.Issuer == "" || monitor.LastError == "" {
+		t.Fatalf("TLS diagnostics did not distinguish time and trust: %+v", monitor)
+	}
+	seen := map[string]bool{}
+	timer := time.After(2 * time.Second)
+	for !seen["notification_test"] || !seen["cert_expiring"] || !seen["tls_failed"] {
+		select {
+		case ev := <-received:
+			seen[ev.Type] = true
+		case <-timer:
+			t.Fatalf("missing actual Webhook deliveries: %v", seen)
+		}
+	}
+	if sslStatus(sslMonitor{ExpiresAt: time.Now().Add(-time.Hour)}, time.Now()) != "expired" {
+		t.Fatal("an expired certificate must be distinguishable from an invalid chain")
+	}
+}

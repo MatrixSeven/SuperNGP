@@ -3,9 +3,12 @@
 package worker
 
 import (
+	"fmt"
 	"golang.org/x/sys/windows"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 	"unsafe"
 )
@@ -46,4 +49,37 @@ func processAlive(pid int) bool {
 	defer windows.CloseHandle(h)
 	var code uint32
 	return windows.GetExitCodeProcess(h, &code) == nil && code == 259
+}
+
+// Windows nginx lacks disable_symlinks. Validate existing junctions and other
+// reparse points before publishing or restoring an operator-maintained public tree.
+func validateStaticTree(root string) error {
+	for p := root; ; p = filepath.Dir(p) {
+		if err := rejectReparse(p); err != nil {
+			return err
+		}
+		if p == filepath.Dir(p) {
+			break
+		}
+	}
+	return filepath.WalkDir(root, func(p string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		return rejectReparse(p)
+	})
+}
+func rejectReparse(p string) error {
+	wide, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		return err
+	}
+	flags, err := windows.GetFileAttributes(wide)
+	if err != nil {
+		return err
+	}
+	if flags&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return fmt.Errorf("a published directory cannot contain junctions or other reparse points: %s", p)
+	}
+	return nil
 }

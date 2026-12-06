@@ -57,3 +57,6 @@ func processAlive(pid int) bool {
 	err := syscall.Kill(pid, 0)
 	return err == nil || err == syscall.EPERM
 }
+
+// Nginx checks the entire path on each static file open with disable_symlinks.
+func validateStaticTree(string) error { return nil }

@@ -49,6 +49,7 @@ func openStore(dir string) (*sql.DB, error) {
 		PRAGMA busy_timeout=5000;
 		CREATE TABLE IF NOT EXISTS objects (kind TEXT NOT NULL, id TEXT NOT NULL, body BLOB NOT NULL, PRIMARY KEY(kind,id));
 		CREATE TABLE IF NOT EXISTS auth (worker TEXT PRIMARY KEY, join_hash TEXT UNIQUE, token_hash TEXT, expires INTEGER NOT NULL);
+		CREATE TABLE IF NOT EXISTS wechat_tickets (digest TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 		CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 		CREATE TABLE IF NOT EXISTS revisions (id INTEGER PRIMARY KEY AUTOINCREMENT, worker TEXT NOT NULL, created INTEGER NOT NULL, body BLOB NOT NULL);
 		CREATE INDEX IF NOT EXISTS revision_worker ON revisions(worker,id);

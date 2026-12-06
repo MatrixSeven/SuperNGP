@@ -1,0 +1,223 @@
+package master
+
+import (
+	"database/sql"
+	"errors"
+	"slices"
+
+	"super-ngp/internal/protocol"
+	"super-ngp/internal/worker"
+)
+
+// Master keeps ownership and paths in drafts. A runnable snapshot contains
+// the concrete resources that the addressed Worker is allowed to use.
+func resolveUpstream(u protocol.Upstream, node string) (protocol.Upstream, error) {
+	if node != "" && u.Scope == "workers" && !slices.Contains(u.NodeIDs, node) {
+		return u, problem(409, "上游 %s 未分配给 Worker %s", u.Name, node)
+	}
+	if override, ok := u.NodeServers[node]; ok {
+		u.Servers = override
+	} else if node == "" && len(u.Servers) == 0 {
+		// An unassigned site draft may refer to a group with per-node backends only.
+		for _, servers := range u.NodeServers {
+			u.Servers = servers
+			break
+		}
+	}
+	if len(u.Servers) == 0 {
+		return u, problem(400, "上游 %s 在 Worker %s 上没有后端地址", u.Name, node)
+	}
+	u.Scope, u.NodeIDs, u.NodeServers = "", nil, nil
+	return u, nil
+}
+
+func resolveSite(db queryer, draft protocol.Site, node string) (protocol.Site, []protocol.Upstream, error) {
+	site := draft
+	site.NodeIDs = nil
+	site.Routes = slices.Clone(draft.Routes)
+	var upstreams []protocol.Upstream
+	seen := map[string]bool{}
+	for i := range site.Routes {
+		route := &site.Routes[i]
+		if route.Type == "static" {
+			path := route.StaticPaths[node]
+			if node == "" {
+				// Only used to check an unassigned draft. No placeholder goes to a Worker.
+				path = "/draft/site"
+				for _, p := range route.StaticPaths {
+					path = p
+					break
+				}
+			}
+			if path == "" {
+				return site, nil, problem(409, "服务 %s 的路由 %s 缺少 Worker %s 对应的静态目录", site.Name, route.Path, node)
+			}
+			route.StaticPath = path
+		}
+		route.StaticPaths = nil
+		if route.UpstreamID == "" || seen[route.UpstreamID] {
+			continue
+		}
+		u, err := load[protocol.Upstream](db, "upstream", route.UpstreamID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return site, nil, problem(400, "服务 %s 的路由 %s 引用了不存在的上游", site.Name, route.Path)
+		}
+		if err != nil {
+			return site, nil, err
+		}
+		u, err = resolveUpstream(u, node)
+		if err != nil {
+			return site, nil, err
+		}
+		upstreams = append(upstreams, u)
+		seen[u.ID] = true
+	}
+	return site, upstreams, nil
+}
+
+func mappingNode(db queryer, id string) (Node, error) {
+	n, err := load[Node](db, "node", id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return n, problem(400, "Worker %s 不存在", id)
+	}
+	return n, err
+}
+
+func validateSiteDraft(db queryer, site protocol.Site) error {
+	for _, route := range site.Routes {
+		if route.StaticPath != "" {
+			return problem(400, "请通过 staticPaths 按 Worker 配置静态目录")
+		}
+		if len(route.StaticPaths) > 1024 || (len(route.StaticPaths) > 0 && route.Type != "static") {
+			return problem(400, "静态目录映射只适用于静态路由，最多 1024 台 Worker")
+		}
+		for id, path := range route.StaticPaths {
+			n, err := mappingNode(db, id)
+			if err != nil {
+				return err
+			}
+			if err = worker.ValidateStaticPath(path, n.OS); err != nil {
+				return problem(400, "Worker %s 的静态目录无效：%s", n.Name, err)
+			}
+		}
+	}
+	nodes := site.NodeIDs
+	if len(nodes) == 0 {
+		nodes = []string{""}
+	}
+	for _, id := range nodes {
+		resolved, ups, err := resolveSite(db, site, id)
+		if err != nil {
+			return err
+		}
+		resolved.Enabled = true
+		snap := protocol.Snapshot{Sites: []protocol.Site{resolved}, Upstreams: ups}
+		// Site editing may precede issuance. Publication checks the real key pair.
+		if resolved.CertificateID != "" {
+			snap.Certificates = []protocol.Certificate{{ID: resolved.CertificateID}}
+		}
+		if _, err = validateRendered(snap); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func validateUpstreamDraft(db queryer, u protocol.Upstream) error {
+	if len(u.NodeIDs) > 1024 || len(u.NodeServers) > 1024 {
+		return problem(400, "上游 Worker 数量超过上限")
+	}
+	switch u.Scope {
+	case "", "shared":
+		if len(u.NodeIDs) > 0 {
+			return problem(400, "共享上游无需绑定 Worker，指派节点请选 workers 范围")
+		}
+		if len(u.Servers) == 0 {
+			return problem(400, "共享上游需要默认后端地址")
+		}
+	case "workers":
+		if len(u.NodeIDs) == 0 {
+			return problem(400, "节点上游需要至少选择一台 Worker")
+		}
+	default:
+		return problem(400, "上游范围须为 shared 或 workers")
+	}
+	validateServers := func(servers []protocol.UpstreamServer) error {
+		if len(servers) == 0 || len(servers) > 1024 {
+			return problem(400, "每组后端地址数量应为 1 到 1024")
+		}
+		check := u
+		check.Scope, check.NodeIDs, check.NodeServers = "", nil, nil
+		check.Servers = servers
+		_, err := validateRendered(protocol.Snapshot{Upstreams: []protocol.Upstream{check}})
+		return err
+	}
+	if len(u.Servers) > 0 {
+		if err := validateServers(u.Servers); err != nil {
+			return err
+		}
+	}
+	for _, id := range u.NodeIDs {
+		if _, err := mappingNode(db, id); err != nil {
+			return err
+		}
+		if _, err := resolveUpstream(u, id); err != nil {
+			return err
+		}
+	}
+	for id, servers := range u.NodeServers {
+		if _, err := mappingNode(db, id); err != nil {
+			return err
+		}
+		if u.Scope == "workers" && !slices.Contains(u.NodeIDs, id) {
+			return problem(400, "上游后端覆盖了绑定范围以外的 Worker %s", id)
+		}
+		if err := validateServers(servers); err != nil {
+			return err
+		}
+	}
+	sites, err := list[protocol.Site](db, "site")
+	if err != nil {
+		return err
+	}
+	for _, site := range sites {
+		if !slices.ContainsFunc(site.Routes, func(r protocol.Route) bool { return r.UpstreamID == u.ID }) {
+			continue
+		}
+		for _, id := range site.NodeIDs {
+			if _, err := resolveUpstream(u, id); err != nil {
+				return problem(409, "服务 %s 仍引用此上游：%s", site.Name, err)
+			}
+		}
+	}
+	return nil
+}
+func checkCapabilities(n Node, snap protocol.Snapshot) error {
+	for _, site := range snap.Sites {
+		if !site.Enabled {
+			continue
+		}
+		check := func(needed bool, feature string) error {
+			if needed && !slices.Contains(n.Capabilities, feature) {
+				return problem(409, "Worker %s 尚未报告 %s 能力，请检查 Worker 和 Nginx 版本后发布服务 %s", n.Name, feature, site.Name)
+			}
+			return nil
+		}
+		if err := check(site.HTTP2, "http2"); err != nil {
+			return err
+		}
+		for _, r := range site.Routes {
+			if err := check(r.SSE, "sse"); err != nil {
+				return err
+			}
+			if err := check(r.Type == "static", "static"); err != nil {
+				return err
+			}
+			if r.Type == "static" {
+				if err := worker.ValidateStaticPath(r.StaticPath, n.OS); err != nil {
+					return problem(409, "Worker %s 的静态目录无效：%s", n.Name, err)
+				}
+			}
+		}
+	}
+	return nil
+}

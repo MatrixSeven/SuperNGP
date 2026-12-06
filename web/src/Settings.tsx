@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { Button } from '@arco-design/web-react'
-import { request, time, useResource } from './api'
+import { Button, Message } from '@arco-design/web-react'
+import { message, request, time, useResource } from './api'
 import {
   Chip,
   Details,
@@ -116,6 +116,8 @@ function Editor({ current, close, saved }: { current: Settings; close: () => voi
 export default function SettingsPage() {
   const [retention, setRetention] = useState<number>(),
     [edit, setEdit] = useState(false),
+    [testing, setTesting] = useState(''),
+    [testError, setTestError] = useState(''),
     [tab, setTab] = useState<'events' | 'deliveries'>('events')
   const { data, error, loading, reload } = useResource(
     async (s) => {
@@ -130,17 +132,36 @@ export default function SettingsPage() {
     [],
     15000,
   )
+  async function test(channel: 'webhook' | 'bark') {
+    if (testing) return
+    setTesting(channel)
+    setTestError('')
+    try {
+      const receipt = await request<Delivery>('/notifications/test', 'POST', { channel })
+      if (receipt.ok) Message.success(channel + ' 测试已送达')
+      else setTestError(receipt.error || '接收方未确认测试通知')
+    } catch (e) {
+      setTestError(message(e))
+    } finally {
+      setTesting('')
+      setTab('deliveries')
+      reload()
+    }
+  }
   const channel = (v?: boolean) => (
     <Chip tone={v ? 'good' : 'neutral'}>{v === undefined ? '—' : v ? '已配置' : '未配置'}</Chip>
   )
   return (
     <>
-      <Heading title="告警与设置" description="维护通知渠道，查看证书、配置发布和节点运行产生的告警。">
+      <Heading
+        title="Webhook 与告警"
+        description="设置 Bark 与通用 Webhook，测试接收端并查看每次投递结果。"
+      >
         <Refresh click={reload} loading={loading} />
       </Heading>
-      <ErrorBox error={error} />
+      <ErrorBox error={testError || error} />
       <Panel
-        title="告警通知"
+        title="Webhook 与 Bark 通知"
         tools={
           <Button type="primary" disabled={!data} onClick={() => setEdit(true)}>
             编辑通知渠道
@@ -152,8 +173,25 @@ export default function SettingsPage() {
             ['通知状态', data ? (data.settings.enabled ? '启用' : '暂停') : '—'],
             ['Bark', channel(data?.settings.barkConfigured)],
             ['通用 Webhook', channel(data?.settings.webhookConfigured)],
+            ['告警事件', '证书到期、TLS 检查异常、签发或续期失败、配置部署失败、Worker 离线'],
           ]}
         />
+        <div className="actions gap-top">
+          <Button
+            disabled={!data?.settings.webhookConfigured || (!!testing && testing !== 'webhook')}
+            loading={testing === 'webhook'}
+            onClick={() => test('webhook')}
+          >
+            发送 Webhook 测试
+          </Button>
+          <Button
+            disabled={!data?.settings.barkConfigured || (!!testing && testing !== 'bark')}
+            loading={testing === 'bark'}
+            onClick={() => test('bark')}
+          >
+            发送 Bark 测试
+          </Button>
+        </div>
       </Panel>
       <Panel
         title="指标数据保留"

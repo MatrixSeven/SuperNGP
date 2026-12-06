@@ -1,6 +1,7 @@
 package master
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"database/sql"
@@ -56,34 +57,53 @@ func guardMigration(db queryer, node string) error {
 	return nil
 }
 func sameConfig(a, b protocol.Snapshot) bool {
-	a.Revision, b.Revision = 0, 0
-	a.Challenges, b.Challenges = nil, nil
-	ba, _ := json.Marshal(a)
-	bb, _ := json.Marshal(b)
-	return string(ba) == string(bb)
+	normalize := func(s protocol.Snapshot) []byte {
+		s.Revision, s.Challenges = 0, nil
+		s.Sites = append([]protocol.Site(nil), s.Sites...)
+		s.Upstreams = append([]protocol.Upstream(nil), s.Upstreams...)
+		s.Certificates = append([]protocol.Certificate(nil), s.Certificates...)
+		slices.SortFunc(s.Sites, func(a, b protocol.Site) int { return strings.Compare(a.ID, b.ID) })
+		slices.SortFunc(s.Upstreams, func(a, b protocol.Upstream) int { return strings.Compare(a.ID, b.ID) })
+		slices.SortFunc(s.Certificates, func(a, b protocol.Certificate) int { return strings.Compare(a.ID, b.ID) })
+		b, _ := json.Marshal(s)
+		return b
+	}
+	return bytes.Equal(normalize(a), normalize(b))
 }
 func isLocal(host string) bool {
 	ip := net.ParseIP(host)
 	return host == "localhost" || strings.HasSuffix(host, ".localhost") || ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
 }
-func hasLocalUpstream(snap protocol.Snapshot) bool {
-	for _, site := range snap.Sites {
-		for _, route := range site.Routes {
-			u, e := url.Parse(route.Target)
-			if e == nil && isLocal(u.Hostname()) {
-				return true
-			}
+
+// A node-specific backend override explicitly identifies the destination's
+// local service. A reused loopback target still needs operator confirmation.
+func checkMigrationResources(db queryer, node string, site protocol.Site, allowLocal bool) error {
+	resolved, upstreams, err := resolveSite(db, site, node)
+	if err != nil {
+		return err
+	}
+	if allowLocal || !site.Enabled {
+		return nil
+	}
+	for _, route := range resolved.Routes {
+		u, err := url.Parse(route.Target)
+		if err == nil && isLocal(u.Hostname()) {
+			return problem(409, "服务 %s 的路由 %s 使用本机上游，请先确认目标 Worker 提供相同后端", site.Name, route.Path)
 		}
 	}
-	for _, up := range snap.Upstreams {
-		for _, v := range up.Servers {
-			host, _, _ := net.SplitHostPort(v.Address)
-			if isLocal(host) {
-				return true
-			}
+	for _, u := range upstreams {
+		if !slices.ContainsFunc(u.Servers, func(v protocol.UpstreamServer) bool { host, _, _ := net.SplitHostPort(v.Address); return isLocal(host) }) {
+			continue
+		}
+		draft, err := load[protocol.Upstream](db, "upstream", u.ID)
+		if err != nil {
+			return err
+		}
+		if _, mapped := draft.NodeServers[node]; !mapped {
+			return problem(409, "上游 %s 复用本机地址，请配置目标 Worker 的后端覆盖或确认其本机服务", u.Name)
 		}
 	}
-	return false
+	return nil
 }
 func (s *Server) stageMigration(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var input struct {
@@ -116,7 +136,9 @@ func (s *Server) stageMigration(_ http.ResponseWriter, r *http.Request) (any, er
 		if dst.OS == "" || dst.Address == "" {
 			return problem(409, "目标节点需要先接入并设置可探测地址")
 		}
-		draft, e := build(tx, src.ID, nil)
+		// The old machine may be lost or downgraded. Only the destination must
+		// currently support every feature of the frozen deployment.
+		draft, e := resolveSnapshot(tx, src.ID, func(site protocol.Site) bool { return slices.Contains(site.NodeIDs, src.ID) })
 		if e != nil {
 			return e
 		}
@@ -129,9 +151,6 @@ func (s *Server) stageMigration(_ http.ResponseWriter, r *http.Request) (any, er
 		}
 		if !sameConfig(draft, old) {
 			return problem(409, "来源节点有未发布的编辑，请先发布或还原")
-		}
-		if !m.AllowLocalUpstreams && hasLocalUpstream(old) {
-			return problem(409, "来源配置包含本机上游，请先确认目标主机提供相同后端")
 		}
 		current, e := build(tx, dst.ID, nil)
 		if e != nil {
@@ -154,6 +173,9 @@ func (s *Server) stageMigration(_ http.ResponseWriter, r *http.Request) (any, er
 		}
 		for _, site := range sites {
 			if slices.Contains(site.NodeIDs, src.ID) {
+				if err := checkMigrationResources(tx, dst.ID, site, m.AllowLocalUpstreams); err != nil {
+					return err
+				}
 				m.SiteIDs = append(m.SiteIDs, site.ID)
 			}
 		}
@@ -213,6 +235,9 @@ func checkStaged(db queryer, m migration) (Node, protocol.Snapshot, error) {
 	var assigned []string
 	for _, site := range sites {
 		if slices.Contains(site.NodeIDs, m.SourceID) {
+			if err := checkMigrationResources(db, dst.ID, site, m.AllowLocalUpstreams); err != nil {
+				return dst, snap, err
+			}
 			assigned = append(assigned, site.ID)
 		}
 	}
@@ -295,7 +320,7 @@ func migrationProbes(ctx context.Context, n Node, snap protocol.Snapshot, moving
 					tlsConf = tlsConfig(certs[site.CertificateID], host)
 				}
 				addr := net.JoinHostPort(n.Address, strconv.Itoa(port))
-				tr := &http.Transport{Proxy: nil, DisableKeepAlives: true, TLSClientConfig: tlsConf, DialContext: func(c context.Context, _, _ string) (net.Conn, error) {
+				tr := &http.Transport{Proxy: nil, ForceAttemptHTTP2: site.HTTP2, DisableKeepAlives: true, TLSClientConfig: tlsConf, DialContext: func(c context.Context, _, _ string) (net.Conn, error) {
 					return (&net.Dialer{Timeout: 4 * time.Second}).DialContext(c, "tcp", addr)
 				}}
 				client := http.Client{Transport: tr, Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -310,6 +335,9 @@ func migrationProbes(ctx context.Context, n Node, snap protocol.Snapshot, moving
 						return probes, fmt.Errorf("%s: %w", u.String(), e)
 					}
 					resp.Body.Close()
+					if scheme == "https" && site.HTTP2 && resp.ProtoMajor != 2 {
+						return probes, fmt.Errorf("%s 未能协商 HTTP/2", u.String())
+					}
 					probes = append(probes, fmt.Sprintf("%s → %d", u.String(), resp.StatusCode))
 					if resp.StatusCode < 200 || resp.StatusCode >= 400 {
 						return probes, fmt.Errorf("%s 返回 HTTP %d", u.String(), resp.StatusCode)

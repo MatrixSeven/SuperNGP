@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
-
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -30,6 +29,7 @@ type runtimeState struct {
 	Current, Previous string
 	LogPolicy         protocol.LogPolicy
 	TLSChecks         []tlsCheck
+	StaticMounts      []staticMount
 	DomainSites       map[string]string
 	ActiveSince       time.Time
 }
@@ -37,6 +37,7 @@ type Runtime struct {
 	Dir, Binary, Version string
 	state                runtimeState
 	stub                 bool
+	http2                bool
 	client               *http.Client
 	probeRequests        int64
 }
@@ -47,6 +48,28 @@ func newID() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b[:]), nil
+}
+func supportsHTTP2(version, build string) bool {
+	var major, minor, patch int
+	if _, err := fmt.Sscanf(strings.TrimPrefix(version, "nginx/"), "%d.%d.%d", &major, &minor, &patch); err != nil {
+		return false
+	}
+	if major < 1 || major == 1 && (minor < 25 || minor == 25 && patch < 1) {
+		return false
+	}
+	for _, flag := range strings.Fields(build) {
+		if flag == "--with-http_v2_module" {
+			return true
+		}
+	}
+	return false
+}
+func (r *Runtime) capabilities() []string {
+	features := []string{"static", "sse"}
+	if r.http2 {
+		features = append(features, "http2")
+	}
+	return features
 }
 func openRuntime(dataDir, binary string) (*Runtime, error) {
 	dir, err := filepath.Abs(filepath.Join(dataDir, "nginx"))
@@ -73,6 +96,7 @@ func openRuntime(dataDir, binary string) (*Runtime, error) {
 		return nil, fmt.Errorf("unexpected nginx -V output: %s", line)
 	}
 	rt := &Runtime{Dir: dir, Binary: binary, Version: strings.TrimPrefix(line, "nginx version: "), stub: strings.Contains(string(out), "--with-http_stub_status_module"), client: &http.Client{Timeout: 750 * time.Millisecond, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: noRedirect}}
+	rt.http2 = supportsHTTP2(rt.Version, string(out))
 	file := filepath.Join(dir, "state.json")
 	if err := readJSON(file, &rt.state); err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
@@ -228,6 +252,9 @@ func (r *Runtime) recover() error {
 		}
 		return nil
 	}
+	if err := r.checkMounts(r.state.StaticMounts); err != nil {
+		return err
+	}
 	if err := r.activate(r.state.Current, r.state.Revision); err != nil {
 		return err
 	}
@@ -239,6 +266,15 @@ func (r *Runtime) Apply(s protocol.Snapshot) error {
 	}
 	if s.Revision == r.state.Revision {
 		return r.recover()
+	}
+	for _, site := range s.Sites {
+		if site.Enabled && site.HTTP2 && !r.http2 {
+			return errors.New("HTTP/2 requires nginx >= 1.25.1 built with --with-http_v2_module")
+		}
+	}
+	mounts := staticMounts(s)
+	if err := r.checkMounts(mounts); err != nil {
+		return err
 	}
 	suffix, err := newID()
 	if err != nil {
@@ -276,6 +312,7 @@ func (r *Runtime) Apply(s protocol.Snapshot) error {
 		next.Previous = old.Current
 		next.LogPolicy = s.LogPolicy
 		next.TLSChecks = checks
+		next.StaticMounts = mounts
 		next.ActiveSince = time.Now().UTC().Truncate(time.Second)
 		next.DomainSites = map[string]string{}
 		for _, site := range s.Sites {
@@ -310,6 +347,7 @@ func (r *Runtime) Apply(s protocol.Snapshot) error {
 }
 
 type tlsCheck struct {
+	HTTP2       bool
 	Domain      string
 	Port        int
 	Fingerprint string
@@ -331,7 +369,7 @@ func tlsExpectations(s protocol.Snapshot) ([]tlsCheck, error) {
 			continue
 		}
 		for _, domain := range site.Domains {
-			out = append(out, tlsCheck{Domain: strings.Replace(domain, "*.", "ngp-probe.", 1), Port: site.HTTPSPort, Fingerprint: fingerprints[site.CertificateID]})
+			out = append(out, tlsCheck{HTTP2: site.HTTP2, Domain: strings.Replace(domain, "*.", "ngp-probe.", 1), Port: site.HTTPSPort, Fingerprint: fingerprints[site.CertificateID]})
 		}
 	}
 	return out, nil
@@ -344,6 +382,9 @@ func probeTLS(checks []tlsCheck, bindIP string) error {
 		// Imported private CA chains are supported. Pin the exact deployed leaf
 		// and verify the SNI hostname, including when restoring a previous release.
 		conf := &tls.Config{ServerName: check.Domain, MinVersion: tls.VersionTLS12, InsecureSkipVerify: true, VerifyConnection: func(c tls.ConnectionState) error {
+			if check.HTTP2 && c.NegotiatedProtocol != "h2" {
+				return fmt.Errorf("HTTP/2 ALPN negotiated %q", c.NegotiatedProtocol)
+			}
 			if len(c.PeerCertificates) == 0 {
 				return errors.New("server returned no certificate")
 			}
@@ -354,6 +395,9 @@ func probeTLS(checks []tlsCheck, bindIP string) error {
 			}
 			return leaf.VerifyHostname(check.Domain)
 		}}
+		if check.HTTP2 {
+			conf.NextProtos = []string{"h2", "http/1.1"}
+		}
 		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 2 * time.Second}, "tcp", net.JoinHostPort(bindIP, strconv.Itoa(check.Port)), conf)
 		if err != nil {
 			return fmt.Errorf("SNI probe %s: %w", check.Domain, err)

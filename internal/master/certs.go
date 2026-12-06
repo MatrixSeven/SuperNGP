@@ -23,24 +23,27 @@ import (
 )
 
 type certRecord struct {
-	PublicProbe    bool              `json:"publicProbe"`
-	ID             string            `json:"id"`
-	Name           string            `json:"name"`
-	Domains        []string          `json:"domains"`
-	Email          string            `json:"email,omitempty"`
-	Challenge      string            `json:"challenge"`
-	DNSProvider    string            `json:"dnsProvider,omitempty"`
-	DomainID       string            `json:"domainId,omitempty"`
-	Credentials    map[string]string `json:"credentials,omitempty"`
-	Staging        bool              `json:"staging"`
-	Status         string            `json:"status"`
-	ExpiresAt      time.Time         `json:"expiresAt"`
-	UpdatedAt      time.Time         `json:"updatedAt"`
-	LastAttempt    time.Time         `json:"lastAttempt"`
-	LastError      string            `json:"lastError,omitempty"`
-	ChainPEM       string            `json:"chainPem,omitempty"`
-	KeyPEM         string            `json:"keyPem,omitempty"`
-	HasCredentials bool              `json:"hasCredentials"`
+	PublicProbe      bool              `json:"publicProbe"`
+	ID               string            `json:"id"`
+	Name             string            `json:"name"`
+	Domains          []string          `json:"domains"`
+	Email            string            `json:"email,omitempty"`
+	Challenge        string            `json:"challenge"`
+	DNSProvider      string            `json:"dnsProvider,omitempty"`
+	DomainID         string            `json:"domainId,omitempty"`
+	Credentials      map[string]string `json:"credentials,omitempty"`
+	Staging          bool              `json:"staging"`
+	Status           string            `json:"status"`
+	ExpiresAt        time.Time         `json:"expiresAt"`
+	UpdatedAt        time.Time         `json:"updatedAt"`
+	LastAttempt      time.Time         `json:"lastAttempt"`
+	LastError        string            `json:"lastError,omitempty"`
+	ChainPEM         string            `json:"chainPem,omitempty"`
+	KeyPEM           string            `json:"keyPem,omitempty"`
+	HasCredentials   bool              `json:"hasCredentials"`
+	SiteID           string            `json:"siteId,omitempty"`
+	AutoPublish      string            `json:"autoPublish,omitempty"`
+	AutoPublishError string            `json:"autoPublishError,omitempty"`
 }
 
 func (c certRecord) view() certRecord {
@@ -98,6 +101,9 @@ func (s *Server) certificateRoutes() {
 		if e != nil {
 			return nil, e
 		}
+		if c.Status == "cancelled" {
+			return nil, problem(409, "证书申请已取消")
+		}
 		if c.Challenge == "import" {
 			return nil, problem(400, "导入证书需要手动替换")
 		}
@@ -154,6 +160,7 @@ func (s *Server) createCert(_ http.ResponseWriter, r *http.Request) (any, error)
 	c.LastAttempt = time.Time{}
 	c.LastError = ""
 	c.ExpiresAt = time.Time{}
+	c.SiteID, c.AutoPublish, c.AutoPublishError = "", "", ""
 	if len(c.Name) > 128 || len(c.Domains) > 100 {
 		return nil, problem(400, "证书名称或域名数量超限")
 	}
@@ -179,34 +186,8 @@ func (s *Server) createCert(_ http.ResponseWriter, r *http.Request) (any, error)
 		c.Status = "issued"
 		c.Credentials = nil
 		c.DomainID = ""
-	} else {
-		if c.Challenge != "http-01" && c.Challenge != "dns-01" {
-			return nil, problem(400, "请选择 HTTP-01 或 DNS-01")
-		}
-		email, e := mail.ParseAddress(c.Email)
-		if e != nil || email.Name != "" {
-			return nil, problem(400, "ACME 账户邮箱无效")
-		}
-		if c.Challenge == "dns-01" {
-			if c.DomainID != "" {
-				d, e := load[domainAccount](s.db, "domain", c.DomainID)
-				if e != nil {
-					return nil, e
-				}
-				c.DNSProvider = d.Provider
-				c.Credentials = nil
-			} else if !credentialsOK(c.DNSProvider, c.Credentials) {
-				return nil, problem(400, "DNS 服务商凭据不完整")
-			}
-		} else {
-			for _, d := range c.Domains {
-				if strings.HasPrefix(d, "*.") {
-					return nil, problem(400, "泛域名需要 DNS-01")
-				}
-			}
-			c.Credentials = nil
-			c.DomainID = ""
-		}
+	} else if err := validateACMERequest(s.db, &c); err != nil {
+		return nil, err
 	}
 	if len(c.Domains) == 0 {
 		return nil, problem(400, "缺少证书域名")
@@ -224,6 +205,36 @@ func (s *Server) createCert(_ http.ResponseWriter, r *http.Request) (any, error)
 		c.Status = "issuing"
 	}
 	return c.view(), nil
+}
+
+func validateACMERequest(db queryer, c *certRecord) error {
+	if c.Challenge != "http-01" && c.Challenge != "dns-01" {
+		return problem(400, "请选择 HTTP-01 或 DNS-01")
+	}
+	email, err := mail.ParseAddress(c.Email)
+	if err != nil || email.Name != "" {
+		return problem(400, "ACME 账户邮箱无效")
+	}
+	c.Email = email.Address
+	if c.Challenge == "dns-01" {
+		if c.DomainID != "" {
+			d, err := load[domainAccount](db, "domain", c.DomainID)
+			if err != nil {
+				return err
+			}
+			c.DNSProvider, c.Credentials = d.Provider, nil
+		} else if !credentialsOK(c.DNSProvider, c.Credentials) {
+			return problem(400, "DNS 服务商凭据不完整")
+		}
+		return nil
+	}
+	for _, d := range c.Domains {
+		if strings.HasPrefix(d, "*.") {
+			return problem(400, "泛域名需要 DNS-01")
+		}
+	}
+	c.Credentials, c.DomainID, c.DNSProvider = nil, "", ""
+	return nil
 }
 func (s *Server) replaceCert(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var in struct {
@@ -298,6 +309,7 @@ func (s *Server) installCertificate(c *certRecord) error {
 	})
 	if e == nil {
 		s.wake(changed...)
+		s.publishIssuedSite(c)
 	}
 	return e
 }
@@ -310,6 +322,9 @@ func (s *Server) queueIssue(id string) error {
 	c, e := load[certRecord](s.db, "certificate", id)
 	if e != nil {
 		return e
+	}
+	if c.Status == "cancelled" {
+		return problem(409, "证书申请已取消")
 	}
 	c.Status, c.LastAttempt, c.LastError = "issuing", time.Now().UTC(), ""
 	if e = put(s.db, "certificate", id, c); e != nil {
@@ -620,6 +635,7 @@ func (s *Server) startBackground() {
 	}()
 }
 func (s *Server) maintenance(first bool) {
+	s.checkSSLMonitors(s.ctx)
 	cs, e := list[certRecord](s.db, "certificate")
 	if e != nil {
 		return
@@ -628,8 +644,18 @@ func (s *Server) maintenance(first bool) {
 		if s.ctx.Err() != nil {
 			return
 		}
+		if c.Status == "cancelled" {
+			continue
+		}
+		if c.Status == "issued" && c.AutoPublish == "pending" {
+			s.publishIssuedSite(&c)
+		}
 		if !c.ExpiresAt.IsZero() && time.Until(c.ExpiresAt) <= 30*24*time.Hour {
-			s.notice("expiry:"+c.ID, "cert_expiring", "证书即将到期", c.Name+" "+c.ExpiresAt.Format(time.RFC3339))
+			kind, title := "cert_expiring", "证书即将到期"
+			if time.Until(c.ExpiresAt) <= 0 {
+				kind, title = "cert_expired", "证书已过期"
+			}
+			s.notice("expiry:"+c.ID+":"+kind, kind, title, c.Name+" "+c.ExpiresAt.Format(time.RFC3339))
 		}
 		due := c.ExpiresAt.IsZero() || time.Until(c.ExpiresAt) <= 30*24*time.Hour
 		if c.Challenge != "import" && due && (time.Since(c.LastAttempt) >= 12*time.Hour || first && (c.Status == "issuing" || c.Status == "queued")) {

@@ -118,6 +118,9 @@ function Create({
           )}
         </div>
       )}
+      <p className="hint">
+        请在服务路由中预设目标 Worker 的静态目录，确认该节点在上游组的适用范围内，并核对其专用后端。
+      </p>
       <label className="check">
         <input type="checkbox" checked={local} onChange={(e) => setLocal(e.target.checked)} />
         已核对目标机器的本地上游，可沿用回环地址

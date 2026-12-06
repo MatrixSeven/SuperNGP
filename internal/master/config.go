@@ -3,7 +3,6 @@ package master
 import (
 	"database/sql"
 	"errors"
-
 	"net/http"
 	"regexp"
 	"slices"
@@ -151,18 +150,7 @@ func (s *Server) saveSite(_ http.ResponseWriter, r *http.Request) (any, error) {
 				return problem(400, "证书不存在")
 			}
 		}
-		// Editing an HTTPS site can precede issuance. Only publication requires the actual keypair.
-		up, err := list[protocol.Upstream](tx, "upstream")
-		if err != nil {
-			return err
-		}
-		check := site
-		check.Enabled = true
-		snap := protocol.Snapshot{Sites: []protocol.Site{check}, Upstreams: up}
-		if site.CertificateID != "" {
-			snap.Certificates = []protocol.Certificate{{ID: site.CertificateID}}
-		}
-		if _, err := validateRendered(snap); err != nil {
+		if err := validateSiteDraft(tx, site); err != nil {
 			return err
 		}
 		return put(tx, "site", site.ID, site)
@@ -183,7 +171,7 @@ func (s *Server) saveUpstream(_ http.ResponseWriter, r *http.Request) (any, erro
 		if e != nil {
 			return e
 		}
-		if _, e = validateRendered(protocol.Snapshot{Upstreams: []protocol.Upstream{u}}); e != nil {
+		if e = validateUpstreamDraft(tx, u); e != nil {
 			return e
 		}
 		return put(tx, "upstream", u.ID, u)
@@ -191,6 +179,30 @@ func (s *Server) saveUpstream(_ http.ResponseWriter, r *http.Request) (any, erro
 	return u, err
 }
 func build(db queryer, node string, extra []string) (protocol.Snapshot, error) {
+	return buildSnapshot(db, node, func(site protocol.Site) bool {
+		return slices.Contains(site.NodeIDs, node) || slices.Contains(extra, site.ID)
+	})
+}
+
+// buildSelected resolves just the named sites already assigned to node. Certificate
+// activation can use this projection without publishing unrelated draft edits.
+func buildSelected(db queryer, node string, siteIDs []string) (protocol.Snapshot, error) {
+	return buildSnapshot(db, node, func(site protocol.Site) bool {
+		return slices.Contains(site.NodeIDs, node) && slices.Contains(siteIDs, site.ID)
+	})
+}
+func buildSnapshot(db queryer, node string, include func(protocol.Site) bool) (protocol.Snapshot, error) {
+	snap, err := resolveSnapshot(db, node, include)
+	if err != nil {
+		return snap, err
+	}
+	n, err := load[Node](db, "node", node)
+	if err != nil {
+		return snap, err
+	}
+	return snap, checkCapabilities(n, snap)
+}
+func resolveSnapshot(db queryer, node string, include func(protocol.Site) bool) (protocol.Snapshot, error) {
 	var snap protocol.Snapshot
 	p, e := logPolicy(db)
 	if e != nil {
@@ -204,12 +216,20 @@ func build(db queryer, node string, extra []string) (protocol.Snapshot, error) {
 	ups := map[string]bool{}
 	certs := map[string]bool{}
 	for _, site := range sites {
-		if !site.Enabled || (!slices.Contains(site.NodeIDs, node) && !slices.Contains(extra, site.ID)) {
+		if !site.Enabled || !include(site) {
 			continue
 		}
-		// Node assignments belong to Master; identity lists are not part of deployable config.
-		site.NodeIDs = nil
-		snap.Sites = append(snap.Sites, site)
+		resolved, upstreams, err := resolveSite(db, site, node)
+		if err != nil {
+			return snap, err
+		}
+		snap.Sites = append(snap.Sites, resolved)
+		for _, u := range upstreams {
+			if !ups[u.ID] {
+				snap.Upstreams = append(snap.Upstreams, u)
+				ups[u.ID] = true
+			}
+		}
 		if site.HTTPSPort > 0 {
 			c, e := load[certRecord](db, "certificate", site.CertificateID)
 			if e != nil {
@@ -225,16 +245,6 @@ func build(db queryer, node string, extra []string) (protocol.Snapshot, error) {
 				snap.Certificates = append(snap.Certificates, protocol.Certificate{ID: c.ID, ChainPEM: c.ChainPEM, KeyPEM: c.KeyPEM})
 			}
 			certs[c.ID] = true
-		}
-		for _, r := range site.Routes {
-			if r.UpstreamID != "" && !ups[r.UpstreamID] {
-				u, e := load[protocol.Upstream](db, "upstream", r.UpstreamID)
-				if e != nil {
-					return snap, e
-				}
-				snap.Upstreams = append(snap.Upstreams, u)
-				ups[u.ID] = true
-			}
 		}
 	}
 	return snap, nil
@@ -333,6 +343,9 @@ func (s *Server) rollback(_ http.ResponseWriter, r *http.Request) (any, error) {
 		}
 		snap, e := revision(tx, node, in.Revision)
 		if e != nil {
+			return e
+		}
+		if e = checkCapabilities(n, snap); e != nil {
 			return e
 		}
 		if e = preserveChallenges(tx, n, &snap); e != nil {

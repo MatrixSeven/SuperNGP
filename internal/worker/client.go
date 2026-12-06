@@ -172,7 +172,7 @@ func Agent(ctx context.Context, dataDir, version string) error {
 		return err
 	}
 	client := newAPI(id)
-	report := protocol.SyncRequest{NodeID: id.NodeID, Version: version, NginxVersion: r.Version}
+	report := protocol.SyncRequest{NodeID: id.NodeID, Version: version, NginxVersion: r.Version, Capabilities: r.capabilities()}
 	var upgrade upgradeState
 	if err = loadUpgrade(dataDir, &upgrade); err != nil {
 		return err

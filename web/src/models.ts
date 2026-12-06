@@ -23,6 +23,7 @@ export interface NodeRow {
   arch: string
   version: string
   nginxVersion: string
+  capabilities?: string[]
   desiredRevision: number
   appliedRevision: number
   attemptedRevision: number
@@ -36,6 +37,11 @@ export interface NodeRow {
   metrics?: Metric
 }
 export interface Route {
+  type?: 'proxy' | 'static'
+  staticPaths?: Record<string, string>
+  index?: string
+  spaFallback?: boolean
+  sse?: boolean
   path: string
   target?: string
   upstreamId?: string
@@ -50,6 +56,7 @@ export interface Site {
   httpPort: number
   httpsPort: number
   certificateId?: string
+  http2?: boolean
   redirectHttps: boolean
   enabled: boolean
   routes: Route[]
@@ -61,6 +68,9 @@ export interface Backend {
   backup: boolean
 }
 export interface Upstream {
+  scope?: '' | 'shared' | 'workers'
+  nodeIds?: string[]
+  nodeServers?: Record<string, Backend[]>
   id: string
   name: string
   algorithm: string
@@ -72,6 +82,9 @@ export interface Cert {
   name: string
   domains: string[]
   email: string
+  siteId?: string
+  autoPublish?: string
+  autoPublishError?: string
   challenge: string
   dnsProvider: string
   staging: boolean
@@ -151,6 +164,8 @@ export const blankUpstream = (): Upstream => ({
   id: '',
   name: '',
   scheme: 'http',
+  scope: 'workers',
+  nodeIds: [],
   algorithm: 'round_robin',
   servers: [{ address: '', weight: 1, backup: false }],
 })

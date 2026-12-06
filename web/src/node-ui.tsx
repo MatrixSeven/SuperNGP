@@ -213,6 +213,14 @@ export function NodeSheet({
             ['平台', [node.os, node.arch].filter(Boolean).join(' / ') || '—'],
             ['最近心跳', time(node.lastSeen)],
             ['Worker / Nginx', [node.version, node.nginxVersion].filter(Boolean).join(' / ') || '—'],
+            [
+              'Worker 能力',
+              node.capabilities?.length
+                ? node.capabilities
+                    .map((c) => ({ static: '静态目录', sse: 'SSE', http2: 'HTTP/2' })[c] || c)
+                    .join('、')
+                : '尚未上报，使用新功能前请升级 Worker',
+            ],
             ['目标版本 / 已生效版本', <Revisions node={node} />],
             ['最后尝试', rev(node.attemptedRevision)],
             [

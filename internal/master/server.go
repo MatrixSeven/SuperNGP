@@ -21,6 +21,7 @@ import (
 )
 
 type Options struct {
+	Wechat       WechatConfig
 	DataDir      string
 	ArtifactsDir string
 	PublicURL    string
@@ -30,6 +31,7 @@ type Options struct {
 	UI           http.Handler
 }
 type Server struct {
+	wechat   *wechatLogin
 	db       *sql.DB
 	opts     Options
 	mux      *http.ServeMux
@@ -73,12 +75,16 @@ func New(opts Options) (*Server, error) {
 	if opts.ArtifactsDir == "" {
 		opts.ArtifactsDir = "bin"
 	}
+	wechat, err := newWechatLogin(opts.Wechat)
+	if err != nil {
+		return nil, err
+	}
 	db, err := openStore(opts.DataDir)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Server{db: db, opts: opts, mux: http.NewServeMux(), ctx: ctx, cancel: cancel, attempts: map[string]attempt{}, logs: map[string]*logJob{}, watch: map[string]chan struct{}{}, issuing: map[string]bool{}}
+	s := &Server{wechat: wechat, db: db, opts: opts, mux: http.NewServeMux(), ctx: ctx, cancel: cancel, attempts: map[string]attempt{}, logs: map[string]*logJob{}, watch: map[string]chan struct{}{}, issuing: map[string]bool{}}
 	if err := s.bootstrap(); err != nil {
 		cancel()
 		db.Close()
@@ -142,6 +148,8 @@ func (s *Server) routes() {
 	s.configRoutes()
 	s.observationRoutes()
 	s.certificateRoutes()
+	s.sslMonitorRoutes()
+	s.wechatRoutes()
 	s.releaseRoutes()
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		send(w, 404, map[string]string{"error": "API 路径不存在"})
@@ -256,6 +264,15 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) (any, error) {
 	s.loginMu.Lock()
 	delete(s.attempts, host)
 	s.loginMu.Unlock()
+	if err := s.startSession(w, r); err != nil {
+		return nil, err
+	}
+	return map[string]any{"username": admin.Username, "version": s.opts.Version}, nil
+}
+
+// startSession is shared by password and allowlisted WeChat login.
+func (s *Server) startSession(w http.ResponseWriter, r *http.Request) error {
+	now := time.Now()
 	token := secret(32)
 	exp := now.Add(12 * time.Hour)
 	if err := transaction(s.db, func(tx *sql.Tx) error {
@@ -265,10 +282,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) (any, error) {
 		_, err := tx.Exec("INSERT INTO sessions(hash,expires) VALUES(?,?)", hash(token), exp.Unix())
 		return err
 	}); err != nil {
-		return nil, err
+		return err
 	}
 	http.SetCookie(w, &http.Cookie{Name: "ngp_session", Value: token, Path: "/", HttpOnly: true, Secure: strings.HasPrefix(s.baseURL(r), "https://"), SameSite: http.SameSiteStrictMode, Expires: exp})
-	return map[string]any{"username": admin.Username, "version": s.opts.Version}, nil
+	return nil
 }
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) (any, error) {
 	c, _ := r.Cookie("ngp_session")

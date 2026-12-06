@@ -7,16 +7,31 @@
 在开发机安装 Go 1.26 或更新版本、Node.js 与 npm。`make build` 生成宿主平台二进制，`make release` 交叉构建 Linux、Windows 的 amd64 与 arm64 并输出 `SHA256SUMS`。管理页面内嵌在发行版 Master 中。
 
 ```sh
-make release VERSION=v1.0.0
-./bin/v1.0.0/master-linux-amd64 \
+make release VERSION=v1.1.0
+./bin/v1.1.0/master-linux-amd64 \
   --listen 127.0.0.1:8080 \
   --data-dir ./data/master \
-  --artifacts-dir ./bin/v1.0.0
+  --artifacts-dir ./bin/v1.1.0
 ```
 
 打开 `http://127.0.0.1:8080`。首次启动默认账号 `admin`，随机密码保存在 Master 数据目录的 `initial-admin-password`。也可首次启动前由主管服务使用 `SUPER_NGP_ADMIN_PASSWORD` 提供密码。数据目录应由 Master 的专用系统身份读写。
 
 跨机器部署时，将 `--listen` 指向受信任的网络接口，配置 Worker 可访问的 `--public-url`。Master 支持 `--tls-cert` 和 `--tls-key`，也可以放在已有 HTTPS 入口后，配置入口实际使用的 HTTPS URL。用于引导安装的 Worker 文件放在 `--artifacts-dir`，按发行包文件名保留。
+
+### 微信登录
+
+Master 可用专用的应用接入微信扫码与微信内授权。为 Master 的运行环境提供以下参数，应用密钥由部署环境保管。扫码身份须匹配管理员允许列表，成功后使用与密码登录相同的 Master 会话。
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `NGP_WECHAT_APP_ID` | Super NGP 对应的应用 ID |
+| `NGP_WECHAT_APP_SECRET` | 由同一个应用提供的签名密钥 |
+| `NGP_WECHAT_ADMIN_IDS` | 允许登录的数字用户 ID，以逗号分隔 |
+| `NGP_WECHAT_ENV` | 默认为 `prod`，可选 `test` 或 `dev` |
+| `NGP_WECHAT_PUBLIC_ORIGIN` | 微信回跳的 Master 入口，默认使用 `--public-url` |
+| `NGP_WECHAT_PROVIDER_URL`、`NGP_WECHAT_GATEWAY_URL`、`NGP_WECHAT_CHANNEL` | 启用时须提供服务地址、登录网关地址及渠道，不预设服务商 |
+
+扫码可以在配置好的面板登录。手机微信内授权使用当前配置的入口回跳 `/auth/wechat/callback`，入口需能从手机访问。专用应用参数齐全后启用微信登录。
 
 ## 登记 Worker
 
@@ -35,7 +50,10 @@ make release VERSION=v1.0.0
 
 ## 日常操作
 
-- **证书**。HTTP-01 先创建域名与 Worker 绑定，确保公网 80 端口能到达用于验证的 Worker。DNS-01 在「证书与域名」按 DNS 厂商配置账号与解析区，选择相应域名。可先选择 Let's Encrypt staging 验证签发路径。续期后在各节点看证书生效版本与 TLS 探测结果。
+- **证书**。站点支持自动申请并部署，证书页也支持单独申请或导入。HTTP-01 需保证公网 80 端口能到达用于验证的 Worker。DNS-01 选择已配置的阿里云云解析或腾讯云 DNSPod 账号和区域。可先用 Let's Encrypt staging。续期后在各节点看证书生效版本与 TLS 探测结果。
+- **独立 SSL 监控和通知**。填写具体域名或 IP、端口和到期阈值。启用后定期探测，可立即检查。面板显示实际证书的过期日期、颁发者、信任结果和探测状态。在「告警与设置」保存 Bark 或 Webhook 地址后，可分别发送测试并查看投递状态。
+- **上游与静态目录**。共享组通过站点绑定到任意 Worker，专属组需要配置适用节点，可逐节点覆盖后端。本地静态目录按 Worker 映射到站点 URL，访问 `/assets/` 等非根目录时使用带末尾斜杠的前缀。目录文件由目标机管理。Linux 静态文件开启 Nginx 符号链接限制，Windows 检查目录内已存在的重解析点，运行期间应由管理员管理文件树。
+- **协议**。代理路由可选择普通 HTTP、WebSocket 或 SSE。SSE 默认读超时 3600 秒，可覆盖。HTTP/2 作用于客户端到 Worker 的 HTTPS 连接，需 Worker 广告能力。Nginx 要支持 `http2 on`，版本至少为 1.25.1 且编译了 HTTP/2 模块。[Nginx HTTP/2](https://nginx.org/en/docs/http/ngx_http_v2_module.html#http2)
 - **迁移**。选择源 Worker 和新 Worker，生成目标修订，等待生效并通过探测后，提交绑定迁移。随后在解析页或入口负载均衡切换流量，确认后退役源配置。旧机损坏时依然可以用 Master 存储的配置派发给新节点。
 - **Worker 升级**。在「版本与升级」上传目标平台的 Worker 二进制，版本号与该二进制 `version` 输出一致，然后选择目标节点。Worker 下载并验证签名和摘要，启动候选进程，成功后回报版本。Nginx 仍由现有实例服务。确认一个节点升级成功后可继续发布给其他节点。
 - **日志和统计**。日志可按 Worker、服务、类型、关键字、状态码查阅。为每个日志文件设置大小和保留份数，设置后通过配置发布到 Worker。指标保留默认 7 天，可配置为 1–90 天。统计按 Worker、机器或服务聚合，可导出 CSV。
@@ -49,8 +67,8 @@ Linux 推荐在已支持的发行版和架构使用原生 Nginx。Windows 官方
 make test
 NGP_TEST_NGINX=/absolute/path/to/nginx go test ./internal/worker
 NGP_TEST_PEBBLE=/absolute/path/to/pebble go test -run TestACMEHTTPPebble ./internal/certificates
-CGO_ENABLED=0 go build -ldflags '-X main.version=v1.0.1' -o bin/worker-upgrade ./cmd/worker
-python scripts/smoke.py --release-dir bin/v1.0.0 --upgrade-worker bin/worker-upgrade \
+CGO_ENABLED=0 go build -ldflags '-X main.version=v1.1.1-smoke' -o bin/worker-upgrade ./cmd/worker
+python scripts/smoke.py --release-dir bin/v1.1.0 --upgrade-worker bin/worker-upgrade --routing-v11 \
   --nginx /absolute/path/to/nginx
 ```
 

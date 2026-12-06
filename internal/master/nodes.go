@@ -3,7 +3,6 @@ package master
 import (
 	"database/sql"
 	"encoding/json"
-
 	"net"
 	"net/http"
 	"strconv"
@@ -22,6 +21,7 @@ type Node struct {
 	OS                string            `json:"os"`
 	Arch              string            `json:"arch"`
 	Version           string            `json:"version"`
+	Capabilities      []string          `json:"capabilities"`
 	NginxVersion      string            `json:"nginxVersion"`
 	DesiredRevision   int64             `json:"desiredRevision"`
 	AppliedRevision   int64             `json:"appliedRevision"`
@@ -166,6 +166,7 @@ func (s *Server) join(_ http.ResponseWriter, r *http.Request) (any, error) {
 		}
 		n.Hostname, n.OS, n.Arch, n.Version, n.LastSeen = in.Hostname, in.OS, in.Arch, in.Version, time.Now().UTC()
 		n.AppliedRevision, n.AttemptedRevision, n.ApplyError = 0, 0, ""
+		n.Capabilities = nil
 		if err = put(tx, "node", node, n); err != nil {
 			return err
 		}
@@ -229,7 +230,8 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 	if len(in.Version) > 128 || len(in.ApplyError) > 8192 || len(in.NginxVersion) > 512 {
 		return nil, problem(400, "回执过长")
 	}
-	var failed bool
+	var failedRevision int64
+	var failure string
 	err = transaction(s.db, func(tx *sql.Tx) error {
 		if _, e := workerIdentity(tx, r); e != nil {
 			return e
@@ -238,19 +240,23 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 		if err != nil {
 			return err
 		}
-		for _, rev := range []int64{in.AppliedRevision, in.AttemptedRevision} {
-			if rev == 0 {
-				continue
-			}
-			var found int
-			if e := tx.QueryRow("SELECT 1 FROM revisions WHERE worker=? AND id=?", node, rev).Scan(&found); e == sql.ErrNoRows {
-				return problem(400, "配置版本不属于当前节点")
-			} else if e != nil {
-				return e
+		oldFailure, oldAttempt := n.ApplyError, n.AttemptedRevision
+		if len(in.Capabilities) > 64 {
+			return problem(400, "Worker 能力字段超长")
+		}
+		for _, v := range in.Capabilities {
+			if len(v) > 64 {
+				return problem(400, "Worker 能力名称过长")
 			}
 		}
-		failed = in.ApplyError != "" && (in.AttemptedRevision != n.AttemptedRevision || in.ApplyError != n.ApplyError)
-		n.LastSeen, n.AppliedRevision, n.AttemptedRevision, n.ApplyError = time.Now().UTC(), in.AppliedRevision, in.AttemptedRevision, in.ApplyError
+		n.Capabilities = in.Capabilities
+		if err := acceptRevisionReport(tx, &n, in); err != nil {
+			return err
+		}
+		if n.ApplyError != "" && (oldFailure != n.ApplyError || oldAttempt != n.AttemptedRevision) {
+			failure, failedRevision = n.ApplyError, n.AttemptedRevision
+		}
+		n.LastSeen = time.Now().UTC()
 		n.Version, n.NginxVersion = in.Version, in.NginxVersion
 		if u := in.Upgrade; u != nil && u.ReleaseID != "" && u.ReleaseID == n.ReleaseID {
 			switch {
@@ -298,8 +304,8 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	if failed {
-		s.notice("deploy:"+node+":"+strconv.FormatInt(in.AttemptedRevision, 10), "deploy_failed", "配置发布失败", node+" "+in.ApplyError)
+	if failure != "" {
+		s.notice("deploy:"+node+":"+strconv.FormatInt(failedRevision, 10), "deploy_failed", "配置发布失败", node+" "+failure)
 	}
 	if in.Logs != nil {
 		s.finishLog(node, *in.Logs)
@@ -327,6 +333,51 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 		}
 	}
 }
+func acceptRevisionReport(tx *sql.Tx, n *Node, in protocol.SyncRequest) error {
+	// An older binary can deserialize new fields without implementing them.
+	// Keep such a receipt out of the applied column and still deliver Worker upgrades.
+	previous := map[int64]protocol.Snapshot{}
+	for _, rev := range []int64{in.AppliedRevision, n.DesiredRevision} {
+		if rev == 0 {
+			continue
+		}
+		if _, ok := previous[rev]; ok {
+			continue
+		}
+		snap, err := revision(tx, n.ID, rev)
+		if err == sql.ErrNoRows {
+			return problem(400, "配置版本不属于当前节点")
+		}
+		if err != nil {
+			return err
+		}
+		previous[rev] = snap
+	}
+	if _, ok := previous[in.AttemptedRevision]; in.AttemptedRevision != 0 && !ok {
+		var found int
+		err := tx.QueryRow("SELECT 1 FROM revisions WHERE worker=? AND id=?", n.ID, in.AttemptedRevision).Scan(&found)
+		if err == sql.ErrNoRows {
+			return problem(400, "配置版本不属于当前节点")
+		}
+		if err != nil {
+			return err
+		}
+	}
+	n.AppliedRevision, n.AttemptedRevision, n.ApplyError = in.AppliedRevision, in.AttemptedRevision, in.ApplyError
+	if in.AppliedRevision != 0 {
+		if err := checkCapabilities(*n, previous[in.AppliedRevision]); err != nil {
+			n.AppliedRevision = 0
+			n.ApplyError = err.Error()
+		}
+	}
+	if n.DesiredRevision != 0 {
+		if err := checkCapabilities(*n, previous[n.DesiredRevision]); err != nil {
+			n.AttemptedRevision = n.DesiredRevision
+			n.ApplyError = "Master 暂缓下发配置：" + err.Error()
+		}
+	}
+	return nil
+}
 func (s *Server) response(node string, in protocol.SyncRequest) (protocol.SyncResponse, error) {
 	var out protocol.SyncResponse
 	n, err := load[Node](s.db, "node", node)
@@ -338,7 +389,11 @@ func (s *Server) response(node string, in protocol.SyncRequest) (protocol.SyncRe
 		if err != nil {
 			return out, err
 		}
-		out.Snapshot = &snap
+		// Use capabilities from this connection even if a newer Worker sync overlaps it.
+		n.Capabilities = in.Capabilities
+		if checkCapabilities(n, snap) == nil {
+			out.Snapshot = &snap
+		}
 	}
 	if n.ReleaseID != "" && n.ExpectedVersion != n.Version && (n.UpgradeStatus == "pending" || n.UpgradeStatus == "") {
 		rel, err := load[protocol.Release](s.db, "release", n.ReleaseID)

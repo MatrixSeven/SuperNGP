@@ -119,6 +119,7 @@ class Upstream(http.server.BaseHTTPRequestHandler):
         body = ("super-ngp upstream " + self.path).encode()
         self.send_response(200 if self.path != "/broken" else 503)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Smoke-Upstream", str(self.server.server_port))
         self.end_headers()
         if self.command == "GET":
             self.wfile.write(body)
@@ -330,6 +331,60 @@ def smoke(args):
         assert proxy("127.0.0.3", listen, "/new-only").endswith(b"/new-only")
         print("PASS verified dual-Worker migration, assignment, old-node drain and target traffic", flush=True)
 
+        if args.routing_v11:
+            routing_port = free_ports(1)[0]
+            other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+            threading.Thread(target=other.serve_forever, daemon=True).start()
+            stack.callback(other.server_close)
+            stack.callback(other.shutdown)
+            shared = request("/api/upstreams", "POST", {"name": "镜像共用", "scope": "shared", "algorithm": "round_robin", "servers": [{"address": upstream_addr}]})
+            def local_server(port):
+                return {"address": f"127.0.0.1:{port}"}
+
+            scoped = request("/api/upstreams", "POST", {"name": "不同后端", "scope": "workers", "nodeIds": [first, second], "algorithm": "round_robin", "servers": [local_server(upstream.server_port)], "nodeServers": {second: [local_server(other.server_port)]}})
+            static_paths = {}
+            for node, name in [(first, "A"), (second, "B")]:
+                directory = root / f"site-assets-{name}"
+                directory.mkdir()
+                (directory / "bundle.css").write_text(f"/* WORKER {name} */\n")
+                (directory / "index.html").write_text(f"Worker {name} SPA\n")
+                static_paths[node] = str(directory)
+            mirror = request("/api/services", "POST", {
+                "name": "镜像 Worker",
+                "domains": ["routing.example.test"],
+                "httpPort": routing_port,
+                "enabled": True,
+                "nodeIds": [first, second],
+                "routes": [
+                    {"path": "/", "upstreamId": shared["id"]},
+                    {"path": "/dedicated/", "upstreamId": scoped["id"]},
+                    {"path": "/assets/", "type": "static", "staticPaths": static_paths, "spaFallback": True},
+                ],
+            })
+            revisions = request("/api/publish", "POST", {"nodeIds": [first, second]})["revisions"]
+            wait_for(lambda: all(applied(node, revisions[node]) for node in [first, second]), "activate two worker-specific routing snapshots")
+
+            def routed(address, path):
+                query = urllib.request.Request(f"http://{address}:{routing_port}{path}", headers={"Host": "routing.example.test"})
+                with opener.open(query, timeout=4) as response:
+                    return response.read(), response.headers
+
+            for address, expected_port, name in [("127.0.0.2", upstream.server_port, "A"), ("127.0.0.3", other.server_port, "B")]:
+                assert routed(address, "/shared")[1]["X-Smoke-Upstream"] == str(upstream.server_port)
+                assert routed(address, "/dedicated/request")[1]["X-Smoke-Upstream"] == str(expected_port)
+                body, headers = routed(address, "/assets/bundle.css")
+                assert headers["Content-Type"].startswith("text/css") and body == f"/* WORKER {name} */\n".encode()
+                assert routed(address, "/assets/spa-nested")[0] == f"Worker {name} SPA\n".encode()
+
+            request(f"/api/upstreams/{scoped['id']}", "PUT", dict(scoped, nodeIds=[first], nodeServers={}), want=409)
+            routes = list(mirror["routes"])
+            routes[2] = dict(routes[2], staticPaths=dict(static_paths, **{first: str(root / "missing-static")}))
+            request(f"/api/services/{mirror['id']}", "PUT", dict(mirror, routes=routes))
+            rejected = publish(first)
+            wait_for(lambda: node_row(first)["attemptedRevision"] == rejected and node_row(first)["applyError"], "reject missing Worker directory")
+            assert applied(first, revisions[first]) and routed("127.0.0.2", "/assets/bundle.css")[0] == b"/* WORKER A */\n"
+            print("PASS shared and scoped backends, per-Worker static MIME/SPA, missing directory rollback", flush=True)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
@@ -337,4 +392,5 @@ if __name__ == "__main__":
     parser.add_argument("--upgrade-worker", required=True)
     parser.add_argument("--nginx", required=True)
     parser.add_argument("--screenshots", help="capture desktop and mobile views with an installed Playwright Chromium")
+    parser.add_argument("--routing-v11", action="store_true", help="exercise shared/scoped upstreams and per-worker static roots")
     smoke(parser.parse_args())

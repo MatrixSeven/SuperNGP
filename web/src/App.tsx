@@ -26,18 +26,27 @@ import Certificates from './Certificates'
 import Logs from './Logs'
 import Releases from './Releases'
 import Settings from './Settings'
+import SSLMonitors from './SSLMonitors'
+import WechatLogin from './WechatLogin'
 
 const pages = [
   { id: 'overview', name: '运行总览', icon: IconDashboard, view: Overview, group: '工作空间' },
   { id: 'services', name: '服务与路由', icon: IconBranch, view: Services, group: '工作空间' },
   { id: 'nodes', name: '机器与 Worker', icon: IconDesktop, view: Nodes, group: '工作空间' },
   { id: 'migrations', name: '节点迁移', icon: IconSwap, view: Migrations, group: '工作空间' },
-  { id: 'certificates', name: '证书与域名', icon: IconSafe, view: Certificates, group: '工作空间' },
+  {
+    id: 'certificates',
+    name: '证书自动申请与域名',
+    icon: IconSafe,
+    view: Certificates,
+    group: '工作空间',
+  },
+  { id: 'ssl-monitors', name: 'SSL 到期监控', icon: IconLock, view: SSLMonitors, group: '工作空间' },
   { id: 'logs', name: '日志查询', icon: IconCodeBlock, view: Logs, group: '运维管理' },
   { id: 'releases', name: '版本与升级', icon: IconCloudDownload, view: Releases, group: '运维管理' },
-  { id: 'settings', name: '告警与设置', icon: IconSettings, view: Settings, group: '运维管理' },
+  { id: 'settings', name: 'Webhook 与告警', icon: IconSettings, view: Settings, group: '运维管理' },
 ]
-interface Session {
+export interface Session {
   username: string
   version: string
 }
@@ -56,9 +65,11 @@ function Login({ done }: { done: (s: Session) => void }) {
   const [name, setName] = useState('admin'),
     [password, setPassword] = useState(''),
     [error, setError] = useState(''),
-    [busy, setBusy] = useState(false)
+    [busy, setBusy] = useState(false),
+    [finishing, setFinishing] = useState(false)
   async function submit(e: FormEvent) {
     e.preventDefault()
+    if (finishing || busy) return
     setBusy(true)
     setError('')
     try {
@@ -110,9 +121,10 @@ function Login({ done }: { done: (s: Session) => void }) {
               onChange={(e) => setPassword(e.target.value)}
             />
           </label>
-          <Button htmlType="submit" size="large" type="primary" loading={busy}>
+          <Button htmlType="submit" size="large" type="primary" loading={busy || finishing}>
             登录控制台
           </Button>
+          <WechatLogin done={done} setFinishing={setFinishing} />
         </form>
       </section>
     </main>
@@ -182,6 +194,7 @@ export default function App() {
                   <a
                     key={p.id}
                     href={'#' + p.id}
+                    onClick={() => setMobile(false)}
                     aria-current={page.id === p.id ? 'page' : undefined}
                     className={page.id === p.id ? 'active' : ''}
                   >
