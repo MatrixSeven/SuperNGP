@@ -65,7 +65,7 @@ func supportsHTTP2(version, build string) bool {
 	return false
 }
 func (r *Runtime) capabilities() []string {
-	features := []string{"static", "sse"}
+	features := []string{"static", "sse", protocol.HTTP01Capability}
 	if r.http2 {
 		features = append(features, "http2")
 	}

@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/mail"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +22,8 @@ import (
 )
 
 type certRecord struct {
+	IssuerWorkerID   string            `json:"issuerWorkerId,omitempty"`
+	HTTP01NodeIDs    []string          `json:"http01NodeIds,omitempty"`
 	PublicProbe      bool              `json:"publicProbe"`
 	ID               string            `json:"id"`
 	Name             string            `json:"name"`
@@ -107,6 +108,36 @@ func (s *Server) certificateRoutes() {
 		if c.Challenge == "import" {
 			return nil, problem(400, "导入证书需要手动替换")
 		}
+		if c.Challenge == "http-01" {
+			var in struct {
+				Nodes *[]string `json:"http01NodeIds"`
+			}
+			if r.ContentLength != 0 {
+				if err := read(r, &in); err != nil {
+					return nil, err
+				}
+			}
+			s.expireHTTPJobs()
+			err := transaction(s.db, func(tx *sql.Tx) error {
+				fresh, err := load[certRecord](tx, "certificate", c.ID)
+				if err != nil {
+					return err
+				}
+				if fresh.Status == "cancelled" {
+					return problem(409, "证书申请已取消")
+				}
+				if in.Nodes != nil {
+					fresh.HTTP01NodeIDs = *in.Nodes
+				}
+				err = beginHTTPJob(tx, &fresh)
+				c = fresh
+				return err
+			})
+			if err == nil {
+				s.wake(c.IssuerWorkerID)
+			}
+			return c.view(), err
+		}
 		e = s.queueIssue(c.ID)
 		if e != nil {
 			return nil, e
@@ -148,6 +179,7 @@ func (s *Server) certificateRoutes() {
 		return m, put(s.db, "public-probe", key, m.PublicProbe)
 	})
 	s.dnsRoutes()
+	s.workerCertificateRoutes()
 }
 func (s *Server) createCert(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var c certRecord
@@ -160,7 +192,7 @@ func (s *Server) createCert(_ http.ResponseWriter, r *http.Request) (any, error)
 	c.LastAttempt = time.Time{}
 	c.LastError = ""
 	c.ExpiresAt = time.Time{}
-	c.SiteID, c.AutoPublish, c.AutoPublishError = "", "", ""
+	c.SiteID, c.AutoPublish, c.AutoPublishError, c.IssuerWorkerID = "", "", "", ""
 	if len(c.Name) > 128 || len(c.Domains) > 100 {
 		return nil, problem(400, "证书名称或域名数量超限")
 	}
@@ -195,6 +227,14 @@ func (s *Server) createCert(_ http.ResponseWriter, r *http.Request) (any, error)
 	if c.Name == "" {
 		c.Name = c.Domains[0]
 	}
+	if c.Challenge == "http-01" {
+		err := transaction(s.db, func(tx *sql.Tx) error { return beginHTTPJob(tx, &c) })
+		if err == nil {
+			s.wake(c.IssuerWorkerID)
+		}
+		return c.view(), err
+	}
+	c.HTTP01NodeIDs = nil
 	if err := put(s.db, "certificate", c.ID, c); err != nil {
 		return nil, err
 	}
@@ -217,6 +257,7 @@ func validateACMERequest(db queryer, c *certRecord) error {
 	}
 	c.Email = email.Address
 	if c.Challenge == "dns-01" {
+		c.HTTP01NodeIDs = nil
 		if c.DomainID != "" {
 			d, err := load[domainAccount](db, "domain", c.DomainID)
 			if err != nil {
@@ -261,57 +302,59 @@ func (s *Server) replaceCert(_ http.ResponseWriter, r *http.Request) (any, error
 	return c.view(), nil
 }
 func (s *Server) installCertificate(c *certRecord) error {
-	l, e := leaf(*c)
-	if e != nil {
-		return e
-	}
-	c.ExpiresAt, c.UpdatedAt, c.LastError, c.Status = l.NotAfter, time.Now().UTC(), "", "issued"
 	var changed []string
-	e = transaction(s.db, func(tx *sql.Tx) error {
-		if err := put(tx, "certificate", c.ID, *c); err != nil {
-			return err
-		}
-		nodes, err := list[Node](tx, "node")
-		if err != nil {
-			return err
-		}
-		for _, n := range nodes {
-			if n.DesiredRevision == 0 {
-				continue
-			}
-			snap, err := revision(tx, n.ID, n.DesiredRevision)
-			if err != nil {
-				return err
-			}
-			found := false
-			for i, old := range snap.Certificates {
-				if old.ID == c.ID {
-					for _, site := range snap.Sites {
-						if site.CertificateID == c.ID {
-							if e := usableCert(*c, site.Domains); e != nil {
-								return e
-							}
-						}
-					}
-					snap.Certificates[i] = protocol.Certificate{ID: c.ID, ChainPEM: c.ChainPEM, KeyPEM: c.KeyPEM}
-					found = true
-					break
-				}
-			}
-			if found {
-				if err = saveRevision(tx, &n, snap); err != nil {
-					return err
-				}
-				changed = append(changed, n.ID)
-			}
-		}
-		return nil
-	})
+	e := transaction(s.db, func(tx *sql.Tx) error { var err error; changed, err = installInTransaction(tx, c); return err })
 	if e == nil {
 		s.wake(changed...)
 		s.publishIssuedSite(c)
 	}
 	return e
+}
+func installInTransaction(tx *sql.Tx, c *certRecord) ([]string, error) {
+	l, e := leaf(*c)
+	if e != nil {
+		return nil, e
+	}
+	c.ExpiresAt, c.UpdatedAt, c.LastError, c.Status = l.NotAfter, time.Now().UTC(), "", "issued"
+	var changed []string
+	if err := put(tx, "certificate", c.ID, *c); err != nil {
+		return nil, err
+	}
+	nodes, err := list[Node](tx, "node")
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range nodes {
+		if n.DesiredRevision == 0 {
+			continue
+		}
+		snap, err := revision(tx, n.ID, n.DesiredRevision)
+		if err != nil {
+			return nil, err
+		}
+		found := false
+		for i, old := range snap.Certificates {
+			if old.ID == c.ID {
+				for _, site := range snap.Sites {
+					if site.CertificateID == c.ID {
+						if e := usableCert(*c, site.Domains); e != nil {
+							return nil, e
+						}
+					}
+				}
+				snap.Certificates[i] = protocol.Certificate{ID: c.ID, ChainPEM: c.ChainPEM, KeyPEM: c.KeyPEM}
+				found = true
+				break
+			}
+		}
+		if found {
+			if err = saveRevision(tx, &n, snap); err != nil {
+				return nil, err
+			}
+			changed = append(changed, n.ID)
+		}
+	}
+	return changed, nil
 }
 func (s *Server) queueIssue(id string) error {
 	s.issueMu.Lock()
@@ -325,6 +368,20 @@ func (s *Server) queueIssue(id string) error {
 	}
 	if c.Status == "cancelled" {
 		return problem(409, "证书申请已取消")
+	}
+	if c.Challenge == "http-01" {
+		e := transaction(s.db, func(tx *sql.Tx) error {
+			current, e := load[certRecord](tx, "certificate", id)
+			if e != nil {
+				return e
+			}
+			c = current
+			return beginHTTPJob(tx, &c)
+		})
+		if e == nil {
+			s.wake(c.IssuerWorkerID)
+		}
+		return e
 	}
 	c.Status, c.LastAttempt, c.LastError = "issuing", time.Now().UTC(), ""
 	if e = put(s.db, "certificate", id, c); e != nil {
@@ -349,7 +406,7 @@ func (s *Server) queueIssue(id string) error {
 		}
 		if err == nil {
 			var chain, key string
-			chain, key, err = certificates.Issue(ctx, filepath.Join(s.opts.DataDir, "acme"), req, &challengeEndpoint{s, ctx})
+			chain, key, err = certificates.Issue(ctx, filepath.Join(s.opts.DataDir, "acme"), req, nil)
 			if err == nil {
 				updated := c
 				updated.ChainPEM, updated.KeyPEM = chain, key
@@ -376,122 +433,6 @@ func scrubSecrets(msg string, creds map[string]string) string {
 		msg = msg[:2000]
 	}
 	return msg
-}
-
-type challengeEndpoint struct {
-	s   *Server
-	ctx context.Context
-}
-
-func (p *challengeEndpoint) Present(domain, token, auth string) error {
-	revs, err := p.rewrite(domain, token, auth, true)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(p.ctx, 2*time.Minute)
-	defer cancel()
-	err = waitUntil(ctx, 400*time.Millisecond, func() (bool, error) {
-		for node := range revs {
-			n, e := load[Node](p.s.db, "node", node)
-			if e != nil {
-				return false, e
-			}
-			if n.ApplyError != "" && n.DesiredRevision == n.AttemptedRevision {
-				return false, fmt.Errorf("节点 %s 验证配置失败: %s", n.Name, n.ApplyError)
-			}
-			if n.AppliedRevision == 0 {
-				return false, nil
-			}
-			snap, e := revision(p.s.db, node, n.AppliedRevision)
-			if e != nil {
-				return false, e
-			}
-			has := slices.ContainsFunc(snap.Challenges, func(c protocol.Challenge) bool { return c.Domain == domain && c.Token == token })
-			if !has {
-				return false, nil
-			}
-		}
-		return true, nil
-	})
-	if err != nil {
-		_ = p.CleanUp(domain, token, auth)
-	}
-	return err
-}
-func (p *challengeEndpoint) CleanUp(domain, token, auth string) error {
-	_, e := p.rewrite(domain, token, auth, false)
-	return e
-}
-func (p *challengeEndpoint) rewrite(domain, token, auth string, add bool) (map[string]int64, error) {
-	revs := map[string]int64{}
-	err := transaction(p.s.db, func(tx *sql.Tx) error {
-		nodes, e := list[Node](tx, "node")
-		if e != nil {
-			return e
-		}
-		sites, e := list[protocol.Site](tx, "site")
-		if e != nil {
-			return e
-		}
-		for _, n := range nodes {
-			snap := protocol.Snapshot{}
-			if n.DesiredRevision > 0 {
-				snap, e = revision(tx, n.ID, n.DesiredRevision)
-				if e != nil {
-					return e
-				}
-			} else {
-				snap.LogPolicy, e = logPolicy(tx)
-				if e != nil {
-					return e
-				}
-			}
-			if add {
-				match := false
-				for _, site := range snap.Sites {
-					if slices.Contains(site.Domains, domain) {
-						match = true
-						break
-					}
-				}
-				if !match {
-					for _, site := range sites {
-						if site.Enabled && slices.Contains(site.NodeIDs, n.ID) && slices.Contains(site.Domains, domain) {
-							match = true
-							break
-						}
-					}
-				}
-				if !match {
-					continue
-				}
-				snap.Challenges = append(snap.Challenges, protocol.Challenge{Domain: domain, Token: token, KeyAuthorization: auth})
-			} else {
-				prev := len(snap.Challenges)
-				snap.Challenges = slices.DeleteFunc(snap.Challenges, func(c protocol.Challenge) bool { return c.Domain == domain && c.Token == token })
-				if len(snap.Challenges) == prev {
-					continue
-				}
-			}
-			if _, e = validateRendered(snap); e != nil {
-				return e
-			}
-			if e = saveRevision(tx, &n, snap); e != nil {
-				return e
-			}
-			revs[n.ID] = n.DesiredRevision
-		}
-		if add && len(revs) == 0 {
-			return errors.New("HTTP-01 需要先建立绑定该域名和 Worker 的服务")
-		}
-		return nil
-	})
-	if err == nil {
-		for n := range revs {
-			p.s.wake(n)
-		}
-	}
-	return revs, err
 }
 
 type certCheck struct {
@@ -613,6 +554,7 @@ func (s *Server) startBackground() {
 				return
 			case <-t.C:
 				s.maintainNodes()
+				s.expireHTTPJobs()
 			}
 		}
 	}()
@@ -635,6 +577,7 @@ func (s *Server) startBackground() {
 	}()
 }
 func (s *Server) maintenance(first bool) {
+	s.expireHTTPJobs()
 	s.checkSSLMonitors(s.ctx)
 	cs, e := list[certRecord](s.db, "certificate")
 	if e != nil {
@@ -659,7 +602,9 @@ func (s *Server) maintenance(first bool) {
 		}
 		due := c.ExpiresAt.IsZero() || time.Until(c.ExpiresAt) <= 30*24*time.Hour
 		if c.Challenge != "import" && due && (time.Since(c.LastAttempt) >= 12*time.Hour || first && (c.Status == "issuing" || c.Status == "queued")) {
-			_ = s.queueIssue(c.ID)
+			if err := s.queueIssue(c.ID); err != nil && c.Challenge == "http-01" {
+				s.recordUnassignedHTTPFailure(c.ID, err)
+			}
 		}
 		if c.ChainPEM != "" {
 			_, _ = s.checkCertificate(s.ctx, c.ID, false)

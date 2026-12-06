@@ -475,61 +475,6 @@ func TestCredentialRotationAndReleaseRetries(t *testing.T) {
 		t.Fatal("update status incorrect")
 	}
 }
-func TestHTTPChallengeAllIngressAndCleanup(t *testing.T) {
-	f := newFixture(t)
-	left, right := f.joined("left"), f.joined("right")
-	site := f.site(left.NodeID, "acme", 8080)
-	site.NodeIDs = append(site.NodeIDs, right.NodeID)
-	f.call("PUT", "/api/services/"+site.ID, site, 200, "", nil)
-	f.publish(left.NodeID)
-	f.publish(right.NodeID)
-	endpoint := challengeEndpoint{f.core, context.Background()}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- endpoint.Present("acme.test", "abcd", "abcd.thumbprint") }()
-	e := waitUntil(ctx, 5*time.Millisecond, func() (bool, error) {
-		n, e := load[Node](f.core.db, "node", right.NodeID)
-		if e != nil {
-			return false, e
-		}
-		snap, e := revision(f.core.db, n.ID, n.DesiredRevision)
-		return len(snap.Challenges) == 1, e
-	})
-	if e != nil {
-		t.Fatal(e)
-	}
-	for _, n := range []protocol.JoinResponse{left, right} {
-		if e := transaction(f.core.db, func(tx *sql.Tx) error {
-			v, e := load[Node](tx, "node", n.NodeID)
-			if e != nil {
-				return e
-			}
-			v.AppliedRevision = v.DesiredRevision
-			return put(tx, "node", v.ID, v)
-		}); e != nil {
-			t.Fatal(e)
-		}
-	}
-	select {
-	case e := <-done:
-		if e != nil {
-			t.Fatal(e)
-		}
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	if e := endpoint.CleanUp("acme.test", "abcd", ""); e != nil {
-		t.Fatal(e)
-	}
-	for _, n := range []protocol.JoinResponse{left, right} {
-		v, _ := load[Node](f.core.db, "node", n.NodeID)
-		snap, e := revision(f.core.db, v.ID, v.DesiredRevision)
-		if e != nil || len(snap.Challenges) != 0 || len(snap.Sites) != 1 {
-			t.Fatal("failed challenge-only cleanup")
-		}
-	}
-}
 func TestProbeChecksPinnedCertificate(t *testing.T) {
 	f := newFixture(t)
 	n := f.joined("tlsprobe")

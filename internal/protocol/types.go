@@ -9,9 +9,11 @@ import (
 )
 
 const (
-	JoinPath    = "/api/worker/join"
-	SyncPath    = "/api/worker/sync"
-	ReleasePath = "/api/worker/releases/"
+	JoinPath         = "/api/worker/join"
+	SyncPath         = "/api/worker/sync"
+	ReleasePath      = "/api/worker/releases/"
+	CertificatePath  = "/api/worker/certificates/"
+	HTTP01Capability = "acme-http01"
 )
 
 type JoinRequest struct {
@@ -173,23 +175,50 @@ type UpgradeResult struct {
 }
 
 type SyncRequest struct {
-	NodeID            string         `json:"nodeId"`
-	Version           string         `json:"version"`
-	NginxVersion      string         `json:"nginxVersion"`
-	Capabilities      []string       `json:"capabilities,omitempty"`
-	AppliedRevision   int64          `json:"appliedRevision"`
-	AttemptedRevision int64          `json:"attemptedRevision"`
-	ApplyError        string         `json:"applyError,omitempty"`
-	Metrics           *Metrics       `json:"metrics,omitempty"`
-	Logs              *LogResult     `json:"logs,omitempty"`
-	Upgrade           *UpgradeResult `json:"upgrade,omitempty"`
+	NodeID               string         `json:"nodeId"`
+	Version              string         `json:"version"`
+	NginxVersion         string         `json:"nginxVersion"`
+	Capabilities         []string       `json:"capabilities,omitempty"`
+	AppliedRevision      int64          `json:"appliedRevision"`
+	AttemptedRevision    int64          `json:"attemptedRevision"`
+	ApplyError           string         `json:"applyError,omitempty"`
+	Metrics              *Metrics       `json:"metrics,omitempty"`
+	Logs                 *LogResult     `json:"logs,omitempty"`
+	Upgrade              *UpgradeResult `json:"upgrade,omitempty"`
+	ActiveCertificateJob string         `json:"activeCertificateJob,omitempty"`
 }
 
 type SyncResponse struct {
-	UpgradeAttempt string    `json:"upgradeAttempt,omitempty"`
-	Snapshot       *Snapshot `json:"snapshot,omitempty"`
-	LogQuery       *LogQuery `json:"logQuery,omitempty"`
-	Release        *Release  `json:"release,omitempty"`
+	UpgradeAttempt string          `json:"upgradeAttempt,omitempty"`
+	Snapshot       *Snapshot       `json:"snapshot,omitempty"`
+	LogQuery       *LogQuery       `json:"logQuery,omitempty"`
+	Release        *Release        `json:"release,omitempty"`
+	CertificateJob *CertificateJob `json:"certificateJob,omitempty"`
+}
+
+type CertificateJob struct {
+	ID               string    `json:"id"`
+	CertificateID    string    `json:"certificateId"`
+	Email            string    `json:"email"`
+	Domains          []string  `json:"domains"`
+	Staging          bool      `json:"staging"`
+	PreviousChainPEM string    `json:"previousChainPem,omitempty"`
+	Deadline         time.Time `json:"deadline"`
+}
+
+type CertificateChallenge struct {
+	NodeID           string `json:"nodeId"`
+	Action           string `json:"action"`
+	Domain           string `json:"domain"`
+	Token            string `json:"token"`
+	KeyAuthorization string `json:"keyAuthorization"`
+}
+
+type CertificateResult struct {
+	NodeID   string `json:"nodeId"`
+	ChainPEM string `json:"chainPem,omitempty"`
+	KeyPEM   string `json:"keyPem,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 func (release Release) signatureMessage() []byte {

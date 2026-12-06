@@ -54,6 +54,10 @@ const publishState: Record<string, string> = {
   cancelled: '已取消',
   failed: '自动发布失败',
 }
+function issuerName(c: Cert, nodes: NodeRow[]) {
+  if (c.issuerWorkerId) return nodes.find((n) => n.id === c.issuerWorkerId)?.name || c.issuerWorkerId
+  return ['queued', 'issuing', 'pending', 'renewing'].includes(c.status) ? '等待分配' : '签发节点未记录'
+}
 function CertState({ c }: { c: Cert }) {
   return (
     <Chip
@@ -69,26 +73,56 @@ function CertState({ c }: { c: Cert }) {
     </Chip>
   )
 }
-function Issue({ domains, close, saved }: { domains: Domain[]; close: () => void; saved: () => void }) {
+function Issue({
+  domains,
+  nodes,
+  sites,
+  close,
+  saved,
+}: {
+  domains: Domain[]
+  nodes: NodeRow[]
+  sites: Site[]
+  close: () => void
+  saved: () => void
+}) {
   const [mode, setMode] = useState<'issue' | 'import'>('issue'),
     [name, setName] = useState(''),
     [names, setNames] = useState(''),
     [acme, setAcme] = useState(defaultAcme),
     [chain, setChain] = useState(''),
     [key, setKey] = useState('')
+  const namesList = names
+    .trim()
+    .split(/[\s,，]+/)
+    .filter(Boolean)
+  const inferredIds = [
+    ...new Set(
+      sites
+        .filter(
+          (s) =>
+            s.enabled &&
+            s.domains.some((d) => namesList.some((name) => name.toLowerCase() === d.toLowerCase())),
+        )
+        .flatMap((s) => s.nodeIds || []),
+    ),
+  ]
   return (
     <FormDialog
       title="自动申请或导入证书"
       close={close}
       ok={mode === 'issue' ? '提交签发' : '导入证书'}
       submit={async () => {
-        const target = names
-          .trim()
-          .split(/[\s,，]+/)
-          .filter(Boolean)
-        if (!target.length) throw Error('请填写证书域名')
+        if (!namesList.length) throw Error('请填写证书域名')
+        if (
+          mode === 'issue' &&
+          acme.challenge === 'http-01' &&
+          !inferredIds.length &&
+          !acme.http01NodeIds?.length
+        )
+          throw Error('当前域名尚无已绑定的服务，请选择至少一台 HTTP-01 公网入口 Worker')
         const options = mode === 'import' ? { chainPem: chain, keyPem: key } : acme
-        await request('/certificates', 'POST', { name, domains: target, ...options })
+        await request('/certificates', 'POST', { name, domains: namesList, ...options })
         saved()
         close()
       }}
@@ -113,7 +147,13 @@ function Issue({ domains, close, saved }: { domains: Domain[]; close: () => void
         />
       </Field>
       {mode === 'issue' ? (
-        <AcmeFields value={acme} change={setAcme} domains={domains} />
+        <AcmeFields
+          value={acme}
+          change={setAcme}
+          domains={domains}
+          nodes={nodes}
+          inferredIds={inferredIds}
+        />
       ) : (
         <>
           <Field label="完整证书链 PEM">
@@ -166,6 +206,7 @@ function CertSheet({
   )
   const services = sites.filter((s) => s.enabled && s.certificateId === cert.id),
     targets = nodes.filter((n) => services.some((s) => s.nodeIds?.includes(n.id)))
+  const workerName = (id: string) => nodes.find((n) => n.id === id)?.name || id
   return (
     <Sheet title={cert.name} close={close}>
       <Panel title="当前证书" tools={<CertState c={cert} />}>
@@ -173,6 +214,17 @@ function CertSheet({
           items={[
             ['域名', cert.domains?.join('、')],
             ['来源', cert.challenge !== 'import' ? "Let's Encrypt · " + cert.challenge : 'PEM 导入'],
+            ...(cert.challenge === 'http-01'
+              ? ([
+                  ['签发 Worker', issuerName(cert, nodes)],
+                  [
+                    'HTTP-01 验证入口',
+                    cert.http01NodeIds?.length
+                      ? cert.http01NodeIds.map(workerName).join('、')
+                      : '按域名匹配的服务入口选择',
+                  ],
+                ] as [string, string][])
+              : []),
             ['签发环境', cert.challenge !== 'import' ? (cert.staging ? 'Staging' : 'Production') : '—'],
             ['到期时间', time(cert.expiresAt)],
             ['上次签发尝试', time(cert.lastAttempt)],
@@ -184,6 +236,12 @@ function CertSheet({
             ['最近错误', cert.autoPublishError || cert.lastError || '—'],
           ]}
         />
+        {cert.challenge !== 'import' && (
+          <p className="hint gap-top">
+            Master 定期安排续期，并更新已使用该证书的配置快照。Worker
+            收到新版本后校验、重载并回报生效版本。
+          </p>
+        )}
         <div className="actions gap-top">
           {cert.challenge !== 'import' && cert.status !== 'cancelled' && (
             <Button
@@ -412,7 +470,20 @@ export default function Certificates() {
                 ),
               },
               { title: '状态', cell: (c) => <CertState c={c} /> },
-              { title: '验证方式', cell: (c) => (c.challenge === 'import' ? 'PEM 导入' : c.challenge) },
+              {
+                title: '验证方式 / 签发端',
+                cell: (c) =>
+                  c.challenge === 'import' ? (
+                    'PEM 导入'
+                  ) : c.challenge === 'dns-01' ? (
+                    'DNS-01 · Master'
+                  ) : (
+                    <>
+                      HTTP-01
+                      <small className="subline">{issuerName(c, data?.nodes || [])}</small>
+                    </>
+                  ),
+              },
               { title: '有效期至', cell: (c) => time(c.expiresAt) },
               { title: '服务自动发布', cell: (c) => publishState[c.autoPublish || ''] || '—' },
               { title: '最近错误', cell: (c) => c.autoPublishError || c.lastError || '—' },
@@ -462,7 +533,15 @@ export default function Certificates() {
           saved={reload}
         />
       )}
-      {issue && <Issue domains={data?.domains || []} close={() => setIssue(false)} saved={reload} />}
+      {issue && (
+        <Issue
+          domains={data?.domains || []}
+          nodes={data?.nodes || []}
+          sites={data?.sites || []}
+          close={() => setIssue(false)}
+          saved={reload}
+        />
+      )}
       {edit !== undefined && (
         <DomainForm initial={edit || undefined} close={() => setEdit(undefined)} saved={reload} />
       )}

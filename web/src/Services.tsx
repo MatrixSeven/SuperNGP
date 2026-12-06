@@ -485,7 +485,14 @@ export default function Services() {
       {group && (
         <UpstreamForm initial={group} nodes={nodes} close={() => setGroup(undefined)} saved={reload} />
       )}
-      {issue && <ServiceCertificate site={issue} close={() => setIssue(undefined)} saved={reload} />}
+      {issue && (
+        <ServiceCertificate
+          site={issue}
+          nodes={nodes}
+          close={() => setIssue(undefined)}
+          saved={reload}
+        />
+      )}
       {publish && (
         <PublishDialog nodes={nodes} preselected={[]} close={() => setPublish(false)} saved={reload} />
       )}

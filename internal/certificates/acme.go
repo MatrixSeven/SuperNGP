@@ -14,10 +14,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/mail"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -60,7 +63,49 @@ func Issue(ctx context.Context, stateDir string, req Request, httpProvider chall
 	return issueAt(ctx, stateDir, endpoint, req, httpProvider)
 }
 
+// IssueHTTP keeps the ACME account on the assigned Worker and produces the PEM
+// pair that will go through Master before being deployed to the target nodes.
+func IssueHTTP(ctx context.Context, stateDir string, req Request, provider challenge.Provider) (string, string, error) {
+	if provider == nil {
+		return "", "", errors.New("HTTP-01 needs a deployed challenge endpoint")
+	}
+	endpoint := lego.LEDirectoryProduction
+	if req.Staging {
+		endpoint = lego.LEDirectoryStaging
+		// Local operators can run staged end-to-end checks with Pebble. The
+		// Master wire format never sets the CA address.
+		if fixture := os.Getenv("NGP_ACME_STAGING_DIRECTORY"); fixture != "" {
+			u, err := url.Parse(fixture)
+			if err != nil || u.Scheme != "https" || !net.ParseIP(u.Hostname()).IsLoopback() || u.User != nil || u.Fragment != "" || u.Path == "" {
+				return "", "", errors.New("ACME staging override requires a loopback HTTPS directory")
+			}
+			endpoint = u.String()
+		}
+	}
+	req.Challenge = "http-01"
+	return issueWithProvider(ctx, stateDir, endpoint, req, provider, true)
+}
+
 func issueAt(ctx context.Context, stateDir, endpoint string, req Request, httpProvider challenge.Provider) (chainPEM, keyPEM string, err error) {
+	var provider challenge.Provider
+	switch req.Challenge {
+	case "http-01":
+		provider = httpProvider
+		if provider == nil {
+			return "", "", errors.New("HTTP-01 needs a deployed challenge endpoint")
+		}
+	case "dns-01":
+		if err := validateProvider(req.DNSProvider, req.Credentials); err != nil {
+			return "", "", err
+		}
+		provider = &dnsChallenge{ctx: ctx, provider: req.DNSProvider, creds: req.Credentials, records: map[string]DNSRecord{}}
+	default:
+		return "", "", errors.New("choose HTTP-01 or DNS-01")
+	}
+	return issueWithProvider(ctx, stateDir, endpoint, req, provider, false)
+}
+
+func issueWithProvider(ctx context.Context, stateDir, endpoint string, req Request, provider challenge.Provider, localIssuer bool) (chainPEM, keyPEM string, err error) {
 	email, err := mail.ParseAddress(strings.TrimSpace(req.Email))
 	if err != nil || email.Name != "" {
 		return "", "", errors.New("Let's Encrypt requires a valid account email")
@@ -83,21 +128,6 @@ func issueAt(ctx context.Context, stateDir, endpoint string, req Request, httpPr
 	if len(domains) == 0 || len(domains) > 100 {
 		return "", "", errors.New("provide one to 100 certificate domains")
 	}
-	var provider challenge.Provider
-	switch req.Challenge {
-	case "http-01":
-		provider = httpProvider
-		if provider == nil {
-			return "", "", errors.New("HTTP-01 needs a deployed challenge endpoint")
-		}
-	case "dns-01":
-		if err := validateProvider(req.DNSProvider, req.Credentials); err != nil {
-			return "", "", err
-		}
-		provider = &dnsChallenge{ctx: ctx, provider: req.DNSProvider, creds: req.Credentials, records: map[string]DNSRecord{}}
-	default:
-		return "", "", errors.New("choose HTTP-01 or DNS-01")
-	}
 	client, err := accountClient(ctx, stateDir, email.Address, endpoint)
 	if err != nil {
 		return "", "", err
@@ -111,6 +141,22 @@ func issueAt(ctx context.Context, stateDir, endpoint string, req Request, httpPr
 		return "", "", err
 	}
 	obtain := certificate.ObtainRequest{Domains: domains, Bundle: true}
+	var marker string
+	if localIssuer {
+		// ARI replacement is valid only under the account that obtained the old
+		// cert. A newly assigned Worker can issue without a replacement claim.
+		sorted := slices.Clone(domains)
+		slices.Sort(sorted)
+		dir := accountDir(stateDir, email.Address, endpoint)
+		key, _ := os.ReadFile(filepath.Join(dir, "key.der"))
+		keyID := sha256.Sum256(key)
+		domainKey := sha256.Sum256([]byte(fmt.Sprintf("%x\n%s", keyID, strings.Join(sorted, "\n"))))
+		marker = filepath.Join(dir, fmt.Sprintf("owned-%x", domainKey[:16]))
+		owned, _ := os.ReadFile(marker)
+		if string(owned) != fingerprintPEM([]byte(req.PreviousChainPEM)) {
+			req.PreviousChainPEM = ""
+		}
+	}
 	if block, _ := pem.Decode([]byte(req.PreviousChainPEM)); block != nil {
 		if previous, err := x509.ParseCertificate(block.Bytes); err == nil {
 			obtain.ReplacesCertID, _ = certificate.MakeARICertID(previous)
@@ -120,14 +166,32 @@ func issueAt(ctx context.Context, stateDir, endpoint string, req Request, httpPr
 	if err != nil {
 		return "", "", err
 	}
+	if marker != "" {
+		// A missing or stale marker only omits the optional ARI replacement on the
+		// next issuance. Returning a successful order takes priority.
+		_ = writePrivateFile(marker, []byte(fingerprintPEM(result.Certificate)))
+	}
 	return string(result.Certificate), string(result.PrivateKey), nil
+}
+
+func fingerprintPEM(chain []byte) string {
+	block, _ := pem.Decode(chain)
+	if block == nil {
+		return ""
+	}
+	digest := sha256.Sum256(block.Bytes)
+	return hex.EncodeToString(digest[:])
+}
+
+func accountDir(dir, email, endpoint string) string {
+	id := sha256.Sum256([]byte(endpoint + "\n" + email))
+	return filepath.Join(dir, hex.EncodeToString(id[:16]))
 }
 
 func accountClient(ctx context.Context, dir, email, endpoint string) (*lego.Client, error) {
 	registerMu.Lock()
 	defer registerMu.Unlock()
-	id := sha256.Sum256([]byte(endpoint + "\n" + email))
-	accountDir := filepath.Join(dir, hex.EncodeToString(id[:16]))
+	accountDir := accountDir(dir, email, endpoint)
 	if err := os.MkdirAll(accountDir, 0700); err != nil {
 		return nil, err
 	}

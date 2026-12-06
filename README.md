@@ -7,11 +7,11 @@
 在开发机安装 Go 1.26 或更新版本、Node.js 与 npm。`make build` 生成宿主平台二进制，`make release` 交叉构建 Linux、Windows 的 amd64 与 arm64 并输出 `SHA256SUMS`。管理页面内嵌在发行版 Master 中。
 
 ```sh
-make release VERSION=v1.1.0
-./bin/v1.1.0/master-linux-amd64 \
+make release VERSION=v1.2.0
+./bin/v1.2.0/master-linux-amd64 \
   --listen 127.0.0.1:8080 \
   --data-dir ./data/master \
-  --artifacts-dir ./bin/v1.1.0
+  --artifacts-dir ./bin/v1.2.0
 ```
 
 打开 `http://127.0.0.1:8080`。首次启动默认账号 `admin`，随机密码保存在 Master 数据目录的 `initial-admin-password`。也可首次启动前由主管服务使用 `SUPER_NGP_ADMIN_PASSWORD` 提供密码。数据目录应由 Master 的专用系统身份读写。
@@ -50,7 +50,7 @@ Master 可用专用的应用接入微信扫码与微信内授权。为 Master �
 
 ## 日常操作
 
-- **证书**。站点支持自动申请并部署，证书页也支持单独申请或导入。HTTP-01 需保证公网 80 端口能到达用于验证的 Worker。DNS-01 选择已配置的阿里云云解析或腾讯云 DNSPod 账号和区域。可先用 Let's Encrypt staging。续期后在各节点看证书生效版本与 TLS 探测结果。
+- **证书**。站点支持自动申请并部署，证书页也支持单独申请或导入。HTTP-01 由入口 Worker 发起 ACME 请求，签发后将证书回传 Master。选择域名解析或负载均衡实际命中的所有公网 80 端口入口，这组 Worker 可与最终 HTTPS 部署节点不同。省略入口时按站点推断。DNS-01 由 Master 使用阿里云云解析或腾讯云 DNSPod，适合有 DNS API 或使用泛域名时。签发和续签后 Master 自动向绑定服务的 Worker 发布并重载，节点页显示实际生效版本和 TLS 探测结果。HTTP-01 需要至少一台入口 Worker 已升级至 v1.2.0。
 - **独立 SSL 监控和通知**。填写具体域名或 IP、端口和到期阈值。启用后定期探测，可立即检查。面板显示实际证书的过期日期、颁发者、信任结果和探测状态。在「告警与设置」保存 Bark 或 Webhook 地址后，可分别发送测试并查看投递状态。
 - **上游与静态目录**。共享组通过站点绑定到任意 Worker，专属组需要配置适用节点，可逐节点覆盖后端。本地静态目录按 Worker 映射到站点 URL，访问 `/assets/` 等非根目录时使用带末尾斜杠的前缀。目录文件由目标机管理。Linux 静态文件开启 Nginx 符号链接限制，Windows 检查目录内已存在的重解析点，运行期间应由管理员管理文件树。
 - **协议**。代理路由可选择普通 HTTP、WebSocket 或 SSE。SSE 默认读超时 3600 秒，可覆盖。HTTP/2 作用于客户端到 Worker 的 HTTPS 连接，需 Worker 广告能力。Nginx 要支持 `http2 on`，版本至少为 1.25.1 且编译了 HTTP/2 模块。[Nginx HTTP/2](https://nginx.org/en/docs/http/ngx_http_v2_module.html#http2)
@@ -67,8 +67,8 @@ Linux 推荐在已支持的发行版和架构使用原生 Nginx。Windows 官方
 make test
 NGP_TEST_NGINX=/absolute/path/to/nginx go test ./internal/worker
 NGP_TEST_PEBBLE=/absolute/path/to/pebble go test -run TestACMEHTTPPebble ./internal/certificates
-CGO_ENABLED=0 go build -ldflags '-X main.version=v1.1.1-smoke' -o bin/worker-upgrade ./cmd/worker
-python scripts/smoke.py --release-dir bin/v1.1.0 --upgrade-worker bin/worker-upgrade --routing-v11 \
+CGO_ENABLED=0 go build -ldflags '-X main.version=v1.2.1-smoke' -o bin/worker-upgrade ./cmd/worker
+python scripts/smoke.py --release-dir bin/v1.2.0 --upgrade-worker bin/worker-upgrade --routing-v11 \
   --nginx /absolute/path/to/nginx
 ```
 

@@ -3,13 +3,15 @@ import { Message } from '@arco-design/web-react'
 import { ident, request, useResource } from './api'
 import { providers } from './Dns'
 import type { Domain } from './Dns'
-import type { Site } from './models'
+import type { NodeRow, Site } from './models'
 import { ErrorBox, Field, FormDialog } from './ui'
+import { NodeStatus } from './node-ui'
 
 export interface AcmeOptions {
   email: string
   challenge: string
   domainId?: string
+  http01NodeIds?: string[]
   staging: boolean
 }
 export const defaultAcme = (): AcmeOptions => ({
@@ -22,10 +24,14 @@ export function AcmeFields({
   value,
   change,
   domains,
+  nodes,
+  inferredIds,
 }: {
   value: AcmeOptions
   change: (v: AcmeOptions) => void
   domains: Domain[]
+  nodes: NodeRow[]
+  inferredIds: string[]
 }) {
   return (
     <>
@@ -41,10 +47,17 @@ export function AcmeFields({
       <Field label="验证方式">
         <select
           value={value.challenge}
-          onChange={(e) => change({ ...value, challenge: e.target.value, domainId: undefined })}
+          onChange={(e) =>
+            change({
+              ...value,
+              challenge: e.target.value,
+              domainId: undefined,
+              http01NodeIds: undefined,
+            })
+          }
         >
-          <option value="dns-01">DNS-01 · DNS TXT 验证</option>
-          <option value="http-01">HTTP-01 · HTTP 文件验证</option>
+          <option value="dns-01">DNS-01 · Master 使用云 DNS 验证</option>
+          <option value="http-01">HTTP-01 · Worker 公网 80 端口验证</option>
         </select>
       </Field>
       {value.challenge === 'dns-01' ? (
@@ -66,7 +79,43 @@ export function AcmeFields({
           </select>
         </Field>
       ) : (
-        <p className="note">域名应指向已接入的 HTTP 服务，公网 80 端口需能接收验证请求。</p>
+        <section className="form-block stack">
+          <h3>HTTP-01 公网入口 Worker</h3>
+          <p className="hint">
+            选中域名解析或负载均衡可能命中的所有公网 80 端口入口，可包含独立验证节点。至少一台入口 Worker
+            需要上报 ACME 签发能力，由它向 Master 回传证书。
+          </p>
+          <div className="checks">
+            {nodes.map((n) => (
+              <label className="check" key={n.id}>
+                <input
+                  type="checkbox"
+                  disabled={n.status === 'pending'}
+                  checked={!!value.http01NodeIds?.includes(n.id)}
+                  onChange={(e) =>
+                    change({
+                      ...value,
+                      http01NodeIds: e.target.checked
+                        ? [...(value.http01NodeIds || []), n.id]
+                        : (value.http01NodeIds || []).filter((id) => id !== n.id),
+                    })
+                  }
+                />
+                {n.name}
+                <NodeStatus node={n} />
+                {n.capabilities?.includes('acme-http01') && <small>可签发</small>}
+              </label>
+            ))}
+          </div>
+          {!value.http01NodeIds?.length && (
+            <small className="hint">
+              {inferredIds.length
+                ? '留空将采用域名匹配的服务入口 · ' +
+                  inferredIds.map((id) => nodes.find((n) => n.id === id)?.name || id).join('、')
+                : '独立域名没有服务绑定时，须指定至少一台已接入的 Worker。'}
+            </small>
+          )}
+        </section>
       )}
       <Field label="签发环境">
         <select
@@ -82,10 +131,12 @@ export function AcmeFields({
 }
 export function ServiceCertificate({
   site,
+  nodes,
   close,
   saved,
 }: {
   site: Site
+  nodes: NodeRow[]
   close: () => void
   saved: () => void
 }) {
@@ -115,11 +166,17 @@ export function ServiceCertificate({
     >
       <p className="note">
         为 {site.domains.join('、')} 申请 Let's Encrypt 证书。签发成功后自动绑定该服务、发布 HTTPS
-        配置，并由 Master 续期。
+        配置。Master 定期安排续期，并向已发布该证书的节点下发更新。
       </p>
       {!eligible && <ErrorBox error="请先启用服务并选择至少一个目标 Worker" />}
       <ErrorBox error={domains.error} />
-      <AcmeFields value={acme} change={setAcme} domains={domains.data || []} />
+      <AcmeFields
+        value={acme}
+        change={setAcme}
+        domains={domains.data || []}
+        nodes={nodes}
+        inferredIds={site.nodeIds || []}
+      />
       <Field label="签发后 HTTPS 监听端口">
         <input
           type="number"

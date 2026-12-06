@@ -27,19 +27,20 @@ func siteFingerprint(site protocol.Site) [32]byte {
 
 func (s *Server) issueSiteCertificate(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var request struct {
-		Email         string `json:"email"`
-		Challenge     string `json:"challenge"`
-		DomainID      string `json:"domainId"`
-		Staging       bool   `json:"staging"`
-		HTTPSPort     int    `json:"httpsPort"`
-		HTTP2         bool   `json:"http2"`
-		RedirectHTTPS bool   `json:"redirectHttps"`
+		HTTP01NodeIDs []string `json:"http01NodeIds"`
+		Email         string   `json:"email"`
+		Challenge     string   `json:"challenge"`
+		DomainID      string   `json:"domainId"`
+		Staging       bool     `json:"staging"`
+		HTTPSPort     int      `json:"httpsPort"`
+		HTTP2         bool     `json:"http2"`
+		RedirectHTTPS bool     `json:"redirectHttps"`
 	}
 	if err := read(r, &request); err != nil {
 		return nil, err
 	}
 	c := certRecord{ID: id(), SiteID: r.PathValue("id"), Status: "queued", AutoPublish: "pending", UpdatedAt: time.Now().UTC(),
-		Email: request.Email, Challenge: request.Challenge, DomainID: request.DomainID, Staging: request.Staging}
+		HTTP01NodeIDs: request.HTTP01NodeIDs, Email: request.Email, Challenge: request.Challenge, DomainID: request.DomainID, Staging: request.Staging}
 	err := transaction(s.db, func(tx *sql.Tx) error {
 		site, err := load[protocol.Site](tx, "site", c.SiteID)
 		if err != nil {
@@ -62,7 +63,10 @@ func (s *Server) issueSiteCertificate(_ http.ResponseWriter, r *http.Request) (a
 			if err != nil {
 				return err
 			}
-			check := site
+			check, _, err := resolveSite(tx, site, key)
+			if err != nil {
+				return err
+			}
 			check.HTTP2 = request.HTTP2
 			if err := checkCapabilities(node, protocol.Snapshot{Sites: []protocol.Site{check}}); err != nil {
 				return err
@@ -87,7 +91,11 @@ func (s *Server) issueSiteCertificate(_ http.ResponseWriter, r *http.Request) (a
 			return err
 		}
 		plan := siteTLSPlan{Fingerprint: siteFingerprint(site), HTTPSPort: request.HTTPSPort, HTTP2: request.HTTP2, RedirectHTTPS: request.RedirectHTTPS}
-		if err := put(tx, "certificate", c.ID, c); err != nil {
+		if c.Challenge == "http-01" {
+			if err := beginHTTPJob(tx, &c); err != nil {
+				return err
+			}
+		} else if err := put(tx, "certificate", c.ID, c); err != nil {
 			return err
 		}
 		if err := put(tx, "site-tls-plan", c.ID, plan); err != nil {
@@ -97,6 +105,10 @@ func (s *Server) issueSiteCertificate(_ http.ResponseWriter, r *http.Request) (a
 	})
 	if err != nil {
 		return nil, err
+	}
+	if c.Challenge == "http-01" {
+		s.wake(c.IssuerWorkerID)
+		return c.view(), nil
 	}
 	if err := s.queueIssue(c.ID); err != nil {
 		return nil, err
@@ -116,6 +128,9 @@ func (s *Server) cancelSiteTLS(_ http.ResponseWriter, r *http.Request) (any, err
 		c, err := load[certRecord](tx, "certificate", id)
 		if err != nil {
 			return err
+		}
+		if c.Challenge == "http-01" && c.Status == "issuing" {
+			return problem(409, "请等待 Worker 签发完成或任务超时后取消")
 		}
 		if c.AutoPublish != "pending" || c.SiteID == "" || c.Status == "issued" {
 			return problem(409, "当前申请无法取消")

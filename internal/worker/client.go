@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"super-ngp/internal/certificates"
 	"super-ngp/internal/protocol"
 )
 
@@ -48,6 +49,13 @@ func validateMaster(raw string, allowHTTP bool) (string, error) {
 	}
 	return strings.TrimRight(u.String(), "/"), nil
 }
+
+type statusError struct {
+	path string
+	code int
+}
+
+func (e *statusError) Error() string { return fmt.Sprintf("master %s HTTP %d", e.path, e.code) }
 func (a *api) post(ctx context.Context, path string, body, result any) error {
 	data, err := json.Marshal(body)
 	if err != nil {
@@ -67,7 +75,7 @@ func (a *api) post(ctx context.Context, path string, body, result any) error {
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 && res.StatusCode != 201 {
-		return fmt.Errorf("master %s HTTP %d", path, res.StatusCode)
+		return &statusError{path: path, code: res.StatusCode}
 	}
 	const maxResponse = 16 << 20
 	b, err := io.ReadAll(io.LimitReader(res.Body, maxResponse+1))
@@ -190,6 +198,8 @@ func Agent(ctx context.Context, dataDir, version string) error {
 			return err
 		}
 	}
+	jobs := startCertificateJobs(ctx, dataDir, client, certificates.IssueHTTP)
+	defer jobs.close()
 	meter := newSampler(r)
 	var lastMetric, lastRetry, lastAttempt time.Time
 	var lastNetwork string
@@ -219,6 +229,12 @@ func Agent(ctx context.Context, dataDir, version string) error {
 			return e
 		}
 		report.Upgrade = upgrade.Result
+		report.ActiveCertificateJob = jobs.activeID()
+		select {
+		case msg := <-jobs.events:
+			r.note("warn", msg)
+		default:
+		}
 		var resp protocol.SyncResponse
 		err = client.post(ctx, protocol.SyncPath, report, &resp)
 		if ctx.Err() != nil {
@@ -255,11 +271,14 @@ func Agent(ctx context.Context, dataDir, version string) error {
 				}
 			}
 		}
+		if resp.CertificateJob != nil {
+			jobs.offer(*resp.CertificateJob)
+		}
 		if resp.LogQuery != nil {
 			logs := r.query(*resp.LogQuery)
 			report.Logs = &logs
 		}
-		if resp.Release != nil && !(upgrade.Result != nil && upgrade.Result.ReleaseID == resp.Release.ID && upgrade.Result.Attempt == resp.UpgradeAttempt) {
+		if resp.Release != nil && jobs.activeID() == "" && resp.CertificateJob == nil && !(upgrade.Result != nil && upgrade.Result.ReleaseID == resp.Release.ID && upgrade.Result.Attempt == resp.UpgradeAttempt) {
 			if err := stageUpgrade(ctx, dataDir, client, *resp.Release, resp.UpgradeAttempt); err != nil {
 				upgrade.Result = &protocol.UpgradeResult{ReleaseID: resp.Release.ID, Attempt: resp.UpgradeAttempt, Status: "failed", Error: err.Error()}
 				if err := saveUpgrade(dataDir, upgrade); err != nil {
@@ -271,7 +290,7 @@ func Agent(ctx context.Context, dataDir, version string) error {
 			}
 		}
 		// Supports servers returning an empty response immediately and avoids busy polling.
-		if resp.Snapshot == nil && resp.LogQuery == nil && resp.Release == nil {
+		if resp.Snapshot == nil && resp.LogQuery == nil && (resp.Release == nil || jobs.activeID() != "") {
 			if !pause(ctx, 250*time.Millisecond) {
 				return nil
 			}

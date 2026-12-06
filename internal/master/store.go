@@ -49,6 +49,11 @@ func openStore(dir string) (*sql.DB, error) {
 		PRAGMA busy_timeout=5000;
 		CREATE TABLE IF NOT EXISTS objects (kind TEXT NOT NULL, id TEXT NOT NULL, body BLOB NOT NULL, PRIMARY KEY(kind,id));
 		CREATE TABLE IF NOT EXISTS auth (worker TEXT PRIMARY KEY, join_hash TEXT UNIQUE, token_hash TEXT, expires INTEGER NOT NULL);
+		CREATE TABLE IF NOT EXISTS http01_jobs (id TEXT PRIMARY KEY, certificate TEXT NOT NULL, worker TEXT NOT NULL, deadline INTEGER NOT NULL, status TEXT NOT NULL, body BLOB NOT NULL, result TEXT NOT NULL DEFAULT '');
+		CREATE UNIQUE INDEX IF NOT EXISTS one_active_http01_job ON http01_jobs(certificate) WHERE status='active';
+		CREATE INDEX IF NOT EXISTS http01_worker_jobs ON http01_jobs(worker,status,deadline);
+		CREATE TABLE IF NOT EXISTS http01_challenges (domain TEXT NOT NULL, token TEXT NOT NULL, job TEXT NOT NULL, authorization TEXT NOT NULL, PRIMARY KEY(domain,token));
+		CREATE INDEX IF NOT EXISTS http01_job_challenges ON http01_challenges(job);
 		CREATE TABLE IF NOT EXISTS wechat_tickets (digest TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 		CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 		CREATE TABLE IF NOT EXISTS revisions (id INTEGER PRIMARY KEY AUTOINCREMENT, worker TEXT NOT NULL, created INTEGER NOT NULL, body BLOB NOT NULL);

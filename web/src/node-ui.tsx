@@ -217,7 +217,15 @@ export function NodeSheet({
               'Worker 能力',
               node.capabilities?.length
                 ? node.capabilities
-                    .map((c) => ({ static: '静态目录', sse: 'SSE', http2: 'HTTP/2' })[c] || c)
+                    .map(
+                      (c) =>
+                        ({
+                          static: '静态目录',
+                          sse: 'SSE',
+                          http2: 'HTTP/2',
+                          'acme-http01': 'HTTP-01 签发',
+                        })[c] || c,
+                    )
                     .join('、')
                 : '尚未上报，使用新功能前请升级 Worker',
             ],

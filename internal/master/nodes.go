@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -318,7 +319,7 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 			return nil, err
 		}
 		out, err := s.response(node, in)
-		if err != nil || out.Snapshot != nil || out.LogQuery != nil || out.Release != nil {
+		if err != nil || out.Snapshot != nil || out.LogQuery != nil || out.Release != nil || out.CertificateJob != nil {
 			return out, err
 		}
 		select {
@@ -402,6 +403,12 @@ func (s *Server) response(node string, in protocol.SyncRequest) (protocol.SyncRe
 		}
 		out.Release = &rel
 		out.UpgradeAttempt = n.UpgradeAttempt
+	}
+	if in.ActiveCertificateJob == "" && slices.Contains(in.Capabilities, protocol.HTTP01Capability) {
+		out.CertificateJob, err = nextHTTPJob(s.db, node)
+		if err != nil {
+			return out, err
+		}
 	}
 	out.LogQuery = s.nextLog(node)
 	return out, nil
