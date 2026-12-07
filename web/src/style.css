@@ -1085,3 +1085,7 @@ pre {
 .join-highlight .hljs-number,
 .join-highlight .hljs-meta { color: #f6b5a6; }
 .join-highlight .hljs-comment { color: #a2b7bd; }
+
+.log-follow-note {
+  margin: 12px 18px;
+}

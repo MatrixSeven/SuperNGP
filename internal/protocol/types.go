@@ -21,6 +21,7 @@ const (
 	RouteTuningCapability       = "route-tuning"
 	UpstreamKeepaliveCapability = "upstream-keepalive"
 	HTTPPolicyCapability        = "site-http-policy"
+	LogFollowCapability         = "log-follow"
 )
 
 type JoinRequest struct {
@@ -154,7 +155,11 @@ type LogQuery struct {
 	Status int       `json:"status,omitempty"`
 	Limit  int       `json:"limit"`
 	Since  time.Time `json:"since,omitempty"`
+	Follow bool      `json:"follow,omitempty"`
+	Cursor string    `json:"cursor,omitempty"`
 }
+
+const MaxLogCursor = 32 << 10
 
 type LogEntry struct {
 	Time       time.Time `json:"time"`
@@ -178,6 +183,9 @@ type LogResult struct {
 	ID      string     `json:"id"`
 	Entries []LogEntry `json:"entries"`
 	Error   string     `json:"error,omitempty"`
+	Cursor  string     `json:"cursor,omitempty"`
+	More    bool       `json:"more,omitempty"`
+	Gap     bool       `json:"gap,omitempty"`
 }
 
 type Release struct {

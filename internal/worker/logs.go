@@ -117,13 +117,16 @@ func tailLines(path string, kind string, visit func(protocol.LogEntry)) error {
 	return nil
 }
 func (r *Runtime) query(q protocol.LogQuery) protocol.LogResult {
+	if q.Follow {
+		return r.followLogs(q)
+	}
 	result := protocol.LogResult{ID: q.ID, Entries: []protocol.LogEntry{}}
 	limit := q.Limit
 	if limit <= 0 {
 		limit = 100
 	}
 	limit = min(limit, 500)
-	needle := strings.ToLower(q.Search)
+	match := r.logFilter(q)
 	for _, kind := range []string{"access", "error", "worker"} {
 		if q.Kind != "" && q.Kind != kind {
 			continue
@@ -131,20 +134,9 @@ func (r *Runtime) query(q protocol.LogQuery) protocol.LogResult {
 		var entries []protocol.LogEntry
 		for _, suffix := range []string{".1", ""} {
 			err := tailLines(r.logPath(kind)+suffix, kind, func(e protocol.LogEntry) {
-				if kind == "error" && !e.Time.Before(r.state.ActiveSince) {
-					e.SiteID = r.state.DomainSites[strings.ToLower(e.Host)]
-					e.Revision = r.state.Revision
+				if match(&e) {
+					entries = append(entries, e)
 				}
-				if e.Time.Before(q.Since) || (q.SiteID != "" && e.SiteID != q.SiteID) || (q.Status != 0 && q.Status != e.Status) {
-					return
-				}
-				if needle != "" {
-					b, _ := json.Marshal(e)
-					if !strings.Contains(strings.ToLower(string(b)), needle) {
-						return
-					}
-				}
-				entries = append(entries, e)
 			})
 			if err != nil {
 				result.Error = err.Error()
@@ -160,6 +152,24 @@ func (r *Runtime) query(q protocol.LogQuery) protocol.LogResult {
 		result.Entries = result.Entries[len(result.Entries)-limit:]
 	}
 	return result
+}
+
+func (r *Runtime) logFilter(q protocol.LogQuery) func(*protocol.LogEntry) bool {
+	needle := strings.ToLower(q.Search)
+	return func(e *protocol.LogEntry) bool {
+		if e.Kind == "error" && !e.Time.Before(r.state.ActiveSince) {
+			e.SiteID = r.state.DomainSites[strings.ToLower(e.Host)]
+			e.Revision = r.state.Revision
+		}
+		if e.Time.Before(q.Since) || (q.SiteID != "" && e.SiteID != q.SiteID) || (q.Status != 0 && q.Status != e.Status) {
+			return false
+		}
+		if needle == "" {
+			return true
+		}
+		b, _ := json.Marshal(e)
+		return strings.Contains(strings.ToLower(string(b)), needle)
+	}
 }
 
 // Segment 0 is the live log. Higher suffixes are older rotations.
@@ -402,6 +412,32 @@ func (s *sampler) collect(r *Runtime) (*protocol.Metrics, error) {
 	return m, nil
 }
 func countLogLines(r io.Reader, pos *fileCursor, stats map[string]*protocol.SiteMetrics) error {
+	return readLogLines(r, pos, func(line []byte) bool {
+		entry, ok := decodeLine("access", line)
+		if !ok || entry.SiteID == "" {
+			return true
+		}
+		v := stats[entry.SiteID]
+		if v == nil {
+			v = &protocol.SiteMetrics{SiteID: entry.SiteID}
+			stats[entry.SiteID] = v
+		}
+		v.Requests++
+		v.Bytes += entry.Bytes
+		v.SumLatencyMS += entry.DurationMS
+		switch entry.Status / 100 {
+		case 4:
+			v.Errors4xx++
+		case 5:
+			v.Errors5xx++
+		}
+		return true
+	})
+}
+
+// Advances over whole lines, retaining a final partial line for the next read.
+// Oversized lines are skipped without pinning the cursor at their start.
+func readLogLines(r io.Reader, pos *fileCursor, visit func([]byte) bool) error {
 	reader := bufio.NewReaderSize(r, 64<<10)
 	for {
 		line, err := reader.ReadSlice('\n')
@@ -425,23 +461,8 @@ func countLogLines(r io.Reader, pos *fileCursor, stats map[string]*protocol.Site
 			pos.Skipping = false
 			continue
 		}
-		entry, ok := decodeLine("access", line)
-		if !ok || entry.SiteID == "" {
-			continue
-		}
-		v := stats[entry.SiteID]
-		if v == nil {
-			v = &protocol.SiteMetrics{SiteID: entry.SiteID}
-			stats[entry.SiteID] = v
-		}
-		v.Requests++
-		v.Bytes += entry.Bytes
-		v.SumLatencyMS += entry.DurationMS
-		switch entry.Status / 100 {
-		case 4:
-			v.Errors4xx++
-		case 5:
-			v.Errors5xx++
+		if !visit(line[:len(line)-1]) {
+			return nil
 		}
 	}
 }

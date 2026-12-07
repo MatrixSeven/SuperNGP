@@ -22,6 +22,7 @@ type logJob struct {
 
 func (s *Server) observationRoutes() {
 	s.route("GET /api/nodes/{id}/logs", true, s.requestLogs)
+	s.route("POST /api/nodes/{id}/logs/follow", true, s.requestLogs)
 	s.route("GET /api/nodes/{id}/metrics", true, s.nodeMetrics)
 	s.route("GET /api/reports", true, s.reports)
 	s.alertRoutes()
@@ -38,6 +39,21 @@ func (s *Server) requestLogs(_ http.ResponseWriter, r *http.Request) (any, error
 	}
 	q := r.URL.Query()
 	query := protocol.LogQuery{ID: id(), Kind: q.Get("kind"), SiteID: q.Get("service"), Search: q.Get("search"), Limit: 100}
+	if r.Method == http.MethodPost {
+		if !slices.Contains(n.Capabilities, protocol.LogFollowCapability) {
+			return nil, problem(409, "当前 Worker 版本不支持实时跟随，请先升级")
+		}
+		var in struct {
+			Cursor string `json:"cursor"`
+		}
+		if err := read(r, &in); err != nil {
+			return nil, err
+		}
+		if len(in.Cursor) > protocol.MaxLogCursor {
+			return nil, problem(400, "日志游标无效")
+		}
+		query.Follow, query.Cursor = true, in.Cursor
+	}
 	if query.Kind == "" {
 		query.Kind = "access"
 	}
@@ -82,6 +98,17 @@ func (s *Server) requestLogs(_ http.ResponseWriter, r *http.Request) (any, error
 		entries := result.Entries
 		if entries == nil {
 			entries = []protocol.LogEntry{}
+		}
+		if query.Follow {
+			if len(entries) > query.Limit || len(result.Cursor) > protocol.MaxLogCursor || (query.Cursor == "" && result.Cursor == "") {
+				return nil, problem(502, "Worker 未返回有效的增量日志结果")
+			}
+			return struct {
+				Entries []protocol.LogEntry `json:"entries"`
+				Cursor  string              `json:"cursor,omitempty"`
+				More    bool                `json:"more,omitempty"`
+				Gap     bool                `json:"gap,omitempty"`
+			}{entries, result.Cursor, result.More, result.Gap}, nil
 		}
 		if len(entries) > query.Limit {
 			entries = entries[:query.Limit]

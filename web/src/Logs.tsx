@@ -3,6 +3,7 @@ import { Button } from '@arco-design/web-react'
 import { IconSettings } from '@arco-design/web-react/icon'
 import { fmt, ident, request, time, useResource } from './api'
 import { bytes } from './models'
+import { useLogRows } from './log-follow'
 import type { LogRow, NodeRow, Policy, Site } from './models'
 import {
   Chip,
@@ -18,15 +19,7 @@ import {
   Sheet,
 } from './ui'
 
-function LogPolicy({
-  initial,
-  close,
-  saved,
-}: {
-  initial: Policy
-  close: () => void
-  saved: () => void
-}) {
+function LogPolicy({ initial, close, saved }: { initial: Policy; close: () => void; saved: () => void }) {
   const [draft, set] = useState(() => ({
     ...initial,
     workerProcesses: initial.workerProcesses || '1',
@@ -138,23 +131,20 @@ export default function Logs() {
   const nodes = base.data?.nodes.filter((n) => n.status !== 'retired') || [],
     machines = Array.from(new Set(nodes.map((n) => n.hostname || n.address || n.name)))
   const filtered = nodes.filter((n) => !machine || (n.hostname || n.address || n.name) === machine),
-    node =
-      filtered.find((n) => n.id === nodeId) || filtered.find((n) => n.status === 'online') || filtered[0]
-  const logs = useResource(
-    async (s) => {
-      if (!node || node.status !== 'online') return []
-      const q = new URLSearchParams({
-        kind,
-        limit: String(limit),
-        since: new Date(Date.now() - range * 60000).toISOString(),
-      })
-      if (service) q.set('service', service)
-      if (status && kind === 'access') q.set('status', status)
-      if (filter) q.set('search', filter)
-      return request<LogRow[]>('/nodes/' + ident(node.id) + '/logs?' + q, 'GET', undefined, s)
-    },
-    [node?.id, node?.status, kind, limit, range, service, status, filter],
-    tail ? 5000 : 0,
+    node = filtered.find((n) => n.id === nodeId) || filtered.find((n) => n.status === 'online') || filtered[0]
+  const supportsFollow = !!node?.capabilities?.includes('log-follow')
+  const following = tail && supportsFollow
+  const filters = new URLSearchParams({ kind })
+  if (service) filters.set('service', service)
+  if (status && kind === 'access') filters.set('status', status)
+  if (filter) filters.set('search', filter)
+  const logs = useLogRows(
+    node ? '/nodes/' + ident(node.id) + '/logs' : '',
+    filters.toString(),
+    range,
+    limit,
+    node?.status === 'online',
+    following,
   )
   const refresh = () => {
     base.reload()
@@ -274,15 +264,31 @@ export default function Logs() {
         title="日志记录"
         tools={
           <label className="check">
-            <input type="checkbox" checked={tail} onChange={(e) => setTail(e.target.checked)} />
-            实时刷新（5 秒）
+            <input
+              type="checkbox"
+              checked={following}
+              disabled={!supportsFollow}
+              onChange={(e) => setTail(e.target.checked)}
+            />
+            实时跟随（仅新增）
           </label>
         }
         flush
       >
+        {node?.status === 'online' && !supportsFollow && (
+          <p className="note log-follow-note">当前 Worker 支持手动查询。升级后可开启实时跟随。</p>
+        )}
+        {following && node?.status !== 'online' && (
+          <p className="note log-follow-note">实时跟随已暂停，Worker 恢复在线后继续读取。</p>
+        )}
+        {following && logs.gap && (
+          <p className="note log-follow-note" role="status">
+            日志轮转或截断导致部分旧记录无法读取，已继续跟随可用记录。
+          </p>
+        )}
         <Grid
-          rows={logs.data}
-          rowKey={(r) => JSON.stringify(r)}
+          rows={following ? logs.data?.slice().reverse() : logs.data}
+          rowKey={(r) => String(r.rowId)}
           loading={logs.loading && !logs.data}
           empty={
             !node
@@ -317,9 +323,7 @@ export default function Logs() {
               title: '状态码',
               cell: (r) =>
                 r.status ? (
-                  <Chip tone={r.status >= 500 ? 'bad' : r.status >= 400 ? 'warn' : 'good'}>
-                    {r.status}
-                  </Chip>
+                  <Chip tone={r.status >= 500 ? 'bad' : r.status >= 400 ? 'warn' : 'good'}>{r.status}</Chip>
                 ) : (
                   '—'
                 ),
