@@ -220,6 +220,12 @@ type UpgradeResult struct {
 	Error     string `json:"error,omitempty"`
 }
 
+const UpgradeDownloading = "downloading"
+
+func (r *UpgradeResult) Matches(releaseID, attempt string) bool {
+	return r != nil && r.ReleaseID == releaseID && r.Attempt == attempt
+}
+
 type SyncRequest struct {
 	ConfirmOnline        bool           `json:"confirmOnline,omitempty"`
 	RevisionHighWater    int64          `json:"revisionHighWater,omitempty"`

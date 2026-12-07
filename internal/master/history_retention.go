@@ -145,11 +145,19 @@ func (s *Server) deleteRelease(_ http.ResponseWriter, r *http.Request) (any, err
 			if n.RetiredAt != nil {
 				continue
 			}
-			if n.ReleaseID == id || (n.OS == release.OS && n.Arch == release.Arch && n.Version == release.Version) {
+			if (n.ReleaseID == id && n.UpgradeStatus != "failed") ||
+				(n.OS == release.OS && n.Arch == release.Arch && n.Version == release.Version) {
 				return problem(409, "Worker %s 仍在使用或已分配此升级包", n.Name)
 			}
 			if n.recovering() && n.OS == release.OS && n.Arch == release.Arch {
 				return problem(409, "同平台 Worker %s 正在恢复对账", n.Name)
+			}
+			if n.ReleaseID == id {
+				// A failed assignment no longer downloads. Drop its stale reference with the package.
+				n.ReleaseID, n.ExpectedVersion, n.UpgradeAttempt, n.UpgradeStatus, n.UpgradeError = "", "", "", "", ""
+				if e = put(tx, "node", n.ID, n); e != nil {
+					return e
+				}
 			}
 		}
 		if e = put(tx, "release-gc", id, id); e != nil {

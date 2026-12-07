@@ -160,6 +160,10 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
   )
   const [selected, setSelected] = useState<{ id: string; track: boolean }>()
   const nodes = (data?.nodes || []).filter((node) => node.status !== 'retired')
+  const usingRelease = (release: Release) => nodes.filter((node) =>
+    (node.releaseId === release.id && node.upgradeStatus !== 'failed') ||
+    (matchesWorker(release, node) && node.version === release.version),
+  )
   const worker = nodes.find((node) => node.id === selected?.id)
   const nodeFilter = new URLSearchParams(location.hash.split('?')[1]).get('node')
   const displayed = nodeFilter ? nodes.filter((node) => node.id === nodeFilter) : nodes
@@ -237,8 +241,25 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
               { title: '版本号', cell: (release) => <LinkButton onClick={() => setFocus(release)}>{release.version}</LinkButton> },
               { title: '目标平台', cell: (release) => release.os + ' / ' + release.arch },
               { title: '文件大小', cell: (release) => bytes(release.size) },
-              { title: '兼容 Worker', cell: (release) => nodes.filter((node) => matchesWorker(release, node)).length },
-              { title: '操作', cell: (release) => <LinkButton onClick={() => setRollout(release)}>选择 Worker 分发</LinkButton> },
+              {
+                title: '使用状态',
+                cell: (release) => {
+                  const assigned = usingRelease(release)
+                  return assigned.length ? assigned.map((node) => node.name).join('、') : '未使用'
+                },
+              },
+              {
+                title: '操作',
+                cell: (release) => (
+                  <div className="actions">
+                    <LinkButton onClick={() => setRollout(release)}>选择 Worker 分发</LinkButton>
+                    <Button size="mini" status="danger" disabled={!!usingRelease(release).length}
+                      onClick={() => setRemove(release)}>
+                      删除
+                    </Button>
+                  </div>
+                ),
+              },
             ]}
           />
         )}
@@ -273,7 +294,9 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
               ]}
             />
             <div className="actions">
-              <Button status="danger" onClick={() => setRemove(focus)}>删除版本包</Button>
+              <Button status="danger" disabled={!!usingRelease(focus).length} onClick={() => setRemove(focus)}>
+                删除版本包
+              </Button>
             </div>
           </Panel>
         </Sheet>

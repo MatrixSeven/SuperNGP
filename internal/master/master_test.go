@@ -526,6 +526,20 @@ func TestCredentialRotationAndReleaseRetries(t *testing.T) {
 	if string(f.call("GET", download, nil, 200, fresh.Token, nil)) != "test" {
 		t.Fatal("release data mismatch")
 	}
+	reply = protocol.SyncResponse{}
+	progress := &protocol.UpgradeResult{ReleaseID: release.ID, Status: protocol.UpgradeDownloading, Attempt: first.UpgradeAttempt}
+	f.call("POST", protocol.SyncPath, protocol.SyncRequest{
+		NodeID: fresh.NodeID, Version: "v1", ConfirmOnline: true, Upgrade: progress,
+	}, 200, fresh.Token, &reply)
+	downloading, _ := load[Node](f.core.db, "node", fresh.NodeID)
+	if reply.Release != nil || reply.UpgradeAttempt != first.UpgradeAttempt || downloading.UpgradeStatus != protocol.UpgradeDownloading {
+		t.Fatal("the same download should report progress without repeatedly offering the package")
+	}
+	freshProcess := protocol.SyncRequest{NodeID: fresh.NodeID, Version: "v1"}
+	f.call("POST", protocol.SyncPath, freshProcess, 200, fresh.Token, &reply)
+	if reply.Release == nil || reply.UpgradeAttempt != first.UpgradeAttempt {
+		t.Fatal("a restarted agent did not receive the pending package")
+	}
 	report := protocol.SyncRequest{NodeID: fresh.NodeID, Version: "v1", Upgrade: &protocol.UpgradeResult{ReleaseID: release.ID, Status: "failed", Error: "temporary error", Attempt: first.UpgradeAttempt}}
 	f.call("POST", protocol.SyncPath, report, 200, fresh.Token, nil)
 	second := assign()

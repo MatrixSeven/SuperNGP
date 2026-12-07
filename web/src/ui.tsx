@@ -91,6 +91,7 @@ export function Grid<T extends object>({
   empty = '暂无记录',
   loading,
   rowSelection,
+  className,
 }: {
   rows?: T[] | null
   columns: Column<T>[]
@@ -98,9 +99,10 @@ export function Grid<T extends object>({
   empty?: string
   loading?: boolean
   rowSelection?: TableProps<T>['rowSelection']
+  className?: string
 }) {
   return (
-    <div className="table-wrap">
+    <div className={className ? 'table-wrap ' + className : 'table-wrap'}>
       <Table<T>
         rowKey={rowKey}
         size="small"

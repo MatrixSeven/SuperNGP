@@ -1,6 +1,7 @@
 package master
 
 import (
+	"compress/gzip"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
 	"super-ngp/internal/protocol"
@@ -190,7 +192,29 @@ func (s *Server) downloadRelease(w http.ResponseWriter, r *http.Request) (any, e
 	}
 	defer f.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Add("Vary", "Accept-Encoding")
+	if r.Method == http.MethodGet && r.Header.Get("Range") == "" && acceptsReleaseGzip(r.Header.Get("Accept-Encoding")) {
+		// Go Workers decompress this transport encoding before checking the signed size and SHA-256.
+		w.Header().Set("Content-Encoding", "gzip")
+		w.WriteHeader(http.StatusOK)
+		compressed := gzip.NewWriter(w)
+		_, _ = io.Copy(compressed, f)
+		_ = compressed.Close()
+		return nil, nil
+	}
 	w.Header().Set("ETag", `"`+rel.SHA256+`"`)
 	http.ServeContent(w, r, "worker", time.Time{}, f)
 	return nil, nil
+}
+
+func acceptsReleaseGzip(value string) bool {
+	for option := range strings.SplitSeq(value, ",") {
+		// Workers advertise the exact "gzip" token. Leave quality-weighted
+		// and range requests on the original representation.
+		if strings.EqualFold(strings.TrimSpace(option), "gzip") {
+			return true
+		}
+	}
+	return false
 }

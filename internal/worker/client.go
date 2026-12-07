@@ -247,6 +247,12 @@ func Agent(ctx context.Context, dataDir, version string) error {
 	var metricAck, lastRetry, lastAttempt time.Time
 	var lastNetwork string
 	var onlineReceipt onlineRecord
+	var download *upgradeDownload
+	defer func() {
+		if download != nil {
+			download.cancel()
+		}
+	}()
 	for ctx.Err() == nil {
 		if rev, ok := r.actual(); ok && rev == r.state.Revision {
 			report.AppliedRevision = rev
@@ -271,6 +277,11 @@ func Agent(ctx context.Context, dataDir, version string) error {
 			return e
 		}
 		report.Upgrade = upgrade.Result
+		if download != nil {
+			report.Upgrade = &protocol.UpgradeResult{
+				ReleaseID: download.release.ID, Attempt: download.attempt, Status: protocol.UpgradeDownloading,
+			}
+		}
 		report.RevisionHighWater = max(r.state.RevisionHighWater, r.state.Revision, report.AttemptedRevision)
 		report.ActiveCertificateJob = jobs.activeID()
 		select {
@@ -329,20 +340,43 @@ func Agent(ctx context.Context, dataDir, version string) error {
 			logs := r.query(*resp.LogQuery)
 			report.Logs = &logs
 		}
-		if resp.Release != nil && jobs.activeID() == "" && resp.CertificateJob == nil && !(upgrade.Result != nil && upgrade.Result.ReleaseID == resp.Release.ID && upgrade.Result.Attempt == resp.UpgradeAttempt) {
-			if err := stageUpgrade(ctx, dataDir, client, *resp.Release, resp.UpgradeAttempt); err != nil {
-				upgrade.Result = &protocol.UpgradeResult{ReleaseID: resp.Release.ID, Attempt: resp.UpgradeAttempt, Status: "failed", Error: err.Error()}
-				if err := saveUpgrade(dataDir, upgrade); err != nil {
-					return err
+		if download != nil && (resp.UpgradeAttempt != download.attempt ||
+			resp.Release != nil && resp.Release.ID != download.release.ID) {
+			download.cancel()
+			download = nil
+		}
+		if jobs.activeID() == "" && resp.CertificateJob == nil {
+			if download == nil && resp.Release != nil && !upgrade.Result.Matches(resp.Release.ID, resp.UpgradeAttempt) {
+				download = startUpgradeDownload(ctx, dataDir, client, *resp.Release, resp.UpgradeAttempt)
+			}
+			if download != nil {
+				select {
+				case err := <-download.done:
+					if err == nil {
+						err = stageUpgrade(dataDir, upgrade, download.release, download.attempt)
+					}
+					if err == nil {
+						return ErrUpgrade
+					}
+					upgrade.Result = &protocol.UpgradeResult{ReleaseID: download.release.ID, Attempt: download.attempt, Status: "failed", Error: err.Error()}
+					if err := saveUpgrade(dataDir, upgrade); err != nil {
+						return err
+					}
+					r.note("error", "upgrade: "+upgrade.Result.Error)
+					download.cancel()
+					download = nil
+				default:
 				}
-				r.note("error", "upgrade: "+upgrade.Result.Error)
-			} else {
-				return ErrUpgrade
 			}
 		}
 		// Supports servers returning an empty response immediately and avoids busy polling.
-		if resp.Snapshot == nil && resp.LogQuery == nil && (resp.Release == nil || jobs.activeID() != "") {
-			if !pause(ctx, 250*time.Millisecond) {
+		if resp.Snapshot == nil && resp.LogQuery == nil {
+			delay := 250 * time.Millisecond
+			if resp.Release != nil && download != nil {
+				// Older Masters continue offering the same release in every response.
+				delay = time.Second
+			}
+			if !pause(ctx, delay) {
 				return nil
 			}
 		}

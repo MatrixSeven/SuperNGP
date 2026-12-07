@@ -234,11 +234,11 @@ func TestSignedUpgradeRefusesBadKeyOrAlteredPayload(t *testing.T) {
 	api.id.Master = server.URL
 	rel := protocol.Release{ID: "id", Version: "v3", OS: runtime.GOOS, Arch: runtime.GOARCH, SHA256: strings.Repeat("0", 64), Size: int64(len(payload))}
 	dir := t.TempDir()
-	if e := stageUpgrade(context.Background(), dir, api, rel, "attempt"); e == nil || !strings.Contains(e.Error(), "signature") {
+	if e := downloadUpgrade(context.Background(), dir, api, rel); e == nil || !strings.Contains(e.Error(), "signature") {
 		t.Fatal(e)
 	}
 	rel.Sign(key)
-	if e := stageUpgrade(context.Background(), dir, api, rel, "attempt"); e == nil || !strings.Contains(e.Error(), "SHA256") {
+	if e := downloadUpgrade(context.Background(), dir, api, rel); e == nil || !strings.Contains(e.Error(), "SHA256") {
 		t.Fatal(e)
 	}
 	var st upgradeState

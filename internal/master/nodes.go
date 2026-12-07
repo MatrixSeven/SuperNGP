@@ -309,6 +309,9 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 				n.UpgradeStatus, n.UpgradeError = "applied", ""
 			case u.Attempt == n.UpgradeAttempt && (u.Status == "failed" || u.Status == "staged"):
 				n.UpgradeStatus, n.UpgradeError = u.Status, u.Error
+			case u.Attempt == n.UpgradeAttempt && u.Status == protocol.UpgradeDownloading &&
+				(n.UpgradeStatus == "pending" || n.UpgradeStatus == protocol.UpgradeDownloading):
+				n.UpgradeStatus = protocol.UpgradeDownloading
 			}
 		}
 		if m := in.Metrics; m != nil {
@@ -447,13 +450,16 @@ func (s *Server) response(node string, in protocol.SyncRequest) (protocol.SyncRe
 			out.Snapshot = &snap
 		}
 	}
-	if n.ReleaseID != "" && n.ExpectedVersion != n.Version && (n.UpgradeStatus == "pending" || n.UpgradeStatus == "") {
-		rel, err := load[protocol.Release](s.db, "release", n.ReleaseID)
-		if err != nil {
-			return out, err
-		}
-		out.Release = &rel
+	if n.ReleaseID != "" && n.ExpectedVersion != n.Version &&
+		(n.UpgradeStatus == "pending" || n.UpgradeStatus == "" || n.UpgradeStatus == protocol.UpgradeDownloading) {
 		out.UpgradeAttempt = n.UpgradeAttempt
+		if !in.Upgrade.Matches(n.ReleaseID, n.UpgradeAttempt) || in.Upgrade.Status != protocol.UpgradeDownloading {
+			rel, err := load[protocol.Release](s.db, "release", n.ReleaseID)
+			if err != nil {
+				return out, err
+			}
+			out.Release = &rel
+		}
 	}
 	if in.ActiveCertificateJob == "" && slices.Contains(in.Capabilities, protocol.HTTP01Capability) {
 		out.CertificateJob, err = nextHTTPJob(s.db, node)

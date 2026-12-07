@@ -283,6 +283,19 @@ func TestDeleteReleaseGuardsAssignedAndRunningVersions(t *testing.T) {
 	f.call("POST", "/api/nodes/"+n.NodeID+"/update", map[string]string{"release_id": candidate.ID}, 200, "", nil)
 	f.call("DELETE", "/api/releases/"+candidate.ID, nil, 409, "", nil)
 	f.call("DELETE", "/api/releases/"+current.ID, nil, 409, "", nil)
+	worker, err := load[Node](f.core.db, "node", n.NodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.call("POST", protocol.SyncPath, protocol.SyncRequest{
+		NodeID: n.NodeID, Version: "v1", ConfirmOnline: true,
+		Upgrade: &protocol.UpgradeResult{ReleaseID: candidate.ID, Attempt: worker.UpgradeAttempt, Status: "failed"},
+	}, 200, n.Token, nil)
+	f.call("DELETE", "/api/releases/"+candidate.ID, nil, 200, "", nil)
+	worker, err = load[Node](f.core.db, "node", n.NodeID)
+	if err != nil || worker.ReleaseID != "" || worker.Version != "v1" {
+		t.Fatalf("deleting a failed package left a stale reference: %v", err)
+	}
 	f.call("DELETE", "/api/releases/"+unused.ID, nil, 200, "", nil)
 	if _, e := os.Stat(filepath.Join(dir, unused.ID)); !errors.Is(e, os.ErrNotExist) {
 		t.Fatal("unassigned binary survived cleanup")

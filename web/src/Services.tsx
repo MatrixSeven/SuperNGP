@@ -14,14 +14,14 @@ import ServiceDeployments from './ServiceDeployments'
 import { ServiceIPAccess } from './service-ip-access'
 import Upstreams from './Upstreams'
 
-type ServiceTab = 'sites' | 'upstreams' | 'publish'
+type ServiceTab = 'sites' | 'upstreams' | 'access' | 'publish'
 type SiteFilter = 'all' | 'enabled' | 'disabled' | 'unassigned'
 
 function resolveServiceTab(): ServiceTab {
   const [route, qs] = location.hash.slice(1).split('?')
   if (route === 'upstreams') return 'upstreams'
   const t = new URLSearchParams(qs).get('tab')
-  if (t === 'upstreams' || t === 'publish') return t
+  if (t === 'upstreams' || t === 'access' || t === 'publish') return t
   return 'sites'
 }
 
@@ -463,6 +463,7 @@ export default function Services() {
           items={[
             ['sites', `服务清单 (${services.length})`],
             ['upstreams', `上游服务 (${upstreams.length})`],
+            ['access', 'IP 黑白名单'],
             ['publish', '配置发布'],
           ]}
         />
@@ -470,6 +471,39 @@ export default function Services() {
 
       {tab === 'upstreams' ? (
         <Upstreams embedded />
+      ) : tab === 'access' ? (
+        <Panel title="Nginx IP 黑白名单" flush>
+          <div className="panel-toolbar">
+            <span className="hint">选择服务配置 IPv4、IPv6 或 CIDR，保存规则后可立即下发并查看 Worker 回报。</span>
+          </div>
+          <Grid rows={services} rowKey={(s) => s.id} empty="尚无服务" columns={[
+            {
+              title: '服务 / 域名',
+              cell: (s) => <><b>{s.name}</b><small className="subline">{s.domains.join('、')}</small></>,
+            },
+            {
+              title: '规则草稿',
+              cell: (s) => s.ipAccess && s.ipAccess.mode !== 'off' ? (
+                <Chip tone={s.ipAccess.mode === 'allow' ? 'good' : 'warn'}>
+                  {s.ipAccess.mode === 'allow' ? '白名单' : '黑名单'} · {s.ipAccess.addresses.length} 条
+                </Chip>
+              ) : <Chip>关闭</Chip>,
+            },
+            {
+              title: '客户端 IP 来源',
+              cell: (s) => s.ipAccess?.sourceHeader || 'Nginx 直连 IP',
+            },
+            {
+              title: '操作',
+              cell: (s) => (
+                <div className="actions">
+                  <Button type="primary" size="mini" onClick={() => setAccess(s)}>配置黑白名单</Button>
+                  <LinkButton onClick={() => setDeployed(s.id)}>查看发布回报</LinkButton>
+                </div>
+              ),
+            },
+          ]} />
+        </Panel>
       ) : tab === 'sites' ? (
         <Panel title="服务清单" flush>
           <div className="panel-toolbar">

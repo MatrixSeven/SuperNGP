@@ -1,14 +1,16 @@
 import { useState } from 'react'
 import { Button, Message } from '@arco-design/web-react'
+import { IconArrowRight } from '@arco-design/web-react/icon'
 import { ident, request, time, useResource } from './api'
+import { bytes } from './models'
 import type { NodeRow, Release } from './models'
-import { Chip, Details, ErrorBox, Field, FormDialog, Panel, Refresh, Sheet } from './ui'
+import { Chip, Details, ErrorBox, FormDialog, Panel, Refresh, Sheet } from './ui'
 
 export const matchesWorker = (release: Release, node: NodeRow) =>
   release.os === node.os && release.arch === node.arch
 
 export const upgradeActive = (node: NodeRow) =>
-  node.upgradeStatus === 'pending' || node.upgradeStatus === 'staged'
+  node.upgradeStatus === 'pending' || node.upgradeStatus === 'downloading' || node.upgradeStatus === 'staged'
 
 export const hasUpgradePlatform = (node: NodeRow) =>
   node.status !== 'retired' && !!node.os && !!node.arch
@@ -22,6 +24,7 @@ export function UpgradeStatus({ node }: { node: NodeRow }) {
     case 'current': return <Chip tone="good">已是目标版本</Chip>
     case 'failed': return <Chip tone="bad">升级失败</Chip>
     case 'staged': return <Chip tone="blue">等待新版启动回报</Chip>
+    case 'downloading': return <Chip tone="blue">{node.status === 'online' ? '正在下载与校验' : '连接中断 · 等待恢复'}</Chip>
     case 'pending': return <Chip tone="warn">{node.status === 'online' ? '已下发 · 等待回报' : '等待 Worker 上线'}</Chip>
     default: return <Chip>暂无任务</Chip>
   }
@@ -63,7 +66,7 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
           {upgradeActive(current) && (
             <p className="hint">{current.status === 'offline'
               ? '任务已保存，Worker 重连后会继续。不必重复下发。'
-              : 'Worker 会下载并校验二进制，处理完正在执行的 HTTP-01 签发后切换。收到目标版本心跳后这里会标记为已升级。'}</p>
+              : '下载期间 Worker 继续发心跳。完成校验和正在执行的 HTTP-01 签发后切换，收到新版回报后标记为已升级。'}</p>
           )}
           {!upgradeActive(current) && hasUpgradePlatform(current) && (
             <Button onClick={() => {
@@ -94,17 +97,34 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
         Message.success('升级任务已保存，等待 Worker 回报')
       }}
     >
-      <Details items={[
-        ['平台', node.os + ' / ' + node.arch],
-        ['当前 Worker 版本', node.version || '尚未上报'],
-      ]} />
+      <div className="upgrade-version-pair">
+        <div>
+          <small>当前版本</small>
+          <strong>{node.version || '尚未上报'}</strong>
+        </div>
+        <IconArrowRight aria-hidden="true" />
+        <div>
+          <small>目标版本</small>
+          <strong>{release?.version || '待选择'}</strong>
+        </div>
+      </div>
       <ErrorBox error={releases.error} />
-      <Field label="目标版本" hint="可选择比当前版本旧的兼容包，切回指定版本。">
-        <select required value={release?.id || ''} onChange={(e) => setChosen(e.target.value)}>
-          <option value="">{releases.loading ? '正在读取版本包…' : '选择此平台的版本包'}</option>
-          {options.map((option) => <option key={option.id} value={option.id}>{option.version}</option>)}
-        </select>
-      </Field>
+      {!!options.length && (
+        <fieldset className="upgrade-choices">
+          <legend>可选版本 <span>{node.os} / {node.arch}</span></legend>
+          <div className="upgrade-choice-list">
+            {options.map((option) => (
+              <label key={option.id} className={'upgrade-choice' + (chosen === option.id ? ' selected' : '')}>
+                <input type="radio" name="worker-target-release" checked={chosen === option.id}
+                  onChange={() => setChosen(option.id)} />
+                <b>{option.version}</b>
+                <small>{bytes(option.size)}</small>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      )}
+      {!options.length && releases.loading && <p className="hint">正在读取版本包…</p>}
       {node.status !== 'online' && <p className="hint">Worker 当前离线，重连后开始处理此任务。</p>}
       {!options.length && !releases.loading && (
         <div className="actions">

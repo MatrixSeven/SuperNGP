@@ -58,6 +58,8 @@ func main(){if len(os.Args)>1 && os.Args[1]=="version"{fmt.Println("broken");ret
 	var mu sync.Mutex
 	next := "healthy"
 	seenHealthy, seenFallback := false, false
+	downloading := make(chan struct{})
+	var downloadOnce sync.Once
 	attempt := "attempt-1"
 	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -75,6 +77,9 @@ func main(){if len(os.Args)>1 && os.Args[1]=="version"{fmt.Println("broken");ret
 			}
 			mu.Lock()
 			defer mu.Unlock()
+			if in.Version == "initial" && in.Upgrade.Matches("healthy", "attempt-1") && in.Upgrade.Status == protocol.UpgradeDownloading {
+				downloadOnce.Do(func() { close(downloading) })
+			}
 			if in.Version == "healthy" && in.Upgrade != nil && in.Upgrade.ReleaseID == "healthy" && in.Upgrade.Status == "applied" && in.Upgrade.Attempt == "attempt-1" {
 				seenHealthy = true
 				next = "broken"
@@ -101,6 +106,17 @@ func main(){if len(os.Args)>1 && os.Args[1]=="version"{fmt.Println("broken");ret
 		default:
 			for ver, b := range payloads {
 				if r.URL.Path == protocol.ReleasePath+ver && r.Header.Get("Authorization") == "Bearer bearer" {
+					if ver == "healthy" {
+						_, _ = w.Write(b[:4096])
+						w.(http.Flusher).Flush()
+						// Keep the body incomplete until this same agent sends a new heartbeat.
+						select {
+						case <-downloading:
+							b = b[4096:]
+						case <-r.Context().Done():
+							return
+						}
+					}
 					w.Write(b)
 					return
 				}

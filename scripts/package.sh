@@ -16,7 +16,7 @@ for target in linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
     "$go_cmd" build -tags webui -trimpath -ldflags "-X main.version=$version" \
     -o "$release_dir/master-$platform-$architecture$extension" ./cmd/master
   env GOOS="$platform" GOARCH="$architecture" CGO_ENABLED=0 \
-    "$go_cmd" build -trimpath -ldflags "-X main.version=$version" \
+    "$go_cmd" build -trimpath -ldflags "-s -w -X main.version=$version" \
     -o "$release_dir/worker-$platform-$architecture$extension" ./cmd/worker
 done
 

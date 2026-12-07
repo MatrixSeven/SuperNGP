@@ -50,7 +50,39 @@ func upgradeBinary(dir, digest string) (string, error) {
 	}
 	return filepath.Join(dir, "versions", name), nil
 }
-func stageUpgrade(ctx context.Context, dir string, api *api, r protocol.Release, attempt string) error {
+
+const releaseReadIdle = 45 * time.Second
+
+type releaseReader struct {
+	io.Reader
+	idle *time.Timer
+}
+
+func (r releaseReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if n > 0 {
+		r.idle.Reset(releaseReadIdle)
+	}
+	return n, err
+}
+
+type upgradeDownload struct {
+	release protocol.Release
+	attempt string
+	cancel  context.CancelFunc
+	done    chan error
+}
+
+func startUpgradeDownload(ctx context.Context, dir string, api *api, release protocol.Release, attempt string) *upgradeDownload {
+	ctx, cancel := context.WithCancel(ctx)
+	d := &upgradeDownload{release: release, attempt: attempt, cancel: cancel, done: make(chan error, 1)}
+	go func() {
+		d.done <- downloadUpgrade(ctx, dir, api, release)
+	}()
+	return d
+}
+
+func downloadUpgrade(ctx context.Context, dir string, api *api, r protocol.Release) error {
 	if err := r.Verify(api.id.ReleasePublicKey); err != nil {
 		return err
 	}
@@ -64,14 +96,23 @@ func stageUpgrade(ctx context.Context, dir string, api *api, r protocol.Release,
 	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, api.id.Master+protocol.ReleasePath+r.ID, nil)
+	requestCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	idle := time.AfterFunc(releaseReadIdle, func() {
+		cancel(errors.New("升级包下载连续 45 秒没有收到数据"))
+	})
+	defer idle.Stop()
+	req, err := http.NewRequestWithContext(requestCtx, http.MethodGet, api.id.Master+protocol.ReleasePath+r.ID, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+api.id.Token)
-	dl := &http.Client{Timeout: 5 * time.Minute, CheckRedirect: noRedirect, Transport: api.client.Transport}
+	dl := &http.Client{Timeout: 2 * time.Hour, CheckRedirect: noRedirect, Transport: api.client.Transport}
 	res, err := dl.Do(req)
 	if err != nil {
+		if cause := context.Cause(requestCtx); cause != nil {
+			return cause
+		}
 		return err
 	}
 	defer res.Body.Close()
@@ -84,7 +125,12 @@ func stageUpgrade(ctx context.Context, dir string, api *api, r protocol.Release,
 	}
 	defer os.Remove(f.Name())
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(h, f), io.LimitReader(res.Body, r.Size+1))
+	reader := releaseReader{Reader: res.Body, idle: idle}
+	n, err := io.Copy(io.MultiWriter(h, f), io.LimitReader(reader, r.Size+1))
+	idle.Stop()
+	if err != nil && requestCtx.Err() != nil {
+		err = context.Cause(requestCtx)
+	}
 	if err == nil && (n != r.Size || hex.EncodeToString(h.Sum(nil)) != r.SHA256) {
 		err = errors.New("release size or SHA256 mismatch")
 	}
@@ -100,25 +146,28 @@ func stageUpgrade(ctx context.Context, dir string, api *api, r protocol.Release,
 	if err != nil {
 		return err
 	}
-	var state upgradeState
-	if err = loadUpgrade(dir, &state); err != nil {
-		return err
-	}
-	if state.Active == r.SHA256 {
-		return errors.New("worker already runs this release binary")
+	if e := ctx.Err(); e != nil {
+		return e
 	}
 	if err = os.Rename(f.Name(), path); err != nil {
 		return err
 	}
 	syncDir(filepath.Dir(path))
-	testCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
+	testCtx, stopVersionCheck := context.WithTimeout(ctx, 8*time.Second)
+	defer stopVersionCheck()
 	out, err := exec.CommandContext(testCtx, path, "version").Output()
 	if err != nil {
 		return fmt.Errorf("release version check: %w", err)
 	}
 	if strings.TrimSpace(string(out)) != r.Version {
 		return errors.New("release binary version differs from signed version")
+	}
+	return nil
+}
+
+func stageUpgrade(dir string, state upgradeState, r protocol.Release, attempt string) error {
+	if state.Active == r.SHA256 {
+		return errors.New("worker already runs this release binary")
 	}
 	state.Attempt = attempt
 	state.Pending = r.SHA256

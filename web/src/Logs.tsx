@@ -419,6 +419,7 @@ export default function Logs() {
           )
         ) : (
           <Grid
+            className="log-table"
             rows={displayRows}
             rowKey={(r) => String(r.rowId)}
             loading={logs.loading && !logs.data}
@@ -470,20 +471,29 @@ export default function Logs() {
                   </button>
                 ),
               },
-              ...(kind === 'access' ? [{
-                title: '来源 IP',
-                cell: (r: LogRow) => (
-                  <>
-                    {r.client ? <button type="button" className="log-chip-btn mono"
-                      title="按此 IP 筛选" onClick={() => applyQuickKeyword(r.client)}>
-                      {r.client}
-                    </button> : '—'}
-                    {forwardedIP(r) && forwardedIP(r) !== r.client && (
-                      <small className="subline log-field" title="代理上报，原始请求头">转发头 {forwardedIP(r)}</small>
-                    )}
-                  </>
-                ),
-              }] : []),
+              ...(kind === 'access' ? [
+                {
+                  title: '来源 IP',
+                  cell: (r: LogRow) => (
+                    <>
+                      {r.client ? <button type="button" className="log-chip-btn mono"
+                        title="按此 IP 筛选" onClick={() => applyQuickKeyword(r.client)}>
+                        {r.client}
+                      </button> : '—'}
+                      {forwardedIP(r) && forwardedIP(r) !== r.client && (
+                        <small className="subline log-field" title="代理上报，原始请求头">转发头 {forwardedIP(r)}</small>
+                      )}
+                    </>
+                  ),
+                },
+                {
+                  title: 'UA',
+                  cell: (r: LogRow) => {
+                    const ua = r.headers?.['User-Agent']
+                    return ua ? <span className="log-ua" title={ua}>{ua}</span> : '—'
+                  },
+                },
+              ] : []),
               {
                 title: '状态码',
                 cell: (r) =>

@@ -1605,14 +1605,26 @@ pre {
   font-size: 11px;
   color: var(--muted);
 }
+.log-table {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.log-table .arco-table-body {
+  overflow: visible;
+}
+.log-ua {
+  display: block;
+  max-width: 18rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .log-stream {
   font-family: 'SFMono-Regular', Consolas, monospace;
   font-size: 12px;
   background: #14222b;
   color: #dce7ec;
   padding: 8px 0;
-  max-height: 540px;
-  overflow: auto;
 }
 .log-stream-row {
   display: grid;
@@ -1696,6 +1708,77 @@ pre {
 
 .upgrade-impact {
   margin-block: 12px;
+}
+
+.upgrade-version-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  padding: 12px 15px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f6f8f9;
+}
+.upgrade-version-pair small,
+.upgrade-version-pair strong {
+  display: block;
+}
+.upgrade-version-pair small,
+.upgrade-version-pair > svg,
+.upgrade-choices legend span,
+.upgrade-choice small {
+  color: var(--muted);
+}
+.upgrade-version-pair strong {
+  margin-top: 4px;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.upgrade-choices {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.upgrade-choices legend {
+  padding: 0;
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+.upgrade-choices legend span {
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: 400;
+}
+.upgrade-choice-list {
+  display: grid;
+  gap: 6px;
+  padding: 2px;
+  max-height: 240px;
+  overflow: auto;
+}
+.upgrade-choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  cursor: pointer;
+}
+.upgrade-choice:hover,
+.upgrade-choice.selected {
+  background: #eef7f4;
+  border-color: #9dd1c2;
+}
+.upgrade-choice input {
+  margin: 0;
+  accent-color: var(--teal);
+}
+.upgrade-choice b {
+  overflow-wrap: anywhere;
 }
 
 .log-field {
