@@ -7,11 +7,11 @@
 在开发机安装 Go 1.26 或更新版本、Node.js 与 npm。`make build` 生成宿主平台二进制，`make release` 交叉构建 Linux、Windows 的 amd64 与 arm64 并输出 `SHA256SUMS`。管理页面内嵌在发行版 Master 中。
 
 ```sh
-make release VERSION=v1.4.1
-./bin/v1.4.1/master-linux-amd64 \
+make release VERSION=v1.4.2
+./bin/v1.4.2/master-linux-amd64 \
   --listen 127.0.0.1:8080 \
   --data-dir ./data/master \
-  --artifacts-dir ./bin/v1.4.1
+  --artifacts-dir ./bin/v1.4.2
 ```
 
 打开 `http://127.0.0.1:8080`。首次启动默认账号 `admin`，随机密码保存在 Master 数据目录的 `initial-admin-password`。也可首次启动前由主管服务使用 `SUPER_NGP_ADMIN_PASSWORD` 提供密码。数据目录应由 Master 的专用系统身份读写。
@@ -36,7 +36,7 @@ Master 可用专用的应用接入微信扫码与微信内授权。为 Master �
 ## 登记 Worker
 
 1. 在「机器与 Worker」手动添加节点。接入弹窗按 Bash 和 PowerShell 提供命令。默认命令显示下载进度，注册后安装后台服务，并等到 Master 确认心跳再返回。可选择「前台调试」观察进程输出。接入口令成功登记后即失效。
-2. 如需指定已安装的 Nginx，给 `worker join` 传 `--nginx /absolute/path/to/nginx`。Debian/Ubuntu 可使用 apt 索引下载并提取受管实例需要的执行文件。Windows 使用带固定摘要的官方发行包。Nginx 的文件和日志保存在 Worker 数据目录。端口权限需要与本机服务账号匹配。
+2. Worker 优先使用已有 Nginx，也可传 `--nginx /absolute/path/to/nginx`。缺少 Nginx 时，适配的系统优先从 HTTPS Master 获取已上架的包，校验后只解压所需文件。接入窗口同时提供包的下载入口。其他 Debian/Ubuntu 可使用 apt，Windows 可以下载官方 ZIP。端口权限需要与本机服务账号匹配。
 3. Linux 在 root Shell 安装系统级 systemd 服务，普通账户需要可用的用户 systemd 及 lingering。Windows 请用管理员 PowerShell。手动加入时也可先 `join --register-only`，再执行 `worker install-service --data-dir <dir> --wait-online=45s`。若已注册而服务启动失败，可在原目录重试。Linux 多实例可用 `--bind-ip <IPv4>` 指定各自的监听地址，并准备独立的数据目录和服务配置。
 4. 进入「服务与路由」添加站点、绑定 Worker，再发布。以节点页的已生效版本和站点请求结果确认。已发布站点在 Master 离线时可以继续服务，Worker 冷启动从本地已有配置恢复。
 
@@ -71,10 +71,10 @@ Linux 推荐在已支持的发行版和架构使用原生 Nginx。Windows 官方
 make test
 NGP_TEST_NGINX=/absolute/path/to/nginx go test ./internal/worker
 NGP_TEST_PEBBLE=/absolute/path/to/pebble go test -run TestACMEHTTPPebble ./internal/certificates
-CGO_ENABLED=0 go build -ldflags '-X main.version=v1.4.2-smoke' -o bin/worker-upgrade ./cmd/worker
-python scripts/smoke.py --release-dir bin/v1.4.1 --upgrade-worker bin/worker-upgrade --lifecycle-v13 --migration-health \
+CGO_ENABLED=0 go build -ldflags '-X main.version=v1.4.3-smoke' -o bin/worker-upgrade ./cmd/worker
+python scripts/smoke.py --release-dir bin/v1.4.2 --upgrade-worker bin/worker-upgrade --lifecycle-v13 --migration-health \
   --nginx /absolute/path/to/nginx
-python scripts/smoke_recovery.py --release-dir bin/v1.4.1 \
+python scripts/smoke_recovery.py --release-dir bin/v1.4.2 \
   --nginx /absolute/path/to/nginx
 ```
 

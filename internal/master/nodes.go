@@ -80,6 +80,7 @@ func (s *Server) nodeRoutes() {
 	s.route("PUT /api/nodes/{id}", true, s.editNode)
 	s.route("POST /api/nodes/{id}/rejoin", true, s.rejoinNode)
 	s.route("GET /api/bootstrap/{os}/{arch}", false, s.bootstrapWorker)
+	s.route("GET /api/bootstrap/nginx/{package}", false, s.bootstrapNginx)
 	s.route("POST "+protocol.JoinPath, false, s.join)
 	s.route("POST "+protocol.RejoinPath, false, s.join)
 	s.route("POST "+protocol.SyncPath, false, s.syncWorker)
@@ -149,6 +150,7 @@ func (s *Server) joinInfo(r *http.Request, n Node, token string) map[string]any 
 	base := s.baseURL(r)
 	return map[string]any{
 		"id": n.ID, "name": n.Name, "token": token, "expiresInHours": 24,
+		"nginx_packages":             s.availableNginxPackages(),
 		"linux_command":              makeLinuxBootstrap(base, n.ID, token, "service"),
 		"windows_command":            makeWindowsBootstrap(base, n.ID, token, "service"),
 		"linux_foreground_command":   makeLinuxBootstrap(base, n.ID, token, "foreground"),

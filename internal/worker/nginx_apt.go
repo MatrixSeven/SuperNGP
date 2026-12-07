@@ -143,25 +143,47 @@ func installDebNginx(ctx context.Context, dest string, progress func(string)) er
 		if progress != nil {
 			progress("正在解压 " + pkg + " 并检查 Nginx 运行依赖。")
 		}
-		root := filepath.Join(dir, pkg)
-		if out, e := exec.CommandContext(ctx, dpkg, "-x", deb, root).CombinedOutput(); e != nil {
-			return fmt.Errorf("dpkg-deb: %w: %s", e, out)
-		}
-		path := filepath.Join(root, "usr", "sbin", "nginx")
-		file, err := os.Open(path)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
+		installed, err := extractDebNginx(ctx, dpkg, deb, filepath.Join(dir, pkg), dest)
 		if err != nil {
 			return err
 		}
-		if out, e := exec.CommandContext(ctx, path, "-v").CombinedOutput(); e != nil {
-			file.Close()
-			return fmt.Errorf("nginx package runtime dependencies: %w: %s", e, out)
+		if installed {
+			return nil
 		}
-		err = atomicCopy(dest, file, 0700)
-		file.Close()
-		return err
 	}
 	return errors.New("nginx executable missing from distribution packages")
+}
+
+// Debian versions where nginx is a metapackage may need a second, nginx-core package.
+func extractDebNginx(ctx context.Context, dpkg, deb, root, dest string) (bool, error) {
+	if out, e := exec.CommandContext(ctx, dpkg, "-x", deb, root).CombinedOutput(); e != nil {
+		return false, fmt.Errorf("dpkg-deb: %w: %s", e, out)
+	}
+	path := filepath.Join(root, "usr", "sbin", "nginx")
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxNginxPackage {
+		return false, errors.New("invalid nginx executable in package")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	out, e := exec.CommandContext(ctx, path, "-v").CombinedOutput()
+	if e != nil {
+		return false, fmt.Errorf("nginx package runtime dependencies: %w: %s", e, out)
+	}
+	if !strings.HasPrefix(strings.TrimSpace(string(out)), "nginx version: nginx/") {
+		return false, errors.New("unexpected nginx -v output from package")
+	}
+	if err = atomicCopy(dest, file, 0700); err != nil {
+		return false, err
+	}
+	return true, nil
 }

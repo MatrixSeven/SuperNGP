@@ -60,7 +60,7 @@ set -eu
 test "$1" = "-x"
 test -f "$2"
 mkdir -p "$3/usr/sbin"
-printf '#!/bin/sh\necho nginx-fixture\n' > "$3/usr/sbin/nginx"
+printf '#!/bin/sh\necho nginx version: nginx/1.0\n' > "$3/usr/sbin/nginx"
 chmod 700 "$3/usr/sbin/nginx"
 `
 			for name, script := range map[string]string{"apt-get": apt, "dpkg-deb": dpkg} {

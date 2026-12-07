@@ -3,26 +3,25 @@ package worker
 import (
 	"archive/zip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 )
 
 // Only the executable is extracted. The managed prefix supplies all configuration,
 // logs, certificate material and temporary paths independently of the OS service.
 func resolveNginx(dataDir, explicit string) (string, error) {
-	return selectNginx(context.Background(), dataDir, explicit, nil)
+	return selectNginx(context.Background(), LocalOptions{DataDir: dataDir, Nginx: explicit})
 }
 
-func selectNginx(ctx context.Context, dataDir, explicit string, progress func(string)) (string, error) {
+func selectNginx(ctx context.Context, opts LocalOptions) (string, error) {
+	dataDir, explicit, progress := opts.DataDir, opts.Nginx, opts.Progress
 	if explicit != "" {
 		p, err := exec.LookPath(explicit)
 		if err != nil {
@@ -50,6 +49,24 @@ func selectNginx(ctx context.Context, dataDir, explicit string, progress func(st
 				return p, nil
 			}
 		}
+	}
+	if strings.HasPrefix(opts.Master, "https://") && opts.Token != "" {
+		var release []byte
+		if runtime.GOOS == "linux" {
+			release, _ = os.ReadFile("/etc/os-release")
+		}
+		pkg := nginxPackage(runtime.GOOS, runtime.GOARCH, release)
+		if pkg != "" {
+			if err := installMasterNginx(ctx, opts, pkg, dest, nil); err == nil {
+				return dest, nil
+			} else if ctx.Err() != nil {
+				return "", ctx.Err()
+			} else if progress != nil {
+				progress(fmt.Sprintf("Master 的 Nginx 软件包未能使用（%v），改用系统签名源或固定的官方包。", err))
+			}
+		}
+	}
+	if runtime.GOOS == "linux" {
 		if err := installDebNginx(ctx, dest, progress); err != nil {
 			return "", fmt.Errorf("isolated nginx install failed: %w; select an installed executable with --nginx", err)
 		}
@@ -91,14 +108,14 @@ func installWindowsNginx(ctx context.Context, dest string, progress func(string)
 	}
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
-	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(res.Body, 32<<20))
+	n, err := copyNginxPackage(res, tmp, nginxWindowsSHA256)
 	if err != nil {
 		return err
 	}
-	if hex.EncodeToString(h.Sum(nil)) != nginxWindowsSHA256 {
-		return errors.New("nginx archive SHA256 mismatch")
-	}
+	return extractWindowsNginx(tmp, n, dest, progress)
+}
+
+func extractWindowsNginx(tmp *os.File, n int64, dest string, progress func(string)) error {
 	if progress != nil {
 		progress("Nginx 软件包 SHA-256 校验通过，正在解压 nginx.exe。")
 	}

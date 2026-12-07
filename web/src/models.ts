@@ -124,6 +124,7 @@ export interface Join {
   name: string
   linux_command: string
   windows_command: string
+  nginx_packages?: string[]
   linux_foreground_command?: string
   windows_foreground_command?: string
   linux_rejoin_command?: string

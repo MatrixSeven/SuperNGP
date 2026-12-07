@@ -124,7 +124,8 @@ func Join(ctx context.Context, opts LocalOptions) error {
 	if opts.Progress != nil {
 		opts.Progress("正在查找或安装 Nginx，首次安装可能需要下载软件包。")
 	}
-	binary, err := selectNginx(ctx, opts.DataDir, opts.Nginx, opts.Progress)
+	opts.Master = master
+	binary, err := selectNginx(ctx, opts)
 	if err != nil {
 		return err
 	}

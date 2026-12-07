@@ -11,19 +11,22 @@ import (
 	"super-ngp/internal/protocol"
 )
 
-// Bootstrap is a read-only use of the short-lived enrollment token. Only the
-// registration itself consumes it, so a broken download can be retried.
-func (s *Server) bootstrapWorker(w http.ResponseWriter, r *http.Request) (any, error) {
+// Downloads validate the short-lived enrollment token without consuming it.
+func (s *Server) authorizeBootstrap(r *http.Request) error {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || len(token) != 43 {
-		return nil, problem(401, "接入凭据无效")
+		return problem(401, "接入凭据无效")
 	}
 	var valid int
 	err := s.db.QueryRow("SELECT 1 FROM auth WHERE join_hash=? AND expires>unixepoch()", hash(token)).Scan(&valid)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, problem(401, "接入凭据无效或已使用")
+		return problem(401, "接入凭据无效或已使用")
 	}
-	if err != nil {
+	return err
+}
+
+func (s *Server) bootstrapWorker(w http.ResponseWriter, r *http.Request) (any, error) {
+	if err := s.authorizeBootstrap(r); err != nil {
 		return nil, err
 	}
 	platform, arch := r.PathValue("os"), r.PathValue("arch")

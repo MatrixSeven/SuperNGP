@@ -14,6 +14,13 @@ const platforms = [
   { id: 'linux', label: 'Linux · Bash', language: 'bash' },
   { id: 'windows', label: 'Windows · PowerShell', language: 'powershell' },
 ] as const
+const nginxPackages = {
+  linux: [
+    { file: 'debian-13-amd64.deb', label: 'Debian 13 · amd64 (.deb)' },
+    { file: 'debian-13-arm64.deb', label: 'Debian 13 · arm64 (.deb)' },
+  ],
+  windows: [{ file: 'windows.zip', label: 'Windows (.zip)' }],
+}
 type Platform = (typeof platforms)[number]['id']
 type Mode = 'background' | 'foreground' | 'rejoin'
 
@@ -40,6 +47,7 @@ export function JoinCommands({
   const rejoin = os === 'linux' ? info.linux_rejoin_command : info.windows_rejoin_command
   const foreground = os === 'linux' ? info.linux_foreground_command : info.windows_foreground_command
   const install = os === 'linux' ? info.linux_command : info.windows_command
+  const packages = nginxPackages[os].filter((pkg) => info.nginx_packages?.includes(pkg.file))
   const [selected, setSelected] = useState<Mode>()
   const commands: { mode: Mode; label: string; raw: string }[] = []
   if (rejoin) commands.push({ mode: 'rejoin', label: '原目录重新接入', raw: rejoin })
@@ -117,6 +125,26 @@ export function JoinCommands({
           <KVCode label={platform.label + ' 命令'} value={raw}>
             <code className="join-highlight" dangerouslySetInnerHTML={{ __html: highlighted }} />
           </KVCode>
+          {packages.length > 0 && (
+            <section className="form-block">
+              <h3>Nginx 安装包</h3>
+              <p className="hint">
+                Worker 优先使用本机已有的 Nginx，缺少时会优先从 HTTPS Master 下载匹配的安装包。
+              </p>
+              <div className="actions gap-top">
+                {packages.map(({ file, label }) => (
+                  <a
+                    key={file}
+                    className="link-button"
+                    href={'/api/bootstrap/nginx/' + file}
+                    download={file}
+                  >
+                    {label}
+                  </a>
+                ))}
+              </div>
+            </section>
+          )}
           <p className="hint">
             接入令牌仅可使用一次，有效期 {info.expiresInHours} 小时。在节点详情可查看最近心跳与运行版本。
           </p>
