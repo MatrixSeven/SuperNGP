@@ -44,6 +44,7 @@ export function RouteEditor({
       proxyHost: r.proxyHost,
       webSocket: !isStatic && r.webSocket,
       sse: !isStatic && r.sse,
+      cacheStatic: !isStatic && r.cacheStatic,
       stripPrefix: !isStatic && r.stripPrefix,
       timeoutSeconds: r.timeoutSeconds || 60,
       ...(type === 'group' ? { upstreamId: choices[0]?.id || '' } : { target: '' }),
@@ -209,6 +210,7 @@ export function RouteEditor({
                 onChange={(e) =>
                   patch({
                     sse: e.target.checked,
+                    cacheStatic: !e.target.checked && r.cacheStatic,
                     webSocket: false,
                     timeoutSeconds:
                       e.target.checked && (!r.timeoutSeconds || r.timeoutSeconds === 60)
@@ -220,6 +222,11 @@ export function RouteEditor({
               SSE 事件流
             </label>
             <label className="check">
+              <input type="checkbox" checked={!!r.cacheStatic} disabled={!!r.sse}
+                onChange={(e) => patch({ cacheStatic: e.target.checked })} />
+              缓存静态资源响应
+            </label>
+            <label className="check">
               <input
                 type="checkbox"
                 checked={!!r.stripPrefix}
@@ -228,6 +235,9 @@ export function RouteEditor({
               移除路径前缀
             </label>
           </div>
+          {r.cacheStatic && (
+            <small className="hint">在 Worker 本地缓存脚本、样式、图片及字体。带 Cookie、授权或协议升级的请求会直达上游。</small>
+          )}
         </>
       )}
       {remove && <LinkButton onClick={remove}>移除此路由</LinkButton>}

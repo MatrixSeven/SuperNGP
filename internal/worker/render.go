@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,12 +35,37 @@ func safeHost(s string) bool {
 	return net.ParseIP(s) != nil || (!strings.Contains(s, "*") && validDomain(s))
 }
 func checkPort(p int) bool { return p > 0 && p <= 65535 }
+
+// RenderUpstream renders the resolved block exactly as it appears in nginx.conf.
+func RenderUpstream(u protocol.Upstream) (string, error) {
+	var b strings.Builder
+	if err := renderUpstream(&b, u); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
 func renderUpstream(b *strings.Builder, u protocol.Upstream) error {
+	if !identifier.MatchString(u.ID) {
+		return errors.New("上游 ID 仅允许字母、数字、下划线和短横线，最长 100 个字符")
+	}
+	if u.Keepalive < 0 || u.Keepalive > 4096 {
+		return errors.New("keepalive 连接数须在 0–4096 之间")
+	}
+	if u.KeepaliveRequests < 0 || u.KeepaliveRequests > 100000 {
+		return errors.New("keepalive_requests 须在 0–100000 之间")
+	}
+	if u.KeepaliveTimeoutSeconds < 0 || u.KeepaliveTimeoutSeconds > 3600 {
+		return errors.New("keepalive_timeout 须在 0–3600 秒之间")
+	}
+	if u.Keepalive == 0 && (u.KeepaliveRequests != 0 || u.KeepaliveTimeoutSeconds != 0) {
+		return errors.New("配置请求数或空闲超时前，请先填写 keepalive 连接数")
+	}
 	if len(u.Servers) == 0 {
-		return fmt.Errorf("upstream %s has no servers", u.ID)
+		return errors.New("上游需要至少一个后端地址")
 	}
 	if u.Scheme != "" && u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("invalid upstream scheme %q", u.Scheme)
+		return fmt.Errorf("上游协议 %q 无效，请选 HTTP 或 HTTPS", u.Scheme)
 	}
 	fmt.Fprintf(b, "  upstream ngp_%s {\n", u.ID)
 	switch u.Algorithm {
@@ -47,13 +73,16 @@ func renderUpstream(b *strings.Builder, u protocol.Upstream) error {
 	case "least_conn", "ip_hash":
 		fmt.Fprintf(b, "    %s;\n", u.Algorithm)
 	default:
-		return fmt.Errorf("unknown balancing algorithm %q", u.Algorithm)
+		return fmt.Errorf("不支持的负载均衡算法 %q", u.Algorithm)
 	}
-	for _, s := range u.Servers {
+	for i, s := range u.Servers {
 		h, p, err := net.SplitHostPort(s.Address)
 		port, e := strconv.Atoi(p)
-		if err != nil || e != nil || !checkPort(port) || !safeHost(h) || s.Weight < 0 || s.Weight > 65535 {
-			return fmt.Errorf("invalid server for upstream %s", u.ID)
+		if err != nil || e != nil || !checkPort(port) || !safeHost(h) {
+			return fmt.Errorf("第 %d 个后端地址无效，请填写主机和端口", i+1)
+		}
+		if s.Weight < 0 || s.Weight > 65535 {
+			return fmt.Errorf("第 %d 个后端的权重须在 0–65535 之间", i+1)
 		}
 		weight := s.Weight
 		if weight == 0 {
@@ -62,11 +91,20 @@ func renderUpstream(b *strings.Builder, u protocol.Upstream) error {
 		fmt.Fprintf(b, "    server %s weight=%d max_fails=2 fail_timeout=10s", net.JoinHostPort(h, strconv.Itoa(port)), weight)
 		if s.Backup {
 			if u.Algorithm == "ip_hash" {
-				return errors.New("ip_hash does not support backup servers")
+				return errors.New("ip_hash 算法不支持备用后端")
 			}
 			b.WriteString(" backup")
 		}
 		b.WriteString(";\n")
+	}
+	if u.Keepalive > 0 {
+		fmt.Fprintf(b, "    keepalive %d;\n", u.Keepalive)
+	}
+	if u.KeepaliveRequests > 0 {
+		fmt.Fprintf(b, "    keepalive_requests %d;\n", u.KeepaliveRequests)
+	}
+	if u.KeepaliveTimeoutSeconds > 0 {
+		fmt.Fprintf(b, "    keepalive_timeout %ds;\n", u.KeepaliveTimeoutSeconds)
 	}
 	b.WriteString("  }\n")
 	return nil
@@ -113,12 +151,15 @@ func routeTarget(r protocol.Route, ups map[string]protocol.Upstream) (string, er
 	return u.Scheme + "://" + u.Host + p, nil
 }
 
-func routeBlock(b *strings.Builder, r protocol.Route, ups map[string]protocol.Upstream, routeIndex int) error {
+func routeBlock(b *strings.Builder, r protocol.Route, ups map[string]protocol.Upstream, routeIndex int, policy routePolicy) error {
 	if !pathPattern.MatchString(r.Path) || r.TimeoutSeconds < 0 || r.TimeoutSeconds > 86400 {
 		return errors.New("invalid route path or timeout")
 	}
 	if r.Match != "" && r.Match != "prefix" && r.Match != "exact" {
 		return errors.New("route match must be prefix or exact")
+	}
+	if r.CacheStatic && (r.Type == "static" || r.SSE) {
+		return errors.New("缓存静态响应仅适用于非 SSE 的反向代理路由")
 	}
 	switch r.Type {
 	case "static":
@@ -164,11 +205,25 @@ func routeBlock(b *strings.Builder, r protocol.Route, ups map[string]protocol.Up
 	}
 	fmt.Fprintf(b, "    location %s {\n      proxy_pass %s;\n      proxy_http_version 1.1;\n", location, target)
 	fmt.Fprintf(b, "      proxy_set_header Host %s;\n      proxy_set_header X-Real-IP $remote_addr;\n      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n      proxy_set_header X-Forwarded-Proto $scheme;\n", host)
+	if policy.hsts {
+		b.WriteString("      proxy_hide_header Strict-Transport-Security;\n")
+		// SSE sets its own add_header directives, which replace server-level inheritance.
+		if policy.tls && r.SSE {
+			b.WriteString("      " + hstsHeader + "\n")
+		}
+	}
+	if r.CacheStatic {
+		writeAssetCacheLocation(b, policy.revision)
+	}
 	if strings.HasPrefix(target, "https://") {
 		b.WriteString("      proxy_ssl_server_name on;\n")
 	}
 	if r.WebSocket {
-		b.WriteString("      proxy_set_header Upgrade $http_upgrade;\n      proxy_set_header Connection $ngp_connection;\n")
+		connection := "$ngp_connection"
+		if ups[r.UpstreamID].Keepalive > 0 {
+			connection = "$ngp_keepalive_connection"
+		}
+		fmt.Fprintf(b, "      proxy_set_header Upgrade $http_upgrade;\n      proxy_set_header Connection %s;\n", connection)
 	} else {
 		b.WriteString("      proxy_set_header Connection \"\";\n")
 	}
@@ -221,15 +276,15 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "worker_processes %s;\npid nginx.pid;\nlock_file nginx.lock;\nerror_log %s %s;\nevents { worker_connections %d; }\nhttp {\n", processes, errFile, level, connections)
-	b.WriteString("  client_body_temp_path temp/client;\n  proxy_temp_path temp/proxy;\n  fastcgi_temp_path temp/fastcgi;\n  uwsgi_temp_path temp/uwsgi;\n  scgi_temp_path temp/scgi;\n")
+	writeHTTPStorage(&b, s, local, instance)
 	b.WriteString("  map $http_upgrade $ngp_connection { default upgrade; '' close; }\n")
+	if slices.ContainsFunc(s.Upstreams, func(u protocol.Upstream) bool { return u.Keepalive > 0 }) {
+		b.WriteString("  map $http_upgrade $ngp_keepalive_connection { default upgrade; '' ''; }\n")
+	}
 	fmt.Fprintf(&b, `  log_format ngp escape=json '{"time":"$time_iso8601","kind":"access","siteId":"$ngp_site","host":"$host","method":"$request_method","path":"$uri","client":"$remote_addr","requestId":"$request_id","status":$status,"upstream":"$upstream_addr","seconds":$request_time,"bytes":$bytes_sent,"revision":%d}';`+"\n", s.Revision)
 	b.WriteString("  access_log off;\n")
 	up := map[string]protocol.Upstream{}
 	for _, u := range s.Upstreams {
-		if !identifier.MatchString(u.ID) {
-			return "", errors.New("invalid upstream id")
-		}
 		if _, ok := up[u.ID]; ok {
 			return "", errors.New("duplicate upstream id")
 		}
@@ -290,14 +345,20 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 			return "", errors.New("invalid site identity or domains")
 		}
 		siteIDs[site.ID] = true
-		if site.MaxBodyMiB < 0 || site.MaxBodyMiB > 1024 {
-			return "", errors.New("site upload limit must be between 1 and 1024 MiB (0 selects the 1 MiB default)")
+		if site.MaxBodyMiB < -1 || site.MaxBodyMiB > 1024 {
+			return "", errors.New("invalid upload limit: use -1 for unlimited, 0 for the default, or 1–1024 MiB")
 		}
 		if site.IPv6 && local.ipv6() == "" {
 			return "", errors.New("this Worker needs a local IPv6 address for dual-stack sites")
 		}
 		if site.HTTPPort == 0 && site.HTTPSPort == 0 {
 			return "", fmt.Errorf("site %s needs a listener", site.ID)
+		}
+		if site.HSTS && site.HTTPSPort == 0 {
+			return "", errors.New("HSTS requires a TLS listener")
+		}
+		if site.RedirectHTTPSStatus != 0 && site.RedirectHTTPSStatus != 301 && site.RedirectHTTPSStatus != 308 {
+			return "", errors.New("HTTPS redirect status must be 301 or 308")
 		}
 		if site.HTTP2 && site.HTTPSPort == 0 {
 			return "", errors.New("HTTP/2 requires a TLS listener")
@@ -348,13 +409,18 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 				options = " ssl"
 			}
 			fmt.Fprintf(&b, "  server {\n    %s\n    server_name %s;\n    set $ngp_site '%s';\n", local.listeners(p, true, site.IPv6, options), strings.Join(site.Domains, " "), site.ID)
-			if site.MaxBodyMiB > 0 {
+			if site.MaxBodyMiB == -1 {
+				b.WriteString("    client_max_body_size 0;\n")
+			} else if site.MaxBodyMiB > 0 {
 				fmt.Fprintf(&b, "    client_max_body_size %dm;\n", site.MaxBodyMiB)
 			}
 			if s.LogPolicy.Enabled {
 				fmt.Fprintf(&b, "    access_log %s ngp;\n", accessFile)
 			}
 			if tlsPort {
+				if site.HSTS {
+					b.WriteString("    " + hstsHeader + "\n")
+				}
 				if site.HTTP2 {
 					b.WriteString("    http2 on;\n")
 				}
@@ -371,7 +437,11 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 				if site.HTTPSPort != 443 {
 					suffix = fmt.Sprintf(":%d", site.HTTPSPort)
 				}
-				fmt.Fprintf(&b, "    location / { return 308 https://$host%s$request_uri; }\n", suffix)
+				status := site.RedirectHTTPSStatus
+				if status == 0 {
+					status = 308
+				}
+				fmt.Fprintf(&b, "    location / { return %d https://$host%s$request_uri; }\n", status, suffix)
 			} else {
 				root := false
 				paths := map[[2]string]bool{}
@@ -388,7 +458,7 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 					if r.Path == "/" && match == "prefix" {
 						root = true
 					}
-					if err := routeBlock(&b, r, up, routeIndex); err != nil {
+					if err := routeBlock(&b, r, up, routeIndex, routePolicy{site.HSTS, tlsPort, s.Revision}); err != nil {
 						return "", fmt.Errorf("site %s: %w", site.ID, err)
 					}
 				}

@@ -20,12 +20,12 @@ esac
 if [ "$mode" = service ]; then
   command -v systemctl >/dev/null || die '后台守护需要 systemd。可使用前台调试命令。'
   if [ "$(id -u)" = 0 ]; then
-    timeout 10s systemctl show --property=Version --value >/dev/null 2>&1 ||
+    timeout 10s systemctl show --property=Version >/dev/null 2>&1 ||
       die '系统 systemd 当前不可用。可使用前台调试命令。'
   else
     timeout 10s systemctl --user show-environment >/dev/null 2>&1 ||
       die '当前用户的 systemd 尚未运行。请在登录会话内执行，或在 root Shell 中重新运行。'
-    if [ "$(timeout 10s loginctl show-user "$(id -u)" --property=Linger --value 2>/dev/null || true)" != yes ]; then
+    if [ "$(timeout 10s loginctl show-user "$(id -u)" --property=Linger 2>/dev/null || true)" != Linger=yes ]; then
       timeout 10s loginctl --no-ask-password enable-linger "$(id -u)" >/dev/null 2>&1 ||
         die '当前账户无法开启退出后持续运行。请先用 sudo loginctl enable-linger 为该用户启用，或在 root Shell 中重新运行。'
     fi

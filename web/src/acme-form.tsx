@@ -35,8 +35,8 @@ export function IngressFields({
     <section className="form-block stack">
       <h3>HTTP-01 公网入口 Worker</h3>
       <p className="hint">
-        选中域名解析或负载均衡可能命中的所有公网 80 端口入口，可包含独立验证节点。至少一台入口 Worker
-        需要上报 ACME 签发能力，由它向 Master 回传证书。
+        选中域名解析或负载均衡可能命中的所有公网 80 端口入口，可包含独立验证节点。至少一台入口 Worker 需要上报
+        ACME 签发能力，由它向 Master 回传证书。
       </p>
       <div className="checks">
         {nodes
@@ -47,9 +47,7 @@ export function IngressFields({
                 type="checkbox"
                 disabled={n.status === 'pending'}
                 checked={ids.includes(n.id)}
-                onChange={(e) =>
-                  change(e.target.checked ? [...ids, n.id] : ids.filter((id) => id !== n.id))
-                }
+                onChange={(e) => change(e.target.checked ? [...ids, n.id] : ids.filter((id) => id !== n.id))}
               />
               {n.name}
               <NodeStatus node={n} />
@@ -74,12 +72,14 @@ export function AcmeFields({
   domains,
   nodes,
   inferredIds,
+  productionOnly = false,
 }: {
   value: AcmeOptions
   change: (v: AcmeOptions) => void
   domains: Domain[]
   nodes: NodeRow[]
   inferredIds: string[]
+  productionOnly?: boolean
 }) {
   return (
     <>
@@ -109,10 +109,7 @@ export function AcmeFields({
         </select>
       </Field>
       {value.challenge === 'dns-01' ? (
-        <Field
-          label="DNS 托管账号"
-          hint="在「证书自动申请与域名 → 托管域名与业务 DNS」维护服务商和凭据。"
-        >
+        <Field label="DNS 托管账号" hint="在「证书自动申请与域名 → 托管域名与业务 DNS」维护服务商和凭据。">
           <select
             required
             value={value.domainId || ''}
@@ -134,15 +131,25 @@ export function AcmeFields({
           inferredIds={inferredIds}
         />
       )}
-      <Field label="签发环境">
-        <select
-          value={value.staging ? 'staging' : 'production'}
-          onChange={(e) => change({ ...value, staging: e.target.value === 'staging' })}
-        >
-          <option value="staging">Staging · 测试证书</option>
-          <option value="production">Production · 公信证书</option>
-        </select>
-      </Field>
+      {productionOnly ? (
+        <p className="hint">
+          签发环境为 Production。可在
+          <a className="link-button" href="#certificates">
+            证书管理
+          </a>
+          独立申请 Staging 测试证书。
+        </p>
+      ) : (
+        <Field label="签发环境">
+          <select
+            value={value.staging ? 'staging' : 'production'}
+            onChange={(e) => change({ ...value, staging: e.target.value === 'staging' })}
+          >
+            <option value="staging">Staging · 测试证书</option>
+            <option value="production">Production · 公信证书</option>
+          </select>
+        </Field>
+      )}
     </>
   )
 }
@@ -157,7 +164,7 @@ export function ServiceCertificate({
   close: () => void
   saved: () => void
 }) {
-  const [acme, setAcme] = useState(defaultAcme),
+  const [acme, setAcme] = useState(() => ({ ...defaultAcme(), staging: false })),
     [port, setPort] = useState(site.httpsPort || 443),
     [http2, setH2] = useState(!!site.http2),
     [redirect, setRedirect] = useState(site.redirectHttps)
@@ -193,6 +200,7 @@ export function ServiceCertificate({
         domains={domains.data || []}
         nodes={nodes}
         inferredIds={site.nodeIds || []}
+        productionOnly
       />
       <Field label="签发后 HTTPS 监听端口">
         <input

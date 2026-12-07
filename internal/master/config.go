@@ -36,22 +36,7 @@ func (s *Server) configRoutes() {
 		s.route(method+" /api/upstreams"+suffix, true, s.saveUpstream)
 	}
 	s.lifecycleRoutes()
-	s.route("DELETE /api/upstreams/{id}", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
-		return ok(), transaction(s.db, func(tx *sql.Tx) error {
-			sites, err := list[protocol.Site](tx, "site")
-			if err != nil {
-				return err
-			}
-			for _, site := range sites {
-				for _, route := range site.Routes {
-					if route.UpstreamID == r.PathValue("id") {
-						return problem(409, "服务 %s 正在使用此上游", site.Name)
-					}
-				}
-			}
-			return remove(tx, "upstream", r.PathValue("id"))
-		})
-	})
+	s.upstreamRoutes()
 	s.route("GET /api/log-policy", true, func(http.ResponseWriter, *http.Request) (any, error) { return logPolicy(s.db) })
 	s.route("PUT /api/log-policy", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		var p protocol.LogPolicy

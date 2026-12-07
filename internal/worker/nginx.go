@@ -14,8 +14,8 @@ import (
 	"time"
 )
 
-// Only the executable is extracted. The managed prefix supplies all configuration,
-// logs, certificate material and temporary paths independently of the OS service.
+// The managed prefix supplies configuration, logs, keys and temporary paths
+// independently of how the host's Nginx executable is provisioned.
 func resolveNginx(dataDir, explicit string) (string, error) {
 	return selectNginx(context.Background(), LocalOptions{DataDir: dataDir, Nginx: explicit})
 }
@@ -38,23 +38,25 @@ func selectNginx(ctx context.Context, opts LocalOptions) (string, error) {
 		return "", err
 	}
 	if _, err := os.Stat(dest); err == nil {
+		if progress != nil {
+			progress("复用 Worker 数据目录中的 Nginx。")
+		}
 		return dest, nil
 	}
-	if p, err := exec.LookPath(name); err == nil {
-		return filepath.Abs(p)
+	if p, err := installedNginx(name); err == nil {
+		if progress != nil {
+			progress("复用本机已有的 Nginx（" + p + "）。")
+		}
+		return p, nil
 	}
+	var release []byte
 	if runtime.GOOS == "linux" {
-		for _, p := range []string{"/usr/sbin/nginx", "/usr/local/nginx/sbin/nginx"} {
-			if _, err := os.Stat(p); err == nil {
-				return p, nil
-			}
+		release, _ = os.ReadFile("/etc/os-release")
+		if len(release) == 0 {
+			release, _ = os.ReadFile("/usr/lib/os-release")
 		}
 	}
 	if strings.HasPrefix(opts.Master, "https://") && opts.Token != "" {
-		var release []byte
-		if runtime.GOOS == "linux" {
-			release, _ = os.ReadFile("/etc/os-release")
-		}
 		pkg := nginxPackage(runtime.GOOS, runtime.GOARCH, release)
 		if pkg != "" {
 			if err := installMasterNginx(ctx, opts, pkg, dest, nil); err == nil {
@@ -67,6 +69,9 @@ func selectNginx(ctx context.Context, opts LocalOptions) (string, error) {
 		}
 	}
 	if runtime.GOOS == "linux" {
+		if distro := parseLinuxRelease(release); distro.rpmBased() {
+			return installRPMNginx(ctx, distro, progress)
+		}
 		if err := installDebNginx(ctx, dest, progress); err != nil {
 			return "", fmt.Errorf("isolated nginx install failed: %w; select an installed executable with --nginx", err)
 		}
@@ -78,6 +83,20 @@ func selectNginx(ctx context.Context, opts LocalOptions) (string, error) {
 		return "", errors.New("unsupported OS")
 	}
 	return dest, nil
+}
+
+func installedNginx(name string) (string, error) {
+	if path, err := exec.LookPath(name); err == nil {
+		return filepath.Abs(path)
+	}
+	if runtime.GOOS == "linux" {
+		for _, path := range []string{"/usr/sbin/nginx", "/usr/local/nginx/sbin/nginx", "/usr/local/openresty/nginx/sbin/nginx"} {
+			if _, err := exec.LookPath(path); err == nil {
+				return path, nil
+			}
+		}
+	}
+	return "", exec.ErrNotFound
 }
 
 const nginxWindowsVersion = "1.30.8"

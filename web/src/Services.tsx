@@ -2,23 +2,12 @@ import { useState } from 'react'
 import { Button, Message } from '@arco-design/web-react'
 import { IconPlus } from '@arco-design/web-react/icon'
 import { ident, request, useResource } from './api'
-import {
-  Chip,
-  ErrorBox,
-  Field,
-  FormDialog,
-  Grid,
-  Heading,
-  LinkButton,
-  Panel,
-  Refresh,
-  Segments,
-} from './ui'
-import { blankSite, blankUpstream } from './models'
+import { Chip, ErrorBox, Field, FormDialog, Grid, Heading, LinkButton, Panel, Refresh, Segments } from './ui'
+import { blankSite } from './models'
 import type { Cert, NodeRow, Site, Upstream } from './models'
 import { NodeChecks, NodeSheet, PublishDialog, Revisions } from './node-ui'
 
-import UpstreamForm, { algorithms, nodeName, scopeLabel, usable } from './upstream-editor'
+import { usable } from './upstream-editor'
 import { RouteEditor } from './route-editor'
 import { ServiceCertificate } from './acme-form'
 import ServiceDeployments from './ServiceDeployments'
@@ -47,6 +36,12 @@ function SiteForm({
   const needs = [
     ...(site.http2 ? ['http2'] : []),
     ...(site.ipv6 ? ['ipv6'] : []),
+    ...(site.hsts ||
+    site.maxBodyMiB === -1 ||
+    (site.redirectHttps && site.redirectHttpsStatus === 301) ||
+    site.routes.some((r) => r.cacheStatic)
+      ? ['site-http-policy']
+      : []),
     ...((site.maxBodyMiB ?? 1) > 1 ? ['site-body-size'] : []),
     ...(site.routes.some((r) => r.type === 'static') ? ['static'] : []),
     ...(site.routes.some((r) => r.sse) ? ['sse'] : []),
@@ -74,11 +69,7 @@ function SiteForm({
             throw Error(r.path + ' 的上游组未覆盖所选 Worker')
           if (r.type === 'static' && !r.path.endsWith('/')) throw Error('静态目录路径前缀应以 / 结尾')
         }
-        await request(
-          '/services' + (site.id ? '/' + ident(site.id) : ''),
-          site.id ? 'PUT' : 'POST',
-          payload,
-        )
+        await request('/services' + (site.id ? '/' + ident(site.id) : ''), site.id ? 'PUT' : 'POST', payload)
         saved()
         close()
         Message.success('服务配置已保存')
@@ -121,22 +112,35 @@ function SiteForm({
                 ...site,
                 httpsPort: Number(e.target.value),
                 http2: Number(e.target.value) > 0 && site.http2,
+                hsts: Number(e.target.value) > 0 && site.hsts,
               })
             }
           />
         </Field>
       </div>
       <div className="form-grid">
-        <Field label="请求体上限（MiB）" hint="默认 1 MiB，最大 1024 MiB，超限返回 HTTP 413。">
-          <input
-            required
-            type="number"
-            min={1}
-            max={1024}
-            value={site.maxBodyMiB || ''}
-            onChange={(e) => field('maxBodyMiB', Number(e.target.value))}
-          />
-        </Field>
+        <div className="stack">
+          <Field label="请求体上限（MiB）" hint="默认为 1 MiB，超限返回 HTTP 413。">
+            <input
+              required
+              type="number"
+              min={1}
+              max={1024}
+              value={site.maxBodyMiB === -1 ? '' : site.maxBodyMiB || ''}
+              disabled={site.maxBodyMiB === -1}
+              placeholder={site.maxBodyMiB === -1 ? '不限大小' : undefined}
+              onChange={(e) => field('maxBodyMiB', Number(e.target.value))}
+            />
+          </Field>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={site.maxBodyMiB === -1}
+              onChange={(e) => field('maxBodyMiB', e.target.checked ? -1 : 1)}
+            />
+            不限请求体大小
+          </label>
+        </div>
         <Field label="入口地址族">
           <select
             value={site.ipv6 ? 'dual' : 'v4'}
@@ -152,7 +156,12 @@ function SiteForm({
           value={site.certificateId || ''}
           required={site.httpsPort > 0}
           onChange={(e) =>
-            setSite({ ...site, certificateId: e.target.value, http2: !!e.target.value && site.http2 })
+            setSite({
+              ...site,
+              certificateId: e.target.value,
+              http2: !!e.target.value && site.http2,
+              hsts: !!e.target.value && site.hsts,
+            })
           }
         >
           <option value="">选择证书</option>
@@ -181,6 +190,26 @@ function SiteForm({
           HTTP 跳转 HTTPS
         </label>
       </div>
+      {site.redirectHttps && (
+        <Field label="HTTPS 跳转状态">
+          <select
+            value={site.redirectHttpsStatus || 308}
+            onChange={(e) => field('redirectHttpsStatus', Number(e.target.value))}
+          >
+            <option value={308}>308 · 永久重定向，保留请求方法</option>
+            <option value={301}>301 · 永久重定向</option>
+          </select>
+        </Field>
+      )}
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={!!site.hsts}
+          disabled={!site.httpsPort || !site.certificateId}
+          onChange={(e) => field('hsts', e.target.checked)}
+        />
+        启用 HSTS（一年，包含子域名和 preload 标记）
+      </label>
       <div className="stack">
         <label className="check">
           <input
@@ -199,10 +228,7 @@ function SiteForm({
         <h3>路由</h3>
         <Button
           onClick={() =>
-            field('routes', [
-              ...site.routes,
-              { path: '/', target: '', webSocket: false, timeoutSeconds: 60 },
-            ])
+            field('routes', [...site.routes, { path: '/', target: '', webSocket: false, timeoutSeconds: 60 }])
           }
         >
           添加路由
@@ -213,10 +239,7 @@ function SiteForm({
           {missing
             .map(
               (n) =>
-                n.name +
-                '（缺少 ' +
-                needs.filter((key) => !n.capabilities?.includes(key)).join('、') +
-                '）',
+                n.name + '（缺少 ' + needs.filter((key) => !n.capabilities?.includes(key)).join('、') + '）',
             )
             .join('；')}
           。可先保存草稿，发布前请升级或接入支持这些功能的 Worker。
@@ -250,16 +273,17 @@ function SiteForm({
   )
 }
 export default function Services() {
-  const [tab, setTab] = useState<'sites' | 'upstreams' | 'publish'>('sites'),
+  const [tab, setTab] = useState<'sites' | 'publish'>('sites'),
     [site, setSite] = useState<Site>(),
     [issue, setIssue] = useState<Site>(),
     [deployed, setDeployed] = useState(''),
     [workerFilter, setWorkerFilter] = useState(''),
-    [group, setGroup] = useState<Upstream>(),
+    [upstreamFilter, setUpstreamFilter] = useState(
+      () => new URLSearchParams(location.hash.split('?')[1]).get('upstream') || '',
+    ),
     [publish, setPublish] = useState(false),
     [search, setSearch] = useState(''),
-    [focus, setFocus] = useState(''),
-    [del, setDel] = useState<{ path: string; name: string }>()
+    [focus, setFocus] = useState('')
   const { data, error, loading, reload } = useResource(
     async (s) => {
       const [sites, groups, nodes, certs] = await Promise.all([
@@ -276,6 +300,7 @@ export default function Services() {
   const nodes = (data?.nodes || []).filter((n) => n.status !== 'retired'),
     services = data?.sites || [],
     upstreams = data?.groups || [],
+    filteredGroup = upstreams.find((u) => u.id === upstreamFilter),
     focused = nodes.find((n) => n.id === focus),
     selectedService = services.find((s) => s.id === deployed)
   return (
@@ -284,12 +309,8 @@ export default function Services() {
         <Refresh click={reload} loading={loading} />
         <Button onClick={() => setPublish(true)}>批量发布</Button>
         {tab !== 'publish' && (
-          <Button
-            type="primary"
-            icon={<IconPlus />}
-            onClick={() => (tab === 'sites' ? setSite(blankSite()) : setGroup(blankUpstream()))}
-          >
-            {tab === 'sites' ? '新建服务' : '新建上游组'}
+          <Button type="primary" icon={<IconPlus />} onClick={() => setSite(blankSite())}>
+            新建服务
           </Button>
         )}
       </Heading>
@@ -300,7 +321,6 @@ export default function Services() {
           onChange={setTab}
           items={[
             ['sites', '服务清单'],
-            ['upstreams', '上游组'],
             ['publish', '配置发布'],
           ]}
         />
@@ -322,6 +342,16 @@ export default function Services() {
               ))}
             </select>
           </label>
+          {upstreamFilter && (
+            <LinkButton
+              onClick={() => {
+                setUpstreamFilter('')
+                history.replaceState(null, '', '#services')
+              }}
+            >
+              引用 {filteredGroup?.name || '所选上游组'} · 清除筛选
+            </LinkButton>
+          )}
         </div>
       )}
       {tab === 'sites' ? (
@@ -342,6 +372,7 @@ export default function Services() {
             rows={services.filter(
               (s) =>
                 (!workerFilter || s.nodeIds?.includes(workerFilter)) &&
+                (!upstreamFilter || s.routes.some((r) => r.upstreamId === upstreamFilter)) &&
                 [s.name, ...s.domains].join(' ').toLowerCase().includes(search.toLowerCase()),
             )}
             empty="暂无匹配的服务"
@@ -358,9 +389,7 @@ export default function Services() {
               },
               {
                 title: '草稿状态',
-                cell: (s) => (
-                  <Chip tone={s.enabled ? 'good' : 'neutral'}>{s.enabled ? '启用' : '停用'}</Chip>
-                ),
+                cell: (s) => <Chip tone={s.enabled ? 'good' : 'neutral'}>{s.enabled ? '启用' : '停用'}</Chip>,
               },
               {
                 title: '监听端口',
@@ -436,49 +465,6 @@ export default function Services() {
             ]}
           />
         </Panel>
-      ) : tab === 'upstreams' ? (
-        <Panel title="负载均衡上游" flush>
-          <Grid
-            rows={upstreams.filter((u) => !workerFilter || usable(u, [workerFilter]))}
-            rowKey={(u) => u.id}
-            empty="暂无上游组"
-            columns={[
-              {
-                title: '上游组',
-                cell: (u) => <LinkButton onClick={() => setGroup(u)}>{u.name}</LinkButton>,
-              },
-              { title: '适用 Worker', cell: (u) => scopeLabel(u, nodes) },
-              { title: '算法', cell: (u) => algorithms[u.algorithm] || u.algorithm },
-              { title: '协议', cell: (u) => u.scheme || 'http' },
-              {
-                title: '后端地址',
-                cell: (u) => (
-                  <>
-                    {(u.servers || []).map((s) => s.address).join('、') || '按节点配置'}
-                    {Object.entries(u.nodeServers || {}).map(([id, rows]) => (
-                      <small key={id} className="subline">
-                        {nodeName(nodes, id)} · {rows.map((s) => s.address).join('、')}
-                      </small>
-                    ))}
-                  </>
-                ),
-              },
-              {
-                title: '操作',
-                cell: (u) => (
-                  <div className="actions">
-                    <LinkButton onClick={() => setGroup(u)}>编辑</LinkButton>
-                    <LinkButton
-                      onClick={() => setDel({ path: '/upstreams/' + ident(u.id), name: u.name })}
-                    >
-                      删除
-                    </LinkButton>
-                  </div>
-                ),
-              },
-            ]}
-          />
-        </Panel>
       ) : (
         <Panel title="逐节点发布状态" flush>
           <Grid
@@ -513,37 +499,13 @@ export default function Services() {
           saved={reload}
         />
       )}
-      {group && (
-        <UpstreamForm initial={group} nodes={nodes} close={() => setGroup(undefined)} saved={reload} />
-      )}
       {issue && (
-        <ServiceCertificate
-          site={issue}
-          nodes={nodes}
-          close={() => setIssue(undefined)}
-          saved={reload}
-        />
+        <ServiceCertificate site={issue} nodes={nodes} close={() => setIssue(undefined)} saved={reload} />
       )}
       {publish && (
         <PublishDialog nodes={nodes} preselected={[]} close={() => setPublish(false)} saved={reload} />
       )}
-      {focused && (
-        <NodeSheet node={focused} sites={services} saved={reload} close={() => setFocus('')} />
-      )}
-      {del && (
-        <FormDialog
-          title="删除配置"
-          close={() => setDel(undefined)}
-          ok="删除"
-          submit={async () => {
-            await request(del.path, 'DELETE')
-            setDel(undefined)
-            reload()
-          }}
-        >
-          <p>确认删除「{del.name}」？</p>
-        </FormDialog>
-      )}
+      {focused && <NodeSheet node={focused} sites={services} saved={reload} close={() => setFocus('')} />}
     </>
   )
 }

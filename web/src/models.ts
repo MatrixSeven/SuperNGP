@@ -46,6 +46,7 @@ export interface Route {
   index?: string
   spaFallback?: boolean
   sse?: boolean
+  cacheStatic?: boolean
   path: string
   target?: string
   upstreamId?: string
@@ -63,6 +64,8 @@ export interface Site {
   ipv6?: boolean
   maxBodyMiB?: number
   http2?: boolean
+  hsts?: boolean
+  redirectHttpsStatus?: number
   redirectHttps: boolean
   enabled: boolean
   routes: Route[]
@@ -82,6 +85,9 @@ export interface Upstream {
   algorithm: string
   scheme: string
   servers: Backend[]
+  keepalive?: number
+  keepaliveRequests?: number
+  keepaliveTimeoutSeconds?: number
 }
 export interface Cert {
   id: string

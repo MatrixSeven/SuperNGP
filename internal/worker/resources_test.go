@@ -39,15 +39,15 @@ func TestStaticPathAndRouteValidation(t *testing.T) {
 	} {
 		r := base
 		mutate(&r)
-		if e := routeBlock(&strings.Builder{}, r, nil, 0); e == nil {
+		if e := routeBlock(&strings.Builder{}, r, nil, 0, routePolicy{}); e == nil {
 			t.Errorf("invalid static route accepted: %+v", r)
 		}
 	}
 	var b strings.Builder
-	if err := routeBlock(&b, protocol.Route{Path: "/", Target: "http://server", SSE: true, WebSocket: true}, nil, 0); err == nil {
+	if err := routeBlock(&b, protocol.Route{Path: "/", Target: "http://server", SSE: true, WebSocket: true}, nil, 0, routePolicy{}); err == nil {
 		t.Fatal("mixed WebSocket+SSE accepted")
 	}
-	if err := routeBlock(&b, protocol.Route{Path: "/", Target: "http://server", SSE: true, TimeoutSeconds: 73}, nil, 0); err != nil || !strings.Contains(b.String(), "proxy_read_timeout 73s;") {
+	if err := routeBlock(&b, protocol.Route{Path: "/", Target: "http://server", SSE: true, TimeoutSeconds: 73}, nil, 0, routePolicy{}); err != nil || !strings.Contains(b.String(), "proxy_read_timeout 73s;") {
 		t.Fatal("explicit SSE timeout not preserved", err)
 	}
 	if !supportsHTTP2("nginx/1.25.1", "--with-http_v2_module") || supportsHTTP2("nginx/1.25.0", "--with-http_v2_module") || supportsHTTP2("nginx/1.30.8", "--with-http_v3_module") {

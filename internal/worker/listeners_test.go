@@ -46,7 +46,7 @@ func TestRuntimeLimitsAndLocalBindings(t *testing.T) {
 			t.Fatalf("invalid bind accepted %q", ip)
 		}
 	}
-	for _, n := range []int{-1, 1025} {
+	for _, n := range []int{-2, 1025} {
 		s.Sites[0].MaxBodyMiB = n
 		if _, err := Render(s, t.TempDir(), 8888, "test", false); err == nil {
 			t.Fatalf("invalid upload limit %d", n)

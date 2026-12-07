@@ -5,6 +5,7 @@ import {
   IconApps,
   IconBranch,
   IconCloudDownload,
+  IconCloud,
   IconCodeBlock,
   IconDashboard,
   IconDesktop,
@@ -20,6 +21,7 @@ import { ApiError, message, request } from './api'
 import { ErrorBox } from './ui'
 import Overview from './Overview'
 import Services from './Services'
+import Upstreams from './Upstreams'
 import Nodes from './Nodes'
 import Migrations from './Migrations'
 import Certificates from './Certificates'
@@ -32,6 +34,7 @@ import WechatLogin from './WechatLogin'
 const pages = [
   { id: 'overview', name: '运行总览', icon: IconDashboard, view: Overview, group: '工作空间' },
   { id: 'services', name: '服务与路由', icon: IconBranch, view: Services, group: '工作空间' },
+  { id: 'upstreams', name: '上游服务', icon: IconCloud, view: Upstreams, group: '工作空间' },
   { id: 'nodes', name: '机器与 Worker', icon: IconDesktop, view: Nodes, group: '工作空间' },
   { id: 'migrations', name: '节点迁移', icon: IconSwap, view: Migrations, group: '工作空间' },
   {

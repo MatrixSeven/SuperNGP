@@ -1,4 +1,5 @@
 import { Alert, Button, Drawer, Empty, Message, Modal, Table } from '@arco-design/web-react'
+import type { TableProps } from '@arco-design/web-react'
 import { IconCopy, IconRefresh } from '@arco-design/web-react/icon'
 import { cloneElement, isValidElement, useId, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
@@ -89,12 +90,14 @@ export function Grid<T extends object>({
   rowKey,
   empty = '暂无记录',
   loading,
+  rowSelection,
 }: {
   rows?: T[] | null
   columns: Column<T>[]
   rowKey: (row: T) => string
   empty?: string
   loading?: boolean
+  rowSelection?: TableProps<T>['rowSelection']
 }) {
   return (
     <div className="table-wrap">
@@ -109,6 +112,7 @@ export function Grid<T extends object>({
         }))}
         data={rows || []}
         loading={loading}
+        rowSelection={rowSelection}
         pagination={rows && rows.length > 15 ? { pageSize: 15, showTotal: true } : false}
         noDataElement={<Empty description={empty} />}
       />
@@ -136,15 +140,7 @@ export function Details({ items }: { items: [string, ReactNode][] }) {
     </dl>
   )
 }
-export function Sheet({
-  title,
-  close,
-  children,
-}: {
-  title: string
-  close: () => void
-  children: ReactNode
-}) {
+export function Sheet({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
   return (
     <Drawer title={title} visible width="min(740px, 100vw)" footer={null} onCancel={close} unmountOnExit>
       {children}
@@ -159,6 +155,8 @@ export function FormDialog({
   ok = '保存',
   disabled = false,
   wide = false,
+  drawer = false,
+  reset,
 }: {
   title: string
   close: () => void
@@ -167,6 +165,8 @@ export function FormDialog({
   disabled?: boolean
   ok?: string
   wide?: boolean
+  drawer?: boolean
+  reset?: () => void
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -184,30 +184,61 @@ export function FormDialog({
       setBusy(false)
     }
   }
+  const onCancel = () => {
+    if (!busy) close()
+  }
+  const footer = (
+    <div className="actions end">
+      {reset && (
+        <Button
+          className="form-reset"
+          disabled={busy}
+          onClick={() => {
+            setError('')
+            reset()
+          }}
+        >
+          重置
+        </Button>
+      )}
+      <Button disabled={busy} onClick={close}>
+        取消
+      </Button>
+      <Button type="primary" htmlType="submit" form={id} loading={busy} disabled={disabled}>
+        {ok}
+      </Button>
+    </div>
+  )
+  const form = (
+    <form id={id} onSubmit={onSubmit} className="form-stack">
+      <ErrorBox error={error} />
+      {children}
+    </form>
+  )
+  if (drawer)
+    return (
+      <Drawer
+        title={title}
+        visible
+        width="min(760px, 100vw)"
+        footer={footer}
+        onCancel={onCancel}
+        maskClosable={false}
+        unmountOnExit
+      >
+        {form}
+      </Drawer>
+    )
   return (
     <Modal
       title={title}
       visible
       style={{ width: wide ? 780 : 540, maxWidth: 'calc(100vw - 24px)' }}
-      onCancel={() => {
-        if (!busy) close()
-      }}
+      onCancel={onCancel}
       maskClosable={false}
-      footer={
-        <div className="actions end">
-          <Button disabled={busy} onClick={close}>
-            取消
-          </Button>
-          <Button type="primary" htmlType="submit" form={id} loading={busy} disabled={disabled}>
-            {ok}
-          </Button>
-        </div>
-      }
+      footer={footer}
     >
-      <form id={id} onSubmit={onSubmit} className="form-stack">
-        <ErrorBox error={error} />
-        {children}
-      </form>
+      {form}
     </Modal>
   )
 }
@@ -275,15 +306,7 @@ export function Copy({ value }: { value: string }) {
     </>
   )
 }
-export function KVCode({
-  label,
-  value,
-  children,
-}: {
-  label: string
-  value: string
-  children?: ReactNode
-}) {
+export function KVCode({ label, value, children }: { label: string; value: string; children?: ReactNode }) {
   return (
     <div className="code-box">
       <header>

@@ -40,6 +40,7 @@ type Runtime struct {
 	state                runtimeState
 	stub                 bool
 	http2                bool
+	upstreamKeepalive    bool
 	client               *http.Client
 	probeRequests        int64
 }
@@ -51,12 +52,20 @@ func newID() (string, error) {
 	}
 	return hex.EncodeToString(b[:]), nil
 }
-func supportsHTTP2(version, build string) bool {
-	var major, minor, patch int
-	if _, err := fmt.Sscanf(strings.TrimPrefix(version, "nginx/"), "%d.%d.%d", &major, &minor, &patch); err != nil {
+func nginxVersionAtLeast(version string, major, minor, patch int) bool {
+	family, number, _ := strings.Cut(version, "/")
+	if family != "nginx" && family != "openresty" {
 		return false
 	}
-	if major < 1 || major == 1 && (minor < 25 || minor == 25 && patch < 1) {
+	var a, b, c int
+	if _, err := fmt.Sscanf(number, "%d.%d.%d", &a, &b, &c); err != nil {
+		return false
+	}
+	return a > major || a == major && (b > minor || b == minor && c >= patch)
+}
+
+func supportsHTTP2(version, build string) bool {
+	if !nginxVersionAtLeast(version, 1, 25, 1) {
 		return false
 	}
 	for _, flag := range strings.Fields(build) {
@@ -67,7 +76,10 @@ func supportsHTTP2(version, build string) bool {
 	return false
 }
 func (r *Runtime) capabilities() []string {
-	features := []string{"static", "sse", protocol.HTTP01Capability, protocol.BodySizeCapability, protocol.RuntimeLimitsCapability, protocol.RouteTuningCapability, "revision-high-water"}
+	features := []string{"static", "sse", protocol.HTTP01Capability, protocol.BodySizeCapability, protocol.RuntimeLimitsCapability, protocol.RouteTuningCapability, protocol.HTTPPolicyCapability, "revision-high-water"}
+	if r.upstreamKeepalive {
+		features = append(features, protocol.UpstreamKeepaliveCapability)
+	}
 	if r.http2 {
 		features = append(features, "http2")
 	}
@@ -112,11 +124,13 @@ func openRuntime(dataDir, binary string) (*Runtime, error) {
 		return nil, fmt.Errorf("nginx -V: %w: %s", err, out)
 	}
 	line, _, _ := strings.Cut(string(out), "\n")
-	if !strings.HasPrefix(line, "nginx version: nginx/") {
+	version, ok := strings.CutPrefix(line, "nginx version: ")
+	if !ok || !nginxVersionAtLeast(version, 0, 0, 0) {
 		return nil, fmt.Errorf("unexpected nginx -V output: %s", line)
 	}
-	rt := &Runtime{Dir: dir, Binary: binary, Version: strings.TrimPrefix(line, "nginx version: "), stub: strings.Contains(string(out), "--with-http_stub_status_module"), client: &http.Client{Timeout: 750 * time.Millisecond, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: noRedirect}}
+	rt := &Runtime{Dir: dir, Binary: binary, Version: version, stub: strings.Contains(string(out), "--with-http_stub_status_module"), client: &http.Client{Timeout: 750 * time.Millisecond, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: noRedirect}}
 	rt.http2 = supportsHTTP2(rt.Version, string(out))
+	rt.upstreamKeepalive = nginxVersionAtLeast(rt.Version, 1, 15, 3) && !strings.Contains(string(out), "--without-http_upstream_keepalive_module")
 	file := filepath.Join(dir, "state.json")
 	if err := readJSON(file, &rt.state); err != nil {
 		if !errors.Is(err, os.ErrNotExist) {

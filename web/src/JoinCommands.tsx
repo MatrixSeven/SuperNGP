@@ -120,6 +120,7 @@ export function JoinCommands({
           )}
           <p className="hint">
             {instructions(os, mode)}
+            {os === 'linux' && mode !== 'rejoin' && ' Rocky、CentOS 等系统缺少 Nginx 时，会按本机架构安装。请使用 root 或具备免交互 sudo 的账户。'}
             {mode === 'background' && ' 收到首次心跳后，终端会提示安装完成。'}
           </p>
           <KVCode label={platform.label + ' 命令'} value={raw}>

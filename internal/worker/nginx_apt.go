@@ -23,8 +23,8 @@ func needsFreshIndex(message string) bool {
 	return false
 }
 
-func aptRun(ctx context.Context, apt, dir string, progress func(string), args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, apt, args...)
+func runPackageManager(ctx context.Context, manager, dir string, progress func(string), args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, manager, args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	cmd.WaitDelay = 2 * time.Second
@@ -46,7 +46,7 @@ func aptRun(ctx context.Context, apt, dir string, progress func(string), args ..
 			return strings.TrimSpace(string(res.out)), res.err
 		case <-t.C:
 			if progress != nil {
-				progress(fmt.Sprintf("正在等待 apt 软件源响应，已用 %s。", time.Since(start).Round(time.Second)))
+				progress(fmt.Sprintf("软件包操作仍在进行，已用 %s。", time.Since(start).Round(time.Second)))
 			}
 		}
 	}
@@ -101,7 +101,7 @@ func installDebNginx(ctx context.Context, dest string, progress func(string)) er
 			if err != nil {
 				return err
 			}
-			out, err := aptRun(ctx, apt, download, progress, append(options, "download", pkg)...)
+			out, err := runPackageManager(ctx, apt, download, progress, append(options, "download", pkg)...)
 			if err == nil {
 				files, _ := filepath.Glob(filepath.Join(download, pkg+"_*.deb"))
 				if len(files) != 1 {
@@ -125,7 +125,7 @@ func installDebNginx(ctx context.Context, dest string, progress func(string)) er
 			if progress != nil {
 				progress("软件包地址已失效或本机缺少索引，正在临时目录刷新签名索引，完成后重试一次。")
 			}
-			if out, err = aptRun(ctx, apt, dir, progress, append(options, "update")...); err != nil {
+			if out, err = runPackageManager(ctx, apt, dir, progress, append(options, "update")...); err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}

@@ -9,16 +9,18 @@ import (
 )
 
 const (
-	JoinPath                = "/api/worker/join"
-	RejoinPath              = "/api/worker/rejoin"
-	SyncPath                = "/api/worker/sync"
-	ReleasePath             = "/api/worker/releases/"
-	CertificatePath         = "/api/worker/certificates/"
-	HTTP01Capability        = "acme-http01"
-	IPv6Capability          = "ipv6"
-	BodySizeCapability      = "site-body-size"
-	RuntimeLimitsCapability = "runtime-limits"
-	RouteTuningCapability   = "route-tuning"
+	JoinPath                    = "/api/worker/join"
+	RejoinPath                  = "/api/worker/rejoin"
+	SyncPath                    = "/api/worker/sync"
+	ReleasePath                 = "/api/worker/releases/"
+	CertificatePath             = "/api/worker/certificates/"
+	HTTP01Capability            = "acme-http01"
+	IPv6Capability              = "ipv6"
+	BodySizeCapability          = "site-body-size"
+	RuntimeLimitsCapability     = "runtime-limits"
+	RouteTuningCapability       = "route-tuning"
+	UpstreamKeepaliveCapability = "upstream-keepalive"
+	HTTPPolicyCapability        = "site-http-policy"
 )
 
 type JoinRequest struct {
@@ -38,6 +40,7 @@ type JoinResponse struct {
 }
 
 type Route struct {
+	CacheStatic    bool              `json:"cacheStatic,omitempty"`
 	Path           string            `json:"path"`
 	Match          string            `json:"match,omitempty"` // prefix (default) or exact
 	Type           string            `json:"type,omitempty"`  // proxy (default) or static
@@ -69,22 +72,28 @@ type Upstream struct {
 	Scope       string                      `json:"scope,omitempty"` // shared (legacy default) or workers
 	NodeIDs     []string                    `json:"nodeIds,omitempty"`
 	NodeServers map[string][]UpstreamServer `json:"nodeServers,omitempty"`
+
+	Keepalive               int `json:"keepalive,omitempty"`
+	KeepaliveRequests       int `json:"keepaliveRequests,omitempty"`
+	KeepaliveTimeoutSeconds int `json:"keepaliveTimeoutSeconds,omitempty"`
 }
 
 type Site struct {
-	ID            string   `json:"id"`
-	Name          string   `json:"name"`
-	Domains       []string `json:"domains"`
-	HTTPPort      int      `json:"httpPort"`
-	HTTPSPort     int      `json:"httpsPort"`
-	HTTP2         bool     `json:"http2,omitempty"`
-	IPv6          bool     `json:"ipv6,omitempty"`
-	MaxBodyMiB    int      `json:"maxBodyMiB,omitempty"`
-	CertificateID string   `json:"certificateId,omitempty"`
-	RedirectHTTPS bool     `json:"redirectHttps"`
-	Enabled       bool     `json:"enabled"`
-	Routes        []Route  `json:"routes"`
-	NodeIDs       []string `json:"nodeIds,omitempty"`
+	HSTS                bool     `json:"hsts,omitempty"`
+	RedirectHTTPSStatus int      `json:"redirectHttpsStatus,omitempty"`
+	ID                  string   `json:"id"`
+	Name                string   `json:"name"`
+	Domains             []string `json:"domains"`
+	HTTPPort            int      `json:"httpPort"`
+	HTTPSPort           int      `json:"httpsPort"`
+	HTTP2               bool     `json:"http2,omitempty"`
+	IPv6                bool     `json:"ipv6,omitempty"`
+	MaxBodyMiB          int      `json:"maxBodyMiB,omitempty"`
+	CertificateID       string   `json:"certificateId,omitempty"`
+	RedirectHTTPS       bool     `json:"redirectHttps"`
+	Enabled             bool     `json:"enabled"`
+	Routes              []Route  `json:"routes"`
+	NodeIDs             []string `json:"nodeIds,omitempty"`
 }
 
 type Certificate struct {

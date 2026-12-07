@@ -29,7 +29,19 @@ func nginxPackage(goos, arch string, release []byte) string {
 	if goos != "linux" {
 		return ""
 	}
-	var distro, version string
+	distro := parseLinuxRelease(release)
+	if distro.id == "debian" && distro.version == "13" {
+		return "debian-13-" + arch + ".deb"
+	}
+	return ""
+}
+
+type linuxRelease struct {
+	id, like, version string
+}
+
+func parseLinuxRelease(release []byte) linuxRelease {
+	var info linuxRelease
 	for _, line := range strings.Split(string(release), "\n") {
 		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
 		if !ok {
@@ -40,15 +52,14 @@ func nginxPackage(goos, arch string, release []byte) string {
 		}
 		switch k {
 		case "ID":
-			distro = v
+			info.id = v
+		case "ID_LIKE":
+			info.like = v
 		case "VERSION_ID":
-			version = v
+			info.version = v
 		}
 	}
-	if distro == "debian" && version == "13" {
-		return "debian-13-" + arch + ".deb"
-	}
-	return ""
+	return info
 }
 
 func copyNginxPackage(res *http.Response, w io.Writer, expected string) (int64, error) {

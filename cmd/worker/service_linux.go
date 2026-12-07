@@ -141,19 +141,23 @@ func installSystemd(ctx context.Context, dir, exe, name string) error {
 	if _, err := systemctl(ctx, "daemon-reload"); err != nil {
 		return err
 	}
-	source, err := systemctl(ctx, "show", name, "-p", "FragmentPath", "--value")
+	source, err := systemctl(ctx, "show", name, "-p", "FragmentPath")
 	if err != nil {
 		return err
 	}
+	source = strings.TrimPrefix(source, "FragmentPath=")
 	if source != path {
 		return fmt.Errorf("systemd 未加载本次服务文件 %s（实际为 %s）", path, source)
 	}
-	if _, err := systemctl(ctx, "enable", "--now", name); err != nil {
+	if _, err := systemctl(ctx, "enable", name); err != nil {
+		return err
+	}
+	if _, err := systemctl(ctx, "start", name); err != nil {
 		return err
 	}
 	if os.Geteuid() != 0 {
-		out, err := exec.CommandContext(ctx, "loginctl", "show-user", strconv.Itoa(os.Geteuid()), "--property=Linger", "--value").Output()
-		if err != nil || strings.TrimSpace(string(out)) != "yes" {
+		out, err := exec.CommandContext(ctx, "loginctl", "show-user", strconv.Itoa(os.Geteuid()), "--property=Linger").Output()
+		if err != nil || strings.TrimSpace(string(out)) != "Linger=yes" {
 			fmt.Fprintf(os.Stderr, "当前使用 systemd 用户服务。登录前开机自启及注销后运行，需要管理员执行 loginctl enable-linger %d。\n", os.Geteuid())
 		}
 	}

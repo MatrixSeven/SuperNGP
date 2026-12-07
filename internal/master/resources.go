@@ -148,7 +148,7 @@ func validateUpstreamDraft(db queryer, u protocol.Upstream) error {
 		check := u
 		check.Scope, check.NodeIDs, check.NodeServers = "", nil, nil
 		check.Servers = servers
-		_, err := validateRendered(protocol.Snapshot{Upstreams: []protocol.Upstream{check}})
+		_, err := renderUpstreamConfig(check)
 		return err
 	}
 	if len(u.Servers) > 0 {
@@ -192,6 +192,11 @@ func validateUpstreamDraft(db queryer, u protocol.Upstream) error {
 	return nil
 }
 func checkCapabilities(n Node, snap protocol.Snapshot) error {
+	for _, u := range snap.Upstreams {
+		if u.Keepalive > 0 && !slices.Contains(n.Capabilities, protocol.UpstreamKeepaliveCapability) {
+			return problem(409, "Worker %s 未报告 %s 能力，无法应用上游 %s 的 Keepalive 配置", n.Name, protocol.UpstreamKeepaliveCapability, u.Name)
+		}
+	}
 	if err := checkRuntimeCapabilities(n, snap); err != nil {
 		return err
 	}
@@ -205,10 +210,16 @@ func checkCapabilities(n Node, snap protocol.Snapshot) error {
 			}
 			return nil
 		}
+		if err := check(site.HSTS || site.MaxBodyMiB == -1 || site.RedirectHTTPS && site.RedirectHTTPSStatus == 301, protocol.HTTPPolicyCapability); err != nil {
+			return err
+		}
 		if err := check(site.HTTP2, "http2"); err != nil {
 			return err
 		}
 		for _, r := range site.Routes {
+			if err := check(r.CacheStatic, protocol.HTTPPolicyCapability); err != nil {
+				return err
+			}
 			if err := check(r.Match == "exact" || r.ProxyHost != "", protocol.RouteTuningCapability); err != nil {
 				return err
 			}

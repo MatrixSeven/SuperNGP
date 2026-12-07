@@ -36,7 +36,7 @@ Master 可用专用的应用接入微信扫码与微信内授权。为 Master �
 ## 登记 Worker
 
 1. 在「机器与 Worker」手动添加节点。接入弹窗按 Bash 和 PowerShell 提供命令。默认命令显示下载进度，注册后安装后台服务，并等到 Master 确认心跳再返回。可选择「前台调试」观察进程输出。接入口令成功登记后即失效。
-2. Worker 优先使用已有 Nginx，也可传 `--nginx /absolute/path/to/nginx`。缺少 Nginx 时，适配的系统优先从 HTTPS Master 获取已上架的包，校验后只解压所需文件。接入窗口同时提供包的下载入口。其他 Debian/Ubuntu 可使用 apt，Windows 可以下载官方 ZIP。端口权限需要与本机服务账号匹配。
+2. Worker 优先使用已有 Nginx，也可传 `--nginx /absolute/path/to/nginx`。缺少 Nginx 时，适配的系统优先从 HTTPS Master 获取已上架的包，校验后只解压所需文件。接入窗口同时提供包的下载入口。其他 Debian/Ubuntu 可使用 APT。Rocky、CentOS Stream 等 RPM 系使用本机 dnf/yum 签名源安装对应的 Nginx 包。Windows 可以下载官方 ZIP。端口权限需要与本机服务账号匹配。
 3. Linux 在 root Shell 安装系统级 systemd 服务，普通账户需要可用的用户 systemd 及 lingering。Windows 请用管理员 PowerShell。手动加入时也可先 `join --register-only`，再执行 `worker install-service --data-dir <dir> --wait-online=45s`。若已注册而服务启动失败，可在原目录重试。Linux 多实例可用 `--bind-ip <IPv4>` 指定各自的监听地址，并准备独立的数据目录和服务配置。
 4. 进入「服务与路由」添加站点、绑定 Worker，再发布。以节点页的已生效版本和站点请求结果确认。已发布站点在 Master 离线时可以继续服务，Worker 冷启动从本地已有配置恢复。
 

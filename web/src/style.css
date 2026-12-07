@@ -890,6 +890,46 @@ pre {
 .backend-row .link-button {
   margin-bottom: 7px;
 }
+.upstream-toolbar {
+  margin: 0;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+}
+.upstream-toolbar input[type="search"] {
+  width: min(285px, 100%);
+}
+.upstream-bulk {
+  margin-inline-start: auto;
+}
+.upstream-addresses {
+  display: grid;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+.upstream-delete-list {
+  max-height: 15rem;
+  margin-block: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.upstream-advanced > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.upstream-keepalive {
+  margin-block: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.form-reset {
+  margin-inline-end: auto;
+}
+.nginx-preview-line {
+  display: block;
+}
+.nginx-preview-line strong {
+  color: var(--teal);
+  font-weight: 600;
+}
 .static-path {
   display: flex;
   align-items: end;
@@ -904,6 +944,9 @@ pre {
 @media (max-width: 600px) {
   .backend-row {
     grid-template-columns: minmax(0, 2fr) minmax(60px, 1fr);
+  }
+  .upstream-keepalive {
+    grid-template-columns: 1fr;
   }
 }
 .wechat-entry,
