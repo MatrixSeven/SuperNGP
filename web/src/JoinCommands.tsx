@@ -1,10 +1,11 @@
-import { useId, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { Button, Modal } from '@arco-design/web-react'
 import hljs from 'highlight.js/lib/core'
 import bash from 'highlight.js/lib/languages/bash'
 import powershell from 'highlight.js/lib/languages/powershell'
-import type { Join } from './models'
+import { request } from './api'
+import type { Join, NodeRow } from './models'
 import { KVCode, Segments } from './ui'
 
 hljs.registerLanguage('bash', bash)
@@ -49,6 +50,27 @@ export function JoinCommands({
   const install = os === 'linux' ? info.linux_command : info.windows_command
   const packages = nginxPackages[os].filter((pkg) => info.nginx_packages?.includes(pkg.file))
   const [selected, setSelected] = useState<Mode>()
+  const [liveNode, setLiveNode] = useState<NodeRow>()
+  useEffect(() => {
+    const controller = new AbortController()
+    let timer: number | undefined
+    async function poll() {
+      try {
+        const list = await request<NodeRow[]>('/nodes', 'GET', undefined, controller.signal)
+        const found = list.find((n) => n.id === info.id)
+        if (found) setLiveNode(found)
+        if (found?.status === 'online') return
+      } catch {
+        // Ignore transient poll errors while waiting for join
+      }
+      if (!controller.signal.aborted) timer = window.setTimeout(poll, 3000)
+    }
+    void poll()
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [info.id])
   const commands: { mode: Mode; label: string; raw: string }[] = []
   if (rejoin) commands.push({ mode: 'rejoin', label: '原目录重新接入', raw: rejoin })
   if (foreground) commands.push({ mode: 'background', label: '后台守护', raw: install })
@@ -149,6 +171,25 @@ export function JoinCommands({
           <p className="hint">
             接入令牌仅可使用一次，有效期 {info.expiresInHours} 小时。在节点详情可查看最近心跳与运行版本。
           </p>
+          <div className={'join-live' + (liveNode?.status === 'online' ? ' online' : '')}>
+            <span>
+              {liveNode?.status === 'online'
+                ? `✓ ${liveNode.name} 已上线（${[liveNode.os, liveNode.arch].filter(Boolean).join('/') || '未知平台'}${liveNode.nginxVersion ? ' · Nginx ' + liveNode.nginxVersion : ''}）`
+                : '正在等待目标机器执行命令并回报首次心跳…'}
+            </span>
+            {liveNode?.status === 'online' && (
+              <Button
+                size="mini"
+                type="primary"
+                onClick={() => {
+                  close()
+                  location.hash = '#services'
+                }}
+              >
+                去配置服务 →
+              </Button>
+            )}
+          </div>
         </div>
       </div>
     </Modal>

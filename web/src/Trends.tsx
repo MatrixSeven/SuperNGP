@@ -1,238 +1,291 @@
 import { useState } from 'react'
 import { fmt, ident, request, time, useResource } from './api'
-import type { Metric, NodeRow, Site } from './models'
-import { ErrorBox, Panel } from './ui'
+import { bytes } from './models'
+import type { NodeRow, Site } from './models'
+import { ErrorBox, Panel, Segments } from './ui'
 
 type Range = '1h' | '24h' | '7d' | '30d' | '90d'
-type Series = 'qps' | 'requests' | 'e4' | 'e5' | 'latency' | 'bytes' | 'cpu' | 'mem' | 'connections'
-const metricNames: Record<Series, string> = {
-  qps: 'QPS（请求 / 秒）',
-  requests: '请求量',
-  e4: '4xx 请求',
-  e5: '5xx 请求',
-  latency: '平均延时（ms）',
-  bytes: '响应流量（字节）',
-  cpu: 'CPU 使用率（%）',
-  mem: '内存使用率（%）',
-  connections: '连接数',
+type Group = 'cluster' | 'node' | 'machine' | 'service'
+
+interface SeriesPoint {
+  t: number
+  qps: number
+  requests: number
+  errors4xx: number
+  errors5xx: number
+  avgLatencyMs: number
+  bytes: number
+  cpuPercent: number
+  memoryPercent: number
+  connections: number
 }
-type Point = { t: number; value: number }
-function Chart({ points, kind }: { points: Point[]; kind: Series }) {
-  if (!points.length)
+
+interface LineDef {
+  label: string
+  color: string
+  get: (p: SeriesPoint) => number
+  format: (v: number) => string
+}
+
+function formatAxis(v: number, unit: 'num' | 'bytes' | 'ms' | 'pct') {
+  if (unit === 'bytes') return bytes(v)
+  if (unit === 'pct') return fmt(v, 0) + '%'
+  if (unit === 'ms') return fmt(v, 0) + 'ms'
+  if (v >= 1000000) return (v / 1000000).toFixed(1) + 'M'
+  if (v >= 1000) return (v / 1000).toFixed(1) + 'k'
+  return fmt(v, v < 10 ? 1 : 0)
+}
+
+function InteractiveChart({
+  title,
+  summary,
+  points,
+  lines,
+  unit = 'num',
+  height = 155,
+}: {
+  title: string
+  summary: string
+  points: SeriesPoint[]
+  lines: LineDef[]
+  unit?: 'num' | 'bytes' | 'ms' | 'pct'
+  height?: number
+}) {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null)
+  const w = 640
+  const h = height
+  const padL = 52
+  const padR = 14
+  const padT = 14
+  const padB = 20
+  const plotW = w - padL - padR
+  const plotH = h - padT - padB
+
+  if (!points.length) {
     return (
-      <div className="chart-empty">
-        <span>此时间范围暂无可用采样</span>
+      <div className="mini-chart-card">
+        <div className="mini-chart-head">
+          <strong>{title}</strong>
+          <span>—</span>
+        </div>
+        <div className="chart-empty" style={{ height: height - 20 }}>
+          <span>此时间范围暂无可用采样</span>
+        </div>
       </div>
     )
-  const max = Math.max(1, ...points.map((p) => p.value)),
-    start = points[0].t,
-    end = points[points.length - 1].t
-  const pos = points.map((p) => ({
-    x: start === end ? 365 : 44 + (650 * (p.t - start)) / (end - start),
-    y: 160 - (138 * p.value) / max,
-    ...p,
-  }))
-  // Keep the highest value in each horizontal pixel bucket so busy spikes stay visible.
-  const display = pos.filter(
-    (p, i) =>
-      i === 0 ||
-      i === pos.length - 1 ||
-      Math.floor(p.x) !== Math.floor(pos[i - 1].x) ||
-      p.value > pos[i - 1].value,
-  )
-  const line = display.map((p) => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ')
+  }
+
+  const allVals = points.flatMap((p) => lines.map((l) => l.get(p)))
+  const maxVal = Math.max(unit === 'pct' ? 10 : 1, ...allVals)
+  const start = points[0].t
+  const end = points[points.length - 1].t
+  const xOf = (t: number) => (start === end ? padL + plotW / 2 : padL + (plotW * (t - start)) / (end - start))
+  const yOf = (v: number) => padT + plotH - (plotH * v) / maxVal
+
+  const activePoint = hoverIdx != null ? points[hoverIdx] : null
+  const activeX = activePoint ? xOf(activePoint.t) : 0
+  const tooltipRight = activePoint ? activeX > w * 0.58 : false
+
   return (
-    <>
-      <svg
-        className="chart"
-        viewBox="0 0 710 180"
-        role="img"
-        aria-label={metricNames[kind] + '趋势'}
-        preserveAspectRatio="none"
-      >
-        <defs>
-          <linearGradient id="chartwash" x1="0" y1="0" x2="0" y2="1">
-            <stop stopColor="#49a894" stopOpacity=".26" />
-            <stop offset="1" stopColor="#49a894" stopOpacity=".02" />
-          </linearGradient>
-        </defs>
-        {[0, 1, 2, 3].map((i) => (
-          <g key={i}>
-            <line
-              x1="44"
-              x2="695"
-              y1={160 - 46 * i}
-              y2={160 - 46 * i}
-              stroke="#e3e9eb"
-              strokeDasharray="3 4"
-            />
-            <text x="36" y={164 - 46 * i} textAnchor="end" fontSize="10" fill="#74838e">
-              {fmt((max * i) / 3, 1)}
-            </text>
-          </g>
-        ))}
-        <polygon
-          fill="url(#chartwash)"
-          points={pos[0].x + ',160 ' + line + ' ' + pos[pos.length - 1].x + ',160'}
-        />
-        <polyline
-          fill="none"
-          stroke="#278b79"
-          strokeWidth="2"
-          vectorEffect="non-scaling-stroke"
-          points={line}
-        />
-        {pos.length === 1 && <circle cx={pos[0].x} cy={pos[0].y} r="3" fill="#278b79" />}
-      </svg>
+    <div className="mini-chart-card">
+      <div className="mini-chart-head">
+        <strong>{title}</strong>
+        <span>{summary}</span>
+      </div>
+      <div className="chart-wrap">
+        <svg
+          className="chart"
+          style={{ height }}
+          viewBox={`0 0 ${w} ${h}`}
+          role="img"
+          aria-label={title}
+          onMouseLeave={() => setHoverIdx(null)}
+          onMouseMove={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect()
+            const relX = ((e.clientX - rect.left) / rect.width) * w
+            if (relX < padL || relX > w - padR) {
+              setHoverIdx(null)
+              return
+            }
+            const ratio = (relX - padL) / plotW
+            const targetT = start + ratio * (end - start)
+            let best = 0
+            let bestDist = Infinity
+            for (let i = 0; i < points.length; i++) {
+              const dist = Math.abs(points[i].t - targetT)
+              if (dist < bestDist) {
+                bestDist = dist
+                best = i
+              }
+            }
+            setHoverIdx(best)
+          }}
+        >
+          {[0, 1, 2, 3].map((i) => {
+            const y = padT + (plotH * (3 - i)) / 3
+            return (
+              <g key={i}>
+                <line
+                  x1={padL}
+                  x2={w - padR}
+                  y1={y}
+                  y2={y}
+                  stroke="#e6ecef"
+                  strokeDasharray={i === 0 ? undefined : '3 4'}
+                />
+                <text x={padL - 7} y={y + 3} textAnchor="end" fontSize="10" fill="#778793">
+                  {formatAxis((maxVal * i) / 3, unit)}
+                </text>
+              </g>
+            )
+          })}
+
+          {lines.map((line, li) => {
+            const coords = points.map((p) => `${xOf(p.t).toFixed(1)},${yOf(line.get(p)).toFixed(1)}`).join(' ')
+            return (
+              <g key={line.label}>
+                {li === 0 && points.length > 1 && (
+                  <polygon
+                    fill={line.color}
+                    fillOpacity="0.11"
+                    points={`${xOf(points[0].t).toFixed(1)},${padT + plotH} ${coords} ${xOf(points[points.length - 1].t).toFixed(1)},${padT + plotH}`}
+                  />
+                )}
+                <polyline
+                  fill="none"
+                  stroke={line.color}
+                  strokeWidth="2"
+                  strokeLinejoin="round"
+                  vectorEffect="non-scaling-stroke"
+                  points={coords}
+                />
+              </g>
+            )
+          })}
+
+          {activePoint && (
+            <g>
+              <line
+                x1={activeX}
+                x2={activeX}
+                y1={padT}
+                y2={padT + plotH}
+                stroke="#8aa0ad"
+                strokeDasharray="2 2"
+              />
+              {lines.map((line) => (
+                <circle
+                  key={line.label}
+                  cx={activeX}
+                  cy={yOf(line.get(activePoint))}
+                  r="3.5"
+                  fill={line.color}
+                  stroke="#fff"
+                  strokeWidth="1.5"
+                />
+              ))}
+            </g>
+          )}
+        </svg>
+
+        {activePoint && (
+          <div
+            className="chart-tooltip"
+            style={tooltipRight ? { right: '16px' } : { left: '58px' }}
+          >
+            <div>{time(activePoint.t)}</div>
+            {lines.map((line) => (
+              <div key={line.label}>
+                {line.label}：<b>{line.format(line.get(activePoint))}</b>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       <div className="chart-labels">
         <span>{time(start)}</span>
         <span>{time(end)}</span>
       </div>
-    </>
+      {lines.length > 1 && (
+        <div className="chart-legend">
+          {lines.map((l) => (
+            <span key={l.label} className="chart-legend-item">
+              <i className="chart-swatch" style={{ background: l.color }} />
+              {l.label}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
   )
 }
 
-type Group = 'node' | 'machine' | 'service'
 const machine = (n: NodeRow) => n.hostname || n.address || n.id
-const duration = { '1h': 3600, '24h': 86400, '7d': 604800, '30d': 2592000, '90d': 7776000 }
-
-function series(histories: Metric[][], range: Range, kind: Series, service: string): Point[] {
-  const buckets = new Map<number, { total: number; weight: number; time: number }>()
-  const step = (duration[range] * 1000) / 600
-  for (const history of histories) {
-    for (let i = 0; i < history.length; i++) {
-      const sample = history[i],
-        end = Date.parse(sample.time)
-      if (!Number.isFinite(end)) continue
-      const sites = (sample.sites || []).filter((s) => !service || s.siteId === service)
-      if (service && !sites.length) continue
-      const logged = sites.reduce((a, s) => a + s.requests, 0),
-        count = service ? logged : sample.requests
-      let value = 0,
-        weight = 1
-      switch (kind) {
-        case 'requests':
-          value = count
-          break
-        case 'qps': {
-          const seconds = i ? (end - Date.parse(history[i - 1].time)) / 1000 : 0
-          if (seconds <= 0) continue
-          value = count / seconds
-          break
-        }
-        case 'e4':
-          value = sites.reduce((a, s) => a + s.errors4xx, 0)
-          break
-        case 'e5':
-          value = sites.reduce((a, s) => a + s.errors5xx, 0)
-          break
-        case 'latency':
-          value = sites.reduce((a, s) => a + s.sumLatencyMs, 0)
-          weight = logged
-          if (!weight) continue
-          break
-        case 'bytes':
-          value = sites.reduce((a, s) => a + s.bytes, 0)
-          break
-        case 'cpu':
-          value = sample.cpuPercent
-          break
-        case 'mem':
-          value = sample.memoryPercent
-          break
-        case 'connections':
-          value = sample.connections
-          break
-      }
-      const k = Math.floor(end / step),
-        bucket = buckets.get(k) || { total: 0, weight: 0, time: end }
-      bucket.total += value
-      bucket.weight += weight
-      bucket.time = Math.max(bucket.time, end)
-      buckets.set(k, bucket)
-    }
-  }
-  return Array.from(buckets.values())
-    .sort((a, b) => a.time - b.time)
-    .map((b) => ({
-      t: b.time,
-      value: ['cpu', 'mem', 'latency'].includes(kind) ? b.total / b.weight : b.total,
-    }))
-}
 
 export default function Trends({
   nodes,
   sites,
   range,
-  setRange,
   epoch,
 }: {
   nodes: NodeRow[]
   sites: Site[]
   range: Range
-  setRange: (r: Range) => void
   epoch: number
 }) {
-  const [group, setGroup] = useState<Group>('node'),
-    [id, setId] = useState(''),
-    [kind, setKind] = useState<Series>('qps')
-  const choices =
+  const [group, setGroup] = useState<Group>('cluster')
+  const [id, setId] = useState('')
+  const [viewMode, setViewMode] = useState<'golden' | 'resource'>('golden')
+
+  const choices: [string, string][] =
     group === 'service'
       ? sites.map((s) => [s.id, s.name])
       : group === 'machine'
-        ? [...new Set(nodes.map(machine))].map((id) => [id, id])
-        : [...nodes]
-            .sort((a, b) => Number(b.status === 'online') - Number(a.status === 'online'))
-            .map((n) => [n.id, n.name])
-  const chosen = choices.find(([k]) => k === id)?.[0] || choices[0]?.[0] || ''
-  // Services can move between Workers within the selected period, so include their former hosts.
-  const ids = (
-    !chosen
-      ? []
-      : group === 'service'
-        ? nodes
-        : group === 'machine'
-          ? nodes.filter((n) => machine(n) === chosen)
-          : nodes.filter((n) => n.id === chosen)
-  )
-    .map((n) => n.id)
-    .sort()
+        ? [...new Set(nodes.map(machine))].map((m) => [m, m])
+        : group === 'node'
+          ? [...nodes]
+              .sort((a, b) => Number(b.status === 'online') - Number(a.status === 'online'))
+              .map((n) => [n.id, n.name])
+          : []
+
+  const chosen = group === 'cluster' ? '' : choices.find(([k]) => k === id)?.[0] || choices[0]?.[0] || ''
+
   const query = useResource(
-    async (signal) => {
-      const out: Metric[][] = []
-      for (let i = 0; i < ids.length; i += 4)
-        out.push(
-          ...(await Promise.all(
-            ids
-              .slice(i, i + 4)
-              .map((id) =>
-                request<Metric[]>(
-                  '/nodes/' + ident(id) + '/metrics?range=' + range,
-                  'GET',
-                  undefined,
-                  signal,
-                ),
-              ),
-          )),
-        )
-      return out
+    (signal) => {
+      const params = new URLSearchParams({ range, group })
+      if (chosen) params.set('id', chosen)
+      return request<SeriesPoint[]>('/metrics/series?' + params.toString(), 'GET', undefined, signal)
     },
-    [ids.join(','), range, epoch],
+    [range, group, chosen, epoch],
     10000,
   )
-  const chartKind =
-    group === 'service' && ['cpu', 'mem', 'connections'].includes(kind) ? 'requests' : kind
+
+  const points = query.data || []
+  const totalReqs = points.reduce((s, p) => s + p.requests, 0)
+  const total4xx = points.reduce((s, p) => s + p.errors4xx, 0)
+  const total5xx = points.reduce((s, p) => s + p.errors5xx, 0)
+  const totalBytes = points.reduce((s, p) => s + p.bytes, 0)
+  const peakQps = points.length ? Math.max(...points.map((p) => p.qps)) : 0
+  const avgLat = points.length
+    ? points.reduce((s, p) => s + p.avgLatencyMs, 0) / Math.max(1, points.filter((p) => p.avgLatencyMs > 0).length)
+    : 0
+  const last = points[points.length - 1]
+
   return (
     <Panel
-      title="负载趋势"
+      title="黄金信号与负载趋势"
       tools={
-        <select aria-label="时间范围" value={range} onChange={(e) => setRange(e.target.value as Range)}>
-          <option value="1h">近 1 小时</option>
-          <option value="24h">近 24 小时</option>
-          <option value="7d">近 7 天</option>
-          <option value="30d">近 30 天</option>
-          <option value="90d">近 90 天</option>
-        </select>
+        group !== 'service' ? (
+          <Segments
+            value={viewMode}
+            onChange={setViewMode}
+            items={[
+              ['golden', '流量与错误'],
+              ['resource', '系统资源'],
+            ]}
+          />
+        ) : undefined
       }
     >
       <div className="toolbar">
@@ -240,41 +293,133 @@ export default function Trends({
           aria-label="趋势维度"
           value={group}
           onChange={(e) => {
-            setGroup(e.target.value as Group)
+            const next = e.target.value as Group
+            setGroup(next)
             setId('')
+            if (next === 'service') setViewMode('golden')
           }}
         >
-          <option value="node">Worker</option>
-          <option value="machine">机器</option>
-          <option value="service">服务</option>
+          <option value="cluster">全集群汇总</option>
+          <option value="node">按 Worker</option>
+          <option value="machine">按机器</option>
+          <option value="service">按服务</option>
         </select>
-        <select aria-label="趋势对象" value={chosen} onChange={(e) => setId(e.target.value)}>
-          {!choices.length && <option value="">暂无数据源</option>}
-          {choices.map(([id, name]) => (
-            <option key={id} value={id}>
-              {name}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="趋势指标"
-          value={chartKind}
-          onChange={(e) => setKind(e.target.value as Series)}
-        >
-          {Object.entries(metricNames)
-            .filter(([id]) => group !== 'service' || !['cpu', 'mem', 'connections'].includes(id))
-            .map(([id, label]) => (
-              <option key={id} value={id}>
-                {label}
+        {group !== 'cluster' && (
+          <select aria-label="趋势对象" value={chosen} onChange={(e) => setId(e.target.value)}>
+            {!choices.length && <option value="">暂无对象</option>}
+            {choices.map(([k, name]) => (
+              <option key={k} value={k}>
+                {name}
               </option>
             ))}
-        </select>
+          </select>
+        )}
+        <span className="hint push-right">
+          {points.length ? `累计 ${fmt(totalReqs)} 请求 · 峰值 ${fmt(peakQps, 2)} req/s` : '悬停图表可查看精确数值'}
+        </span>
       </div>
       <ErrorBox error={query.error} />
-      <Chart
-        points={series(query.data || [], range, chartKind, group === 'service' ? chosen : '')}
-        kind={chartKind}
-      />
+
+      {viewMode === 'golden' || group === 'service' ? (
+        <div className="trends-grid">
+          <InteractiveChart
+            title="请求速率（QPS）"
+            summary={points.length ? `峰值 ${fmt(peakQps, 2)} /s` : '—'}
+            points={points}
+            lines={[
+              {
+                label: 'QPS',
+                color: '#1b7f72',
+                get: (p) => p.qps,
+                format: (v) => fmt(v, 2) + ' req/s',
+              },
+            ]}
+          />
+          <InteractiveChart
+            title="错误分布（4xx / 5xx）"
+            summary={points.length ? `${fmt(total4xx)} / ${fmt(total5xx)}` : '—'}
+            points={points}
+            lines={[
+              {
+                label: '5xx 服务端错误',
+                color: '#d64e3d',
+                get: (p) => p.errors5xx,
+                format: (v) => fmt(v) + ' 次',
+              },
+              {
+                label: '4xx 客户端错误',
+                color: '#e09a2b',
+                get: (p) => p.errors4xx,
+                format: (v) => fmt(v) + ' 次',
+              },
+            ]}
+          />
+          <InteractiveChart
+            title="平均响应延时"
+            summary={avgLat > 0 ? `${fmt(avgLat, 1)} ms` : '—'}
+            points={points}
+            unit="ms"
+            lines={[
+              {
+                label: '平均延时',
+                color: '#3f78b5',
+                get: (p) => p.avgLatencyMs,
+                format: (v) => fmt(v, 1) + ' ms',
+              },
+            ]}
+          />
+          <InteractiveChart
+            title="响应流量"
+            summary={points.length ? bytes(totalBytes) : '—'}
+            points={points}
+            unit="bytes"
+            lines={[
+              {
+                label: '响应字节',
+                color: '#5a6bc2',
+                get: (p) => p.bytes,
+                format: (v) => bytes(v),
+              },
+            ]}
+          />
+        </div>
+      ) : (
+        <div className="trends-grid">
+          <InteractiveChart
+            title="CPU 与内存使用率"
+            summary={last ? `${fmt(last.cpuPercent, 1)}% / ${fmt(last.memoryPercent, 1)}%` : '—'}
+            points={points}
+            unit="pct"
+            lines={[
+              {
+                label: 'CPU',
+                color: '#1b7f72',
+                get: (p) => p.cpuPercent,
+                format: (v) => fmt(v, 1) + '%',
+              },
+              {
+                label: '内存',
+                color: '#4a89c7',
+                get: (p) => p.memoryPercent,
+                format: (v) => fmt(v, 1) + '%',
+              },
+            ]}
+          />
+          <InteractiveChart
+            title="活跃连接数"
+            summary={last ? fmt(last.connections) : '—'}
+            points={points}
+            lines={[
+              {
+                label: '活跃连接',
+                color: '#d17b2c',
+                get: (p) => p.connections,
+                format: (v) => fmt(v) + ' 连接',
+              },
+            ]}
+          />
+        </div>
+      )}
     </Panel>
   )
 }

@@ -1,21 +1,46 @@
+import { useEffect, useState } from 'react'
 import { Button } from '@arco-design/web-react'
 import { IconPlus } from '@arco-design/web-react/icon'
-import { useState } from 'react'
 import { request, time, useResource } from './api'
 import { ErrorBox, Grid, Heading, LinkButton, Panel, Refresh, Segments } from './ui'
-import { HistorySettings } from './node-recovery'
 import { JoinCommands } from './JoinCommands'
 import { NodeForm, NodeSheet, NodeStatus, Revisions } from './node-ui'
+import Migrations from './Migrations'
+import Releases from './Releases'
 import type { Join, NodeRow, Site } from './models'
 
+type NodeTab = 'list' | 'migrations' | 'releases'
+type StatusFilter = 'all' | 'online' | 'offline' | 'pending' | 'error'
+
+function resolveNodeTab(): NodeTab {
+  const [route, qs] = location.hash.slice(1).split('?')
+  if (route === 'migrations') return 'migrations'
+  if (route === 'releases') return 'releases'
+  const t = new URLSearchParams(qs).get('tab')
+  if (t === 'migrations' || t === 'releases') return t
+  return 'list'
+}
+
 export default function Nodes() {
-  const [history, setHistory] = useState(false)
+  const [tab, setTab] = useState<NodeTab>(resolveNodeTab)
   const [view, setView] = useState<'worker' | 'machine'>('worker'),
-    [scope, setScope] = useState('active'),
+    [scope, setScope] = useState<'active' | 'retired'>('active'),
+    [statusFilter, setStatusFilter] = useState<StatusFilter>('all'),
     [search, setSearch] = useState(''),
-    [focus, setFocus] = useState(''),
+    [focus, setFocus] = useState(() => new URLSearchParams(location.hash.split('?')[1]).get('focus') || ''),
     [edit, setEdit] = useState<NodeRow | null>(),
     [info, setInfo] = useState<Join>()
+
+  useEffect(() => {
+    const sync = () => {
+      setTab(resolveNodeTab())
+      const id = new URLSearchParams(location.hash.split('?')[1]).get('focus')
+      if (id) setFocus(id)
+    }
+    window.addEventListener('hashchange', sync)
+    return () => window.removeEventListener('hashchange', sync)
+  }, [])
+
   const { data, error, loading, reload } = useResource(
     async (s) => {
       const [nodes, sites] = await Promise.all([
@@ -27,14 +52,29 @@ export default function Nodes() {
     [],
     7000,
   )
-  const nodes =
-    data?.nodes
-      .filter((n) => (scope === 'retired') === (n.status === 'retired'))
-      .filter((n) =>
-        [n.name, n.hostname, n.address, n.id].some((t) =>
-          t?.toLowerCase().includes(search.toLowerCase()),
-        ),
-      ) || []
+  const scopedNodes = (data?.nodes || []).filter((n) => (scope === 'retired') === (n.status === 'retired'))
+  const counts = {
+    all: scopedNodes.length,
+    online: scopedNodes.filter((n) => n.status === 'online').length,
+    offline: scopedNodes.filter((n) => n.status === 'offline').length,
+    pending: scopedNodes.filter((n) => n.status === 'pending').length,
+    error: scopedNodes.filter((n) => !!n.applyError || n.desiredRevision !== n.appliedRevision).length,
+  }
+  const nodes = scopedNodes
+    .filter((n) => {
+      if (scope === 'retired') return true
+      if (statusFilter === 'online') return n.status === 'online'
+      if (statusFilter === 'offline') return n.status === 'offline'
+      if (statusFilter === 'pending') return n.status === 'pending'
+      if (statusFilter === 'error') return !!n.applyError || n.desiredRevision !== n.appliedRevision
+      return true
+    })
+    .filter((n) =>
+      [n.name, n.hostname, n.address, n.id].some((t) =>
+        t?.toLowerCase().includes(search.trim().toLowerCase()),
+      ),
+    )
+
   const focused = data?.nodes.find((n) => n.id === focus),
     groups = Object.values(
       nodes.reduce<Record<string, NodeRow[]>>((o, n) => {
@@ -42,114 +82,175 @@ export default function Nodes() {
         return o
       }, {}),
     )
+
   return (
     <>
       <Heading
         title="机器与 Worker"
-        description="按主机查看受管实例、运行平台和实际生效的配置版本。"
+        description="统一管理受管节点接入、运行状态、跨节点服务迁移与 Worker 版本升级。"
       >
-        <Button onClick={() => setHistory(true)}>修订保留策略</Button>
-        <Refresh click={reload} loading={loading} />
-        <Button type="primary" icon={<IconPlus />} onClick={() => setEdit(null)}>
-          登记 Worker
-        </Button>
+        {tab === 'list' && <Refresh click={reload} loading={loading} />}
+        {tab === 'list' && (
+          <Button type="primary" icon={<IconPlus />} onClick={() => setEdit(null)}>
+            登记 Worker
+          </Button>
+        )}
       </Heading>
       <ErrorBox error={error} />
-      <Panel
-        title="节点清单"
-        tools={
-          <Segments
-            value={view}
-            onChange={setView}
-            items={[
-              ['worker', 'Worker'],
-              ['machine', '按机器'],
-            ]}
-          />
-        }
-      >
-        <div className="toolbar">
-          <select
-            aria-label="节点使用状态"
-            value={scope}
-            onChange={(e) => setScope(e.target.value)}
-          >
-            <option value="active">在用节点</option>
-            <option value="retired">退役记录</option>
-          </select>
-          <input
-            aria-label="搜索节点"
-            placeholder="搜索名称、主机或地址"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
-        {view === 'worker' ? (
-          <Grid
-            rows={nodes}
-            rowKey={(n) => n.id}
-            empty="尚无匹配的 Worker"
-            columns={[
-              {
-                title: 'Worker / 主机',
-                cell: (n) => (
-                  <>
-                    <LinkButton onClick={() => setFocus(n.id)}>{n.name}</LinkButton>
-                    <small className="subline">{n.hostname || n.id}</small>
-                  </>
-                ),
-              },
-              { title: '接入状态', cell: (n) => <NodeStatus node={n} /> },
-              { title: '节点地址', cell: (n) => n.address || '—' },
-              { title: '运行平台', cell: (n) => [n.os, n.arch].filter(Boolean).join(' / ') || '—' },
-              { title: '目标 / 生效', cell: (n) => <Revisions node={n} /> },
-              { title: '最近心跳', cell: (n) => time(n.lastSeen) },
-              {
-                title: '操作',
-                cell: (n) => (
-                  <div className="actions">
-                    <LinkButton onClick={() => setFocus(n.id)}>详情</LinkButton>
-                    {n.status !== 'retired' && (
-                      <LinkButton onClick={() => setEdit(n)}>编辑</LinkButton>
-                    )}
-                  </div>
-                ),
-              },
-            ]}
-          />
-        ) : (
-          <Grid
-            rows={groups}
-            rowKey={(g) => g[0].id}
-            empty="暂无受管机器"
-            columns={[
-              { title: '主机', cell: (g) => g[0].hostname || g[0].address || g[0].name },
-              {
-                title: '地址',
-                cell: (g) =>
-                  [...new Set(g.map((n) => n.address).filter(Boolean))].join('、') || '—',
-              },
-              {
-                title: '在线 / 总数',
-                cell: (g) => g.filter((n) => n.status === 'online').length + ' / ' + g.length,
-              },
-              {
-                title: 'Worker',
-                cell: (g) => (
-                  <div className="actions">
-                    {g.map((n) => (
-                      <LinkButton key={n.id} onClick={() => setFocus(n.id)}>
-                        {n.name}
-                      </LinkButton>
-                    ))}
-                  </div>
-                ),
-              },
-            ]}
-          />
-        )}
-      </Panel>
-      {history && <HistorySettings close={() => setHistory(false)} />}
+      <div className="tabs-line">
+        <Segments
+          value={tab}
+          onChange={setTab}
+          items={[
+            ['list', '节点清单'],
+            ['migrations', '节点迁移'],
+            ['releases', '版本与升级'],
+          ]}
+        />
+      </div>
+
+      {tab === 'migrations' ? (
+        <Migrations embedded />
+      ) : tab === 'releases' ? (
+        <Releases embedded />
+      ) : (
+        <Panel
+          title="节点清单"
+          tools={
+            <Segments
+              value={view}
+              onChange={setView}
+              items={[
+                ['worker', '按 Worker'],
+                ['machine', '按机器'],
+              ]}
+            />
+          }
+          flush
+        >
+          <div className="panel-toolbar">
+            {scope === 'active' && (
+              <div className="filter-pills" role="group" aria-label="状态筛选">
+                {(
+                  [
+                    ['all', `全部 ${counts.all}`],
+                    ['online', `在线 ${counts.online}`],
+                    ['offline', `离线 ${counts.offline}`],
+                    ['pending', `待接入 ${counts.pending}`],
+                    ['error', `待同步/异常 ${counts.error}`],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    className={'pill' + (statusFilter === k ? ' active' : '') + (k === 'error' && counts.error > 0 ? ' warn' : '')}
+                    onClick={() => setStatusFilter(k)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="actions push-right">
+              <select
+                aria-label="节点使用状态"
+                className="compact-select"
+                value={scope}
+                onChange={(e) => {
+                  setScope(e.target.value as 'active' | 'retired')
+                  setStatusFilter('all')
+                }}
+              >
+                <option value="active">在用节点</option>
+                <option value="retired">退役记录</option>
+              </select>
+              <input
+                type="search"
+                className="compact-select"
+                aria-label="搜索节点"
+                placeholder="搜索名称、主机或地址"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+          </div>
+          {view === 'worker' ? (
+            <Grid
+              rows={nodes}
+              rowKey={(n) => n.id}
+              empty="尚无匹配的 Worker"
+              columns={[
+                {
+                  title: 'Worker / 主机',
+                  cell: (n) => (
+                    <>
+                      <LinkButton onClick={() => setFocus(n.id)}>{n.name}</LinkButton>
+                      <small className="subline mono">{n.hostname || n.id}</small>
+                    </>
+                  ),
+                },
+                { title: '状态', cell: (n) => <NodeStatus node={n} /> },
+                { title: '节点地址', cell: (n) => <span className="mono">{n.address || '—'}</span> },
+                {
+                  title: '平台 / 版本',
+                  cell: (n) => (
+                    <>
+                      <span>{[n.os, n.arch].filter(Boolean).join(' / ') || '—'}</span>
+                      {n.version && <small className="subline mono">{n.version}</small>}
+                    </>
+                  ),
+                },
+                { title: '目标 / 生效', cell: (n) => <Revisions node={n} /> },
+                { title: '最近心跳', cell: (n) => time(n.lastSeen) },
+                {
+                  title: '操作',
+                  cell: (n) => (
+                    <div className="actions">
+                      <LinkButton onClick={() => setFocus(n.id)}>详情与发布</LinkButton>
+                      {n.status !== 'retired' && (
+                        <LinkButton onClick={() => setEdit(n)}>编辑</LinkButton>
+                      )}
+                    </div>
+                  ),
+                },
+              ]}
+            />
+          ) : (
+            <Grid
+              rows={groups}
+              rowKey={(g) => g[0].id}
+              empty="暂无受管机器"
+              columns={[
+                { title: '主机', cell: (g) => g[0].hostname || g[0].address || g[0].name },
+                {
+                  title: '地址',
+                  cell: (g) => (
+                    <span className="mono">
+                      {[...new Set(g.map((n) => n.address).filter(Boolean))].join('、') || '—'}
+                    </span>
+                  ),
+                },
+                {
+                  title: '在线 / 总数',
+                  cell: (g) => g.filter((n) => n.status === 'online').length + ' / ' + g.length,
+                },
+                {
+                  title: 'Worker',
+                  cell: (g) => (
+                    <div className="actions">
+                      {g.map((n) => (
+                        <LinkButton key={n.id} onClick={() => setFocus(n.id)}>
+                          {n.name}
+                        </LinkButton>
+                      ))}
+                    </div>
+                  ),
+                },
+              ]}
+            />
+          )}
+        </Panel>
+      )}
       {edit !== undefined && (
         <NodeForm
           node={edit || undefined}

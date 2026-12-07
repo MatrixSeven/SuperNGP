@@ -4,66 +4,69 @@ import { Button } from '@arco-design/web-react'
 import {
   IconApps,
   IconBranch,
-  IconCloudDownload,
-  IconCloud,
   IconCodeBlock,
   IconDashboard,
   IconDesktop,
   IconExport,
   IconLock,
   IconMenu,
+  IconNotification,
   IconRight,
   IconSafe,
+  IconSearch,
   IconSettings,
-  IconSwap,
 } from '@arco-design/web-react/icon'
-import { ApiError, message, request } from './api'
+import { ApiError, message, request, useResource } from './api'
+import type { NodeRow } from './models'
 import { ErrorBox } from './ui'
 import Overview from './Overview'
 import Services from './Services'
-import Upstreams from './Upstreams'
 import Nodes from './Nodes'
-import Migrations from './Migrations'
 import Certificates from './Certificates'
 import Logs from './Logs'
-import Releases from './Releases'
 import Settings from './Settings'
-import SSLMonitors from './SSLMonitors'
+import SystemSettings from './SystemSettings'
 import WechatLogin from './WechatLogin'
+import CommandPalette from './CommandPalette'
 
 const pages = [
-  { id: 'overview', name: '运行总览', icon: IconDashboard, view: Overview, group: '工作空间' },
-  { id: 'services', name: '服务与路由', icon: IconBranch, view: Services, group: '工作空间' },
-  { id: 'upstreams', name: '上游服务', icon: IconCloud, view: Upstreams, group: '工作空间' },
-  { id: 'nodes', name: '机器与 Worker', icon: IconDesktop, view: Nodes, group: '工作空间' },
-  { id: 'migrations', name: '节点迁移', icon: IconSwap, view: Migrations, group: '工作空间' },
-  {
-    id: 'certificates',
-    name: '证书与域名',
-    icon: IconSafe,
-    view: Certificates,
-    group: '工作空间',
-  },
-  { id: 'ssl-monitors', name: 'SSL 到期监控', icon: IconLock, view: SSLMonitors, group: '工作空间' },
-  { id: 'logs', name: '日志查询', icon: IconCodeBlock, view: Logs, group: '运维管理' },
-  { id: 'releases', name: '版本与升级', icon: IconCloudDownload, view: Releases, group: '运维管理' },
-  { id: 'settings', name: 'Webhook 与告警', icon: IconSettings, view: Settings, group: '运维管理' },
+  { id: 'overview', name: '运行总览', icon: IconDashboard, view: Overview, group: '总览与观测' },
+  { id: 'logs', name: '日志中心', icon: IconCodeBlock, view: Logs, group: '总览与观测' },
+  { id: 'services', name: '服务与路由', icon: IconBranch, view: Services, group: '流量与证书' },
+  { id: 'certificates', name: '证书与安全', icon: IconSafe, view: Certificates, group: '流量与证书' },
+  { id: 'nodes', name: '机器与 Worker', icon: IconDesktop, view: Nodes, group: '节点与运维' },
+  { id: 'alerts', name: '告警中心', icon: IconNotification, view: Settings, group: '告警与系统' },
+  { id: 'system', name: '系统设置', icon: IconSettings, view: SystemSettings, group: '告警与系统' },
 ]
+
+const groups = ['总览与观测', '流量与证书', '节点与运维', '告警与系统'] as const
+
+// Map legacy flat hash routes to the reorganized IA so existing links & bookmarks keep working.
+const legacyAliases: Record<string, string> = {
+  upstreams: 'services',
+  migrations: 'nodes',
+  releases: 'nodes',
+  'ssl-monitors': 'certificates',
+  settings: 'alerts',
+}
+
 export interface Session {
   username: string
   version: string
 }
+
 function Brand() {
   return (
     <div className="brand">
-      <img src="/ngp.svg" width={38} height={38} alt="" />
+      <img src="/ngp.svg" width={36} height={36} alt="" />
       <div>
         <b>Super NGP</b>
-        <small>Nginx 管理控制台</small>
+        <small>Nginx 控制面</small>
       </div>
     </div>
   )
 }
+
 function Login({ done }: { done: (s: Session) => void }) {
   const [name, setName] = useState('admin'),
     [password, setPassword] = useState(''),
@@ -90,7 +93,7 @@ function Login({ done }: { done: (s: Session) => void }) {
         <div className="login-intro">
           <IconBranch />
           <h1>Nginx 管理控制台</h1>
-          <p>管理反向代理、证书和多节点发布。</p>
+          <p>统一管理多节点反向代理、自动化证书、配置发布与实时观测。</p>
           <div className="login-network" aria-hidden="true">
             <i />
             <i />
@@ -134,12 +137,41 @@ function Login({ done }: { done: (s: Session) => void }) {
   )
 }
 
-const currentPage = () => pages.find((p) => p.id === location.hash.slice(1).split('?')[0]) || pages[0]
+function resolvePage() {
+  const raw = location.hash.slice(1).split('?')[0]
+  const id = legacyAliases[raw] || raw
+  return pages.find((p) => p.id === id) || pages[0]
+}
+
+function GlobalPublishPill() {
+  const { data } = useResource(
+    (s) => request<NodeRow[]>('/nodes', 'GET', undefined, s),
+    [],
+    15000,
+  )
+  const active = (data || []).filter((n) => n.status !== 'retired')
+  const failed = active.filter((n) => n.applyError).length
+  const syncing = active.filter((n) => !n.applyError && n.desiredRevision !== n.appliedRevision).length
+  if (!failed && !syncing) return null
+  return (
+    <a
+      className={'topbar-status ' + (failed ? 'bad' : 'warn')}
+      href="#services?tab=publish"
+      title="查看逐节点配置同步状态"
+    >
+      <i className="pulse-dot" />
+      {failed ? `${failed} 节点发布失败` : `${syncing} 节点等待生效`}
+    </a>
+  )
+}
+
 export default function App() {
   const [session, setSession] = useState<Session | null>(),
     [error, setError] = useState(''),
-    [page, setPage] = useState(currentPage),
-    [mobile, setMobile] = useState(false)
+    [page, setPage] = useState(resolvePage),
+    [mobile, setMobile] = useState(false),
+    [palette, setPalette] = useState(false)
+
   async function check() {
     setError('')
     try {
@@ -153,19 +185,28 @@ export default function App() {
     void check()
     const expired = () => setSession(null)
     const route = () => {
-      setPage(currentPage())
+      setPage(resolvePage())
       setMobile(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setPalette((v) => !v)
+      }
     }
     window.addEventListener('session-ended', expired)
     window.addEventListener('hashchange', route)
+    window.addEventListener('keydown', onKey)
     return () => {
       window.removeEventListener('session-ended', expired)
       window.removeEventListener('hashchange', route)
+      window.removeEventListener('keydown', onKey)
     }
   }, [])
   useEffect(() => {
     document.title = (session ? page.name : '管理员登录') + ' · Super NGP'
   }, [page, session])
+
   if (session === undefined)
     return (
       <div className="boot">
@@ -188,7 +229,7 @@ export default function App() {
       <aside className={'sidebar ' + (mobile ? 'open' : '')}>
         <Brand />
         <nav>
-          {['工作空间', '运维管理'].map((group) => (
+          {groups.map((group) => (
             <div key={group}>
               <p className="nav-group">{group}</p>
               {pages
@@ -219,26 +260,39 @@ export default function App() {
             <button aria-label="展开导航" className="mobile-menu" onClick={() => setMobile(true)}>
               <IconMenu />
             </button>
-            <IconApps /> 管理控制台 <IconRight />
+            <IconApps /> 控制台 <IconRight />
             <strong>{page.name}</strong>
           </div>
-          <div className="account">
-            <span className="avatar">{session.username.slice(0, 1).toUpperCase()}</span>
-            {session.username}
+          <div className="topbar-right">
+            <GlobalPublishPill />
             <button
-              aria-label="退出登录"
-              title="退出登录"
-              onClick={async () => {
-                try {
-                  await request('/logout', 'POST', {})
-                  setSession(null)
-                } catch (e) {
-                  setError(message(e))
-                }
-              }}
+              type="button"
+              className="cmd-trigger"
+              onClick={() => setPalette(true)}
+              aria-label="全局搜索"
             >
-              <IconExport />
+              <IconSearch />
+              <span>快速跳转…</span>
+              <kbd>⌘K</kbd>
             </button>
+            <div className="account">
+              <span className="avatar">{session.username.slice(0, 1).toUpperCase()}</span>
+              <span className="account-name">{session.username}</span>
+              <button
+                aria-label="退出登录"
+                title="退出登录"
+                onClick={async () => {
+                  try {
+                    await request('/logout', 'POST', {})
+                    setSession(null)
+                  } catch (e) {
+                    setError(message(e))
+                  }
+                }}
+              >
+                <IconExport />
+              </button>
+            </div>
           </div>
         </div>
         <div className="workspace" key={page.id}>
@@ -248,6 +302,7 @@ export default function App() {
           </div>
         </div>
       </main>
+      <CommandPalette open={palette} close={() => setPalette(false)} />
     </div>
   )
 }

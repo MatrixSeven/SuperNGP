@@ -147,7 +147,71 @@ function Create({
     </FormDialog>
   )
 }
-export default function Migrations() {
+function MigrationStepper({ m }: { m: Migration }) {
+  const verifiedFresh = currentProof(m)
+  const minsLeft =
+    m.status === 'verified' && m.verifiedAt
+      ? Math.max(0, Math.ceil((Date.parse(m.verifiedAt) + 10 * 60 * 1000 - Date.now()) / 60000))
+      : 0
+  const isCommitted = m.status === 'committed' || m.status === 'retired'
+  const isRetired = m.status === 'retired'
+  const isCancelled = m.status === 'cancelled' || m.status === 'canceled'
+  const steps = [
+    {
+      num: 'STEP 1',
+      label: '下发目标配置',
+      sub: m.targetRevision ? '目标 ' + rev(m.targetRevision) : '等待生成',
+      state: isCancelled ? 'bad' : m.status === 'staging' ? 'active' : 'done',
+    },
+    {
+      num: 'STEP 2',
+      label: '健康检查验证',
+      sub: isCommitted
+        ? '已验证通过'
+        : verifiedFresh
+          ? `通过（约 ${minsLeft} 分钟内有效）`
+          : m.status === 'verified'
+            ? '验证已过期，需重验'
+            : m.lastError
+              ? '验证未通过'
+              : '等待执行验证',
+      state: isCommitted
+        ? 'done'
+        : m.lastError || (m.status === 'verified' && !verifiedFresh)
+          ? 'bad'
+          : verifiedFresh
+            ? 'done'
+            : m.status === 'staged'
+              ? 'active'
+              : '',
+    },
+    {
+      num: 'STEP 3',
+      label: '确认切换分配',
+      sub: isCommitted ? '服务已归属新节点' : verifiedFresh ? '可执行切换' : '验证通过后解锁',
+      state: isCommitted ? 'done' : verifiedFresh ? 'active' : '',
+    },
+    {
+      num: 'STEP 4',
+      label: '排空并清理旧节点',
+      sub: isRetired ? '旧节点已退出' : m.status === 'committed' ? '切流完成后移除' : '等待切换',
+      state: isRetired ? 'done' : m.status === 'committed' ? 'active' : '',
+    },
+  ]
+  return (
+    <div className="stepper" aria-label="迁移步骤进度">
+      {steps.map((s) => (
+        <div key={s.num} className={'step-item ' + s.state}>
+          <span className="step-num">{s.num}</span>
+          <span className="step-label">{s.label}</span>
+          <span className="step-sub">{s.sub}</span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+export default function Migrations({ embedded = false }: { embedded?: boolean }) {
   const [create, setCreate] = useState(() =>
       new URLSearchParams(location.hash.split('?')[1]).has('source'),
     ),
@@ -181,14 +245,29 @@ export default function Migrations() {
   )
   return (
     <>
-      <Heading title="节点迁移" description="复制源节点的受管配置，验证目标 Worker 后转移服务分配。">
-        <Refresh click={reload} loading={loading} />
-        <Button type="primary" icon={<IconPlus />} onClick={() => setCreate(true)}>
-          创建迁移
-        </Button>
-      </Heading>
+      {!embedded && (
+        <Heading title="节点迁移" description="复制源节点的受管配置，验证目标 Worker 后转移服务分配。">
+          <Refresh click={reload} loading={loading} />
+          <Button type="primary" icon={<IconPlus />} onClick={() => setCreate(true)}>
+            创建迁移
+          </Button>
+        </Heading>
+      )}
       <ErrorBox error={error} />
-      <Panel title="迁移记录" flush>
+      <Panel
+        title="迁移记录"
+        tools={
+          embedded ? (
+            <>
+              <Refresh click={reload} loading={loading} />
+              <Button type="primary" size="small" icon={<IconPlus />} onClick={() => setCreate(true)}>
+                创建迁移
+              </Button>
+            </>
+          ) : undefined
+        }
+        flush
+      >
         <Grid
           rows={data?.rows}
           rowKey={(m) => m.id}
@@ -216,6 +295,7 @@ export default function Migrations() {
       )}
       {active && (
         <Sheet title="迁移详情" close={() => setFocus('')}>
+          <MigrationStepper m={active} />
           <Panel title="迁移范围" tools={state(active)}>
             <Details
               items={[

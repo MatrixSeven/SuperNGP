@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button, Message } from '@arco-design/web-react'
 import { IconPlus } from '@arco-design/web-react/icon'
 import { ident, message, request, time, useResource } from './api'
@@ -21,6 +21,7 @@ import type { Domain } from './Dns'
 import type { Cert, NodeRow, Site } from './models'
 import CertificateDeployments from './CertificateDeployments'
 import { AcmeFields, defaultAcme } from './acme-form'
+import SSLMonitors from './SSLMonitors'
 
 interface Check {
   scope: string
@@ -402,13 +403,30 @@ function CertSheet({
   )
 }
 
+function resolveCertTab(): 'cert' | 'dns' | 'monitors' {
+  const [route, qs] = location.hash.slice(1).split('?')
+  if (route === 'ssl-monitors') return 'monitors'
+  const t = new URLSearchParams(qs).get('tab')
+  if (t === 'dns' || t === 'monitors') return t
+  return 'cert'
+}
+
 export default function Certificates() {
-  const [tab, setTab] = useState<'cert' | 'dns'>('cert'),
+  const [tab, setTab] = useState<'cert' | 'dns' | 'monitors'>(resolveCertTab),
     [issue, setIssue] = useState(false),
     [search, setSearch] = useState(''),
     [focus, setFocus] = useState(() => new URLSearchParams(location.hash.split('?')[1]).get('id') || ''),
     [edit, setEdit] = useState<Domain | null>(),
     [records, setRecords] = useState<Domain>()
+  useEffect(() => {
+    const sync = () => {
+      setTab(resolveCertTab())
+      const id = new URLSearchParams(location.hash.split('?')[1]).get('id')
+      if (id) setFocus(id)
+    }
+    window.addEventListener('hashchange', sync)
+    return () => window.removeEventListener('hashchange', sync)
+  }, [])
   const { data, error, loading, reload } = useResource(
     async (s) => {
       const [certs, domains, nodes, sites] = await Promise.all([
@@ -425,15 +443,17 @@ export default function Certificates() {
   const active = data?.certs.find((c) => c.id === focus)
   return (
     <>
-      <Heading title="证书与域名" description="申请、续期和核对生效证书。">
-        <Refresh click={reload} loading={loading} />
-        <Button
-          type="primary"
-          icon={<IconPlus />}
-          onClick={() => (tab === 'cert' ? setIssue(true) : setEdit(null))}
-        >
-          {tab === 'cert' ? '申请或导入证书' : '添加托管域名'}
-        </Button>
+      <Heading title="证书与安全" description="统一管理 ACME 证书申请续期、DNS 托管账号与独立 SSL 到期监控。">
+        {tab !== 'monitors' && <Refresh click={reload} loading={loading} />}
+        {tab !== 'monitors' && (
+          <Button
+            type="primary"
+            icon={<IconPlus />}
+            onClick={() => (tab === 'cert' ? setIssue(true) : setEdit(null))}
+          >
+            {tab === 'cert' ? '申请或导入证书' : '添加托管域名'}
+          </Button>
+        )}
       </Heading>
       <ErrorBox error={error} />
       <div className="tabs-line">
@@ -441,28 +461,26 @@ export default function Certificates() {
           value={tab}
           onChange={setTab}
           items={[
-            ['cert', '证书'],
+            ['cert', '托管证书'],
             ['dns', 'DNS 托管'],
+            ['monitors', 'SSL 到期监控'],
           ]}
         />
       </div>
-      {tab === 'cert' ? (
+      {tab === 'monitors' ? (
+        <SSLMonitors embedded />
+      ) : tab === 'cert' ? (
         <Panel
           title="证书清单"
           tools={
-            <>
-              <input
-                className="compact-select"
-                type="search"
-                aria-label="搜索证书"
-                placeholder="搜索名称或域名"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-              <a className="link-button" href="#ssl-monitors">
-                SSL 到期监控
-              </a>
-            </>
+            <input
+              className="compact-select"
+              type="search"
+              aria-label="搜索证书"
+              placeholder="搜索名称或域名"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
           }
           flush
         >

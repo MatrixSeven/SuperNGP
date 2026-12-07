@@ -137,7 +137,7 @@ function Rollout({
     </FormDialog>
   )
 }
-export default function Releases() {
+export default function Releases({ embedded = false }: { embedded?: boolean }) {
   const [upload, setUpload] = useState(false),
     [rollout, setRollout] = useState<Release>(),
     [focus, setFocus] = useState<Release>(),
@@ -159,29 +159,39 @@ export default function Releases() {
   const targetNode = data?.nodes.find((n) => n.id === target)
   return (
     <>
-      <Heading
-        title="版本与升级"
-        description="上传按平台构建的 Worker 程序，选择目标节点并跟踪升级回报。"
-      >
-        <Refresh click={reload} loading={loading} />
-        <Button type="primary" icon={<IconUpload />} onClick={() => setUpload(true)}>
-          上传版本包
-        </Button>
-      </Heading>
+      {!embedded && (
+        <Heading
+          title="版本与升级"
+          description="上传按平台构建的 Worker 程序，选择目标节点并跟踪升级回报。"
+        >
+          <Refresh click={reload} loading={loading} />
+          <Button type="primary" icon={<IconUpload />} onClick={() => setUpload(true)}>
+            上传版本包
+          </Button>
+        </Heading>
+      )}
       <ErrorBox error={error} />
       <Panel
         title="版本包"
         tools={
-          <select aria-label="筛选兼容节点" value={target} onChange={(e) => setTarget(e.target.value)}>
-            <option value="">全部平台版本</option>
-            {data?.nodes
-              .filter((n) => n.status !== 'retired')
-              .map((n) => (
-                <option key={n.id} value={n.id}>
-                  {n.name} · {n.os || '平台未知'}
-                </option>
-              ))}
-          </select>
+          <>
+            <select aria-label="筛选兼容节点" value={target} onChange={(e) => setTarget(e.target.value)}>
+              <option value="">全部平台版本</option>
+              {data?.nodes
+                .filter((n) => n.status !== 'retired')
+                .map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {n.name} · {n.os || '平台未知'}
+                  </option>
+                ))}
+            </select>
+            {embedded && <Refresh click={reload} loading={loading} />}
+            {embedded && (
+              <Button type="primary" size="small" icon={<IconUpload />} onClick={() => setUpload(true)}>
+                上传版本包
+              </Button>
+            )}
+          </>
         }
         flush
       >

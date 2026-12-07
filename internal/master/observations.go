@@ -24,6 +24,7 @@ func (s *Server) observationRoutes() {
 	s.route("GET /api/nodes/{id}/logs", true, s.requestLogs)
 	s.route("POST /api/nodes/{id}/logs/follow", true, s.requestLogs)
 	s.route("GET /api/nodes/{id}/metrics", true, s.nodeMetrics)
+	s.route("GET /api/metrics/series", true, s.metricsSeries)
 	s.route("GET /api/reports", true, s.reports)
 	s.alertRoutes()
 	s.retentionRoutes()
@@ -214,6 +215,161 @@ func (s *Server) nodeMetrics(_ http.ResponseWriter, r *http.Request) (any, error
 		}
 	}
 	return samples, rows.Err()
+}
+
+type seriesPoint struct {
+	Time          int64   `json:"t"`
+	QPS           float64 `json:"qps"`
+	Requests      int64   `json:"requests"`
+	Errors4xx     int64   `json:"errors4xx"`
+	Errors5xx     int64   `json:"errors5xx"`
+	AvgLatencyMS  float64 `json:"avgLatencyMs"`
+	Bytes         int64   `json:"bytes"`
+	CPUPercent    float64 `json:"cpuPercent"`
+	MemoryPercent float64 `json:"memoryPercent"`
+	Connections   int64   `json:"connections"`
+}
+
+func (s *Server) metricsSeries(_ http.ResponseWriter, r *http.Request) (any, error) {
+	d, e := reportRange(r)
+	if e != nil {
+		return nil, e
+	}
+	group := r.URL.Query().Get("group")
+	if group == "" {
+		group = "cluster"
+	}
+	if group != "cluster" && group != "node" && group != "machine" && group != "service" {
+		return nil, problem(400, "分组无效")
+	}
+	targetID := r.URL.Query().Get("id")
+
+	allowedWorkers := map[string]bool{}
+	if group == "node" && targetID != "" {
+		allowedWorkers[targetID] = true
+	} else if group == "machine" && targetID != "" {
+		nodes, err := list[Node](s.db, "node")
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range nodes {
+			if machineID(n) == targetID {
+				allowedWorkers[n.ID] = true
+			}
+		}
+		if len(allowedWorkers) == 0 {
+			return []seriesPoint{}, nil
+		}
+	}
+
+	since := time.Now().Add(-d).UnixMilli()
+	var rows *sql.Rows
+	if group == "node" && targetID != "" {
+		rows, e = s.db.Query("SELECT worker,body FROM samples WHERE worker=? AND time>=? ORDER BY time", targetID, since)
+	} else {
+		rows, e = s.db.Query("SELECT worker,body FROM samples WHERE time>=? ORDER BY time", since)
+	}
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+
+	bucketMS := max(int64(1000), d.Milliseconds()/180)
+	type agg struct {
+		t           int64
+		requests    int64
+		e4          int64
+		e5          int64
+		bytes       int64
+		sumLatency  float64
+		latencyReqs int64
+		cpuSum      float64
+		memSum      float64
+		gaugeCount  int64
+		workerConn  map[string]int64
+	}
+	buckets := map[int64]*agg{}
+	var keys []int64
+	for rows.Next() {
+		var workerID string
+		var b []byte
+		var m protocol.Metrics
+		if e = rows.Scan(&workerID, &b); e != nil {
+			return nil, e
+		}
+		if len(allowedWorkers) > 0 && !allowedWorkers[workerID] {
+			continue
+		}
+		if e = json.Unmarshal(b, &m); e != nil {
+			return nil, e
+		}
+		ts := m.Time.UnixMilli()
+		k := ts / bucketMS
+		a := buckets[k]
+		if a == nil {
+			a = &agg{t: ts, workerConn: map[string]int64{}}
+			buckets[k] = a
+			keys = append(keys, k)
+		}
+		if ts > a.t {
+			a.t = ts
+		}
+		if group == "service" {
+			for _, sm := range m.Sites {
+				if targetID != "" && sm.SiteID != targetID {
+					continue
+				}
+				a.requests += sm.Requests
+				a.e4 += sm.Errors4xx
+				a.e5 += sm.Errors5xx
+				a.bytes += sm.Bytes
+				a.sumLatency += sm.SumLatencyMS
+				a.latencyReqs += sm.Requests
+			}
+		} else {
+			a.requests += m.Requests
+			a.cpuSum += m.CPUPercent
+			a.memSum += m.MemoryPercent
+			a.gaugeCount++
+			a.workerConn[workerID] = m.Connections
+			for _, sm := range m.Sites {
+				a.e4 += sm.Errors4xx
+				a.e5 += sm.Errors5xx
+				a.bytes += sm.Bytes
+				a.sumLatency += sm.SumLatencyMS
+				a.latencyReqs += sm.Requests
+			}
+		}
+	}
+	if e = rows.Err(); e != nil {
+		return nil, e
+	}
+	slices.Sort(keys)
+	bucketSec := float64(bucketMS) / 1000.0
+	out := make([]seriesPoint, 0, len(keys))
+	for _, k := range keys {
+		a := buckets[k]
+		p := seriesPoint{
+			Time:      a.t,
+			QPS:       float64(a.requests) / bucketSec,
+			Requests:  a.requests,
+			Errors4xx: a.e4,
+			Errors5xx: a.e5,
+			Bytes:     a.bytes,
+		}
+		if a.latencyReqs > 0 {
+			p.AvgLatencyMS = a.sumLatency / float64(a.latencyReqs)
+		}
+		if a.gaugeCount > 0 {
+			p.CPUPercent = a.cpuSum / float64(a.gaugeCount)
+			p.MemoryPercent = a.memSum / float64(a.gaugeCount)
+		}
+		for _, c := range a.workerConn {
+			p.Connections += c
+		}
+		out = append(out, p)
+	}
+	return out, nil
 }
 
 type reportRow struct {

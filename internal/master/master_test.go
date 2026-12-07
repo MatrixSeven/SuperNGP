@@ -292,6 +292,11 @@ func TestTelemetryLogsAndRetention(t *testing.T) {
 	if len(res) != 1 || res[0].Requests != 40 || res[0].AvgLatencyMS != 5 || res[0].Bytes != 80 || res[0].Errors5xx != 2 {
 		t.Fatalf("incorrect report %+v", res)
 	}
+	var unknownMachine []seriesPoint
+	f.call("GET", "/api/metrics/series?group=machine&id=unknown-machine&range=1h", nil, 200, "", &unknownMachine)
+	if unknownMachine == nil || len(unknownMachine) != 0 {
+		t.Fatalf("unknown machine returned cluster samples: %+v", unknownMachine)
+	}
 	node, _ := load[Node](f.core.db, "node", n.NodeID)
 	if node.RequestsPerSecond == nil || *node.RequestsPerSecond != 2 {
 		t.Fatal("bad QPS")

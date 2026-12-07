@@ -1,106 +1,34 @@
-import { useState } from 'react'
-import { Button } from '@arco-design/web-react'
-import { IconSettings } from '@arco-design/web-react/icon'
+import { useMemo, useState } from 'react'
+import { Button, Message } from '@arco-design/web-react'
+import { IconDownload, IconSettings } from '@arco-design/web-react/icon'
 import { fmt, ident, request, time, useResource } from './api'
 import { bytes } from './models'
 import { useLogRows } from './log-follow'
-import type { LogRow, NodeRow, Policy, Site } from './models'
+import type { LogRow, NodeRow, Site } from './models'
 import {
   Chip,
   Details,
   ErrorBox,
   Field,
-  FormDialog,
   Grid,
   Heading,
   LinkButton,
   Panel,
   Refresh,
+  Segments,
   Sheet,
 } from './ui'
 
-function LogPolicy({ initial, close, saved }: { initial: Policy; close: () => void; saved: () => void }) {
-  const [draft, set] = useState(() => ({
-    ...initial,
-    workerProcesses: initial.workerProcesses || '1',
-    workerConnections: initial.workerConnections || 1024,
-  }))
-  return (
-    <FormDialog
-      title="节点运行与日志策略"
-      close={close}
-      submit={async () => {
-        if (draft.workerProcesses !== 'auto' && Number(draft.workerProcesses) > 256)
-          throw Error('工作进程数应为 auto 或 1–256。')
-        await request('/log-policy', 'PUT', draft)
-        saved()
-        close()
-      }}
-    >
-      <p className="hint">策略随下一次配置发布下发到所选 Worker。</p>
-      <div className="form-grid">
-        <Field label="Nginx 工作进程数" hint="Linux 可填 auto 或 1–256；Windows 固定为 1。">
-          <input
-            required
-            pattern="auto|[1-9][0-9]{0,2}"
-            value={draft.workerProcesses}
-            onChange={(e) => set({ ...draft, workerProcesses: e.target.value })}
-          />
-        </Field>
-        <Field label="每进程连接数" hint="64–65535，含上游连接；实际容量受系统文件描述符上限约束。">
-          <input
-            required
-            type="number"
-            min={64}
-            max={65535}
-            value={draft.workerConnections || ''}
-            onChange={(e) => set({ ...draft, workerConnections: Number(e.target.value) })}
-          />
-        </Field>
-      </div>
-      <label className="check">
-        <input
-          type="checkbox"
-          checked={draft.enabled}
-          onChange={(e) => set({ ...draft, enabled: e.target.checked })}
-        />
-        启用访问日志
-      </label>
-      <div className="form-grid">
-        <Field label="单文件上限（MiB）">
-          <input
-            type="number"
-            required
-            min={1}
-            max={4096}
-            value={draft.maxMegabytes}
-            onChange={(e) => set({ ...draft, maxMegabytes: Number(e.target.value) })}
-          />
-        </Field>
-        <Field label="保留文件数">
-          <input
-            type="number"
-            required
-            min={1}
-            max={100}
-            value={draft.keepFiles}
-            onChange={(e) => set({ ...draft, keepFiles: Number(e.target.value) })}
-          />
-        </Field>
-      </div>
-      <Field label="Error 日志等级">
-        <select
-          value={draft.errorLevel || 'warn'}
-          onChange={(e) => set({ ...draft, errorLevel: e.target.value })}
-        >
-          {['debug', 'info', 'notice', 'warn', 'error', 'crit', 'alert', 'emerg'].map((l) => (
-            <option key={l}>{l}</option>
-          ))}
-        </select>
-      </Field>
-    </FormDialog>
-  )
+type QuickPreset = 'all' | 'errors' | '5xx' | 'slow'
+
+function statusBucket(code?: number) {
+  if (!code) return 'so'
+  if (code >= 500) return 's5'
+  if (code >= 400) return 's4'
+  if (code >= 300) return 's3'
+  return 's2'
 }
+
 export default function Logs() {
   const [nodeId, setNode] = useState(
       () => new URLSearchParams(location.hash.split('?')[1]).get('node') || '',
@@ -112,18 +40,19 @@ export default function Logs() {
     [status, setStatus] = useState(''),
     [search, setSearch] = useState(''),
     [filter, setFilter] = useState(''),
+    [preset, setPreset] = useState<QuickPreset>('all'),
+    [viewMode, setViewMode] = useState<'table' | 'stream'>('table'),
     [tail, setTail] = useState(false),
     [active, setActive] = useState<LogRow>(),
-    [policy, setPolicy] = useState(false),
     [machine, setMachine] = useState('')
+
   const base = useResource(
     async (s) => {
-      const [nodes, sites, policy] = await Promise.all([
+      const [nodes, sites] = await Promise.all([
         request<NodeRow[]>('/nodes', 'GET', undefined, s),
         request<Site[]>('/services', 'GET', undefined, s),
-        request<Policy>('/log-policy', 'GET', undefined, s),
       ])
-      return { nodes, sites, policy }
+      return { nodes, sites }
     },
     [],
     15000,
@@ -138,6 +67,7 @@ export default function Logs() {
   if (service) filters.set('service', service)
   if (status && kind === 'access') filters.set('status', status)
   if (filter) filters.set('search', filter)
+
   const logs = useLogRows(
     node ? '/nodes/' + ident(node.id) + '/logs' : '',
     filters.toString(),
@@ -146,19 +76,83 @@ export default function Logs() {
     node?.status === 'online',
     following,
   )
+
+  const orderedRows = useMemo(
+    () => (following ? (logs.data || []).slice().reverse() : logs.data || []),
+    [logs.data, following],
+  )
+
+  const displayRows = useMemo(() => {
+    if (kind !== 'access' || preset === 'all') return orderedRows
+    if (preset === 'errors') return orderedRows.filter((r) => (r.status || 0) >= 400)
+    if (preset === '5xx') return orderedRows.filter((r) => (r.status || 0) >= 500)
+    return orderedRows.filter((r) => (r.durationMs || 0) >= 1000)
+  }, [orderedRows, kind, preset])
+
+  const summary = useMemo(() => {
+    let s2 = 0,
+      s3 = 0,
+      s4 = 0,
+      s5 = 0,
+      so = 0,
+      slow = 0,
+      durSum = 0,
+      durCnt = 0
+    for (const r of orderedRows) {
+      const b = statusBucket(r.status)
+      if (b === 's2') s2++
+      else if (b === 's3') s3++
+      else if (b === 's4') s4++
+      else if (b === 's5') s5++
+      else so++
+      if (r.durationMs != null) {
+        durSum += r.durationMs
+        durCnt++
+        if (r.durationMs >= 1000) slow++
+      }
+    }
+    return { total: orderedRows.length, s2, s3, s4, s5, so, slow, avgDur: durCnt ? durSum / durCnt : 0 }
+  }, [orderedRows])
+
   const refresh = () => {
     base.reload()
     logs.reload()
   }
+
+  function applyQuickKeyword(kw?: string) {
+    if (!kw) return
+    setSearch(kw)
+    setFilter(kw)
+    setActive(undefined)
+    Message.info('已按「' + kw + '」筛选日志')
+  }
+
+  function exportJson() {
+    const blob = new Blob([JSON.stringify(displayRows, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `ngp-logs-${node?.name || 'worker'}-${kind}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
   return (
     <>
-      <Heading title="日志查询" description="从目标 Worker 读取近期日志，筛选请求并查看完整事件。">
-        <Refresh click={refresh} loading={logs.loading} />
-        <Button icon={<IconSettings />} disabled={!base.data} onClick={() => setPolicy(true)}>
-          运行与日志策略
+      <Heading
+        title="日志中心"
+        description="从受管 Worker 实时读取 Access / Error / Worker 日志，支持快捷异常过滤、点击下钻与增量跟随。"
+      >
+        <a className="link-button" href="#system">
+          <IconSettings /> 日志轮转策略 →
+        </a>
+        <Button icon={<IconDownload />} disabled={!displayRows.length} onClick={exportJson}>
+          导出 JSON
         </Button>
+        <Refresh click={refresh} loading={logs.loading} />
       </Heading>
       <ErrorBox error={base.error || logs.error} />
+
       <Panel title="查询条件">
         <div className="filter-grid">
           <Field label="机器">
@@ -187,16 +181,22 @@ export default function Logs() {
               {!filtered.length && <option value="">暂无 Worker</option>}
               {filtered.map((n) => (
                 <option key={n.id} value={n.id}>
-                  {n.name}
+                  {n.name} {n.status === 'online' ? '' : '（离线）'}
                 </option>
               ))}
             </select>
           </Field>
           <Field label="日志类型">
-            <select value={kind} onChange={(e) => setKind(e.target.value)}>
-              <option value="access">Access 访问</option>
-              <option value="error">Error 错误</option>
-              <option value="worker">Worker 运行</option>
+            <select
+              value={kind}
+              onChange={(e) => {
+                setKind(e.target.value)
+                setPreset('all')
+              }}
+            >
+              <option value="access">Access 访问日志</option>
+              <option value="error">Error 错误日志</option>
+              <option value="worker">Worker 运行日志</option>
             </select>
           </Field>
           <Field label="服务">
@@ -232,7 +232,7 @@ export default function Logs() {
               ))}
             </select>
           </Field>
-          <Field label="HTTP 状态码">
+          <Field label="精确状态码">
             <input
               aria-label="HTTP 状态码"
               disabled={kind !== 'access'}
@@ -244,37 +244,119 @@ export default function Logs() {
               onChange={(e) => setStatus(e.target.value)}
             />
           </Field>
-          <Field label="关键词">
+          <Field label="关键词（回车查询）">
             <div className="input-action">
               <input
                 aria-label="日志关键词"
-                placeholder="路径、消息…"
+                placeholder="路径、IP、Request ID…"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') setFilter(search)
                 }}
               />
-              <Button onClick={() => setFilter(search)}>查询</Button>
+              <Button type="primary" onClick={() => setFilter(search)}>
+                查询
+              </Button>
             </div>
           </Field>
         </div>
       </Panel>
+
       <Panel
         title="日志记录"
         tools={
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={following}
-              disabled={!supportsFollow}
-              onChange={(e) => setTail(e.target.checked)}
+          <>
+            <Segments
+              value={viewMode}
+              onChange={setViewMode}
+              items={[
+                ['table', '表格'],
+                ['stream', '终端流'],
+              ]}
             />
-            实时跟随（仅新增）
-          </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={following}
+                disabled={!supportsFollow}
+                onChange={(e) => setTail(e.target.checked)}
+              />
+              实时跟随
+            </label>
+          </>
         }
         flush
       >
+        {kind === 'access' && (
+          <div className="log-summary-bar">
+            <div className="actions">
+              <div className="filter-pills" role="group" aria-label="快捷状态筛选">
+                {(
+                  [
+                    ['all', `全部 ${summary.total}`],
+                    ['errors', `异常 4xx+5xx (${summary.s4 + summary.s5})`],
+                    ['5xx', `仅 5xx (${summary.s5})`],
+                    ['slow', `慢请求 ≥1s (${summary.slow})`],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    className={
+                      'pill' +
+                      (preset === k ? ' active' : '') +
+                      (k === '5xx' && summary.s5 > 0 ? ' bad' : k === 'errors' && summary.s4 + summary.s5 > 0 ? ' warn' : '')
+                    }
+                    onClick={() => setPreset(k)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {filter && (
+                <LinkButton
+                  onClick={() => {
+                    setSearch('')
+                    setFilter('')
+                  }}
+                >
+                  清除关键词「{filter}」
+                </LinkButton>
+              )}
+              {summary.total > 0 && (
+                <span className="hint push-right num-cell">
+                  平均耗时 {fmt(summary.avgDur, 1)} ms · 点击表格中的域名/路径可快速下钻
+                </span>
+              )}
+            </div>
+            {summary.total > 0 && (
+              <>
+                <div className="log-ratio-track" aria-label="状态码分布">
+                  {(['s2', 's3', 's4', 's5', 'so'] as const).map((k) => {
+                    const count = summary[k]
+                    if (!count) return null
+                    return (
+                      <div
+                        key={k}
+                        className={'log-ratio-seg ' + k}
+                        style={{ width: `${(count / summary.total) * 100}%` }}
+                        title={`${k.toUpperCase()}: ${count}`}
+                      />
+                    )
+                  })}
+                </div>
+                <div className="log-meta-row num-cell">
+                  <span>2xx: {summary.s2}</span>
+                  <span>3xx: {summary.s3}</span>
+                  <span>4xx: {summary.s4}</span>
+                  <span className={summary.s5 > 0 ? 'danger-text' : ''}>5xx: {summary.s5}</span>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
         {node?.status === 'online' && !supportsFollow && (
           <p className="note log-follow-note">当前 Worker 支持手动查询。升级后可开启实时跟随。</p>
         )}
@@ -286,68 +368,158 @@ export default function Logs() {
             日志轮转或截断导致部分旧记录无法读取，已继续跟随可用记录。
           </p>
         )}
-        <Grid
-          rows={following ? logs.data?.slice().reverse() : logs.data}
-          rowKey={(r) => String(r.rowId)}
-          loading={logs.loading && !logs.data}
-          empty={
-            !node
-              ? '先登记并接入 Worker'
-              : node.status !== 'online'
-                ? 'Worker 尚未在线，无法读取本机日志'
-                : '当前条件没有匹配的日志'
-          }
-          columns={[
-            { title: '时间', cell: (r) => time(r.time) },
-            {
-              title: '类型 / 等级',
-              cell: (r) => (
-                <Chip>
-                  {r.kind} {r.level}
-                </Chip>
-              ),
-            },
-            {
-              title: '服务 / 主机',
-              cell: (r) => r.host || base.data?.sites.find((s) => s.id === r.siteId)?.name || '—',
-            },
-            {
-              title: '请求 / 消息',
-              cell: (r) => (
-                <span title={r.message || r.path} className="ellipsis">
-                  {[r.method, r.path].filter(Boolean).join(' ') || r.message || '—'}
-                </span>
-              ),
-            },
-            {
-              title: '状态码',
-              cell: (r) =>
-                r.status ? (
-                  <Chip tone={r.status >= 500 ? 'bad' : r.status >= 400 ? 'warn' : 'good'}>{r.status}</Chip>
-                ) : (
-                  '—'
+
+        {viewMode === 'stream' ? (
+          displayRows.length ? (
+            <div className="log-stream" role="log">
+              {displayRows.map((r) => (
+                <div
+                  key={r.rowId}
+                  className="log-stream-row"
+                  onClick={() => setActive(r)}
+                  title="点击查看完整日志详情"
+                >
+                  <span className="log-stream-time">{time(r.time)}</span>
+                  <span className={'log-stream-status ' + statusBucket(r.status)}>
+                    {r.status || r.level || r.kind}
+                  </span>
+                  <span className="log-stream-host">
+                    {r.host || base.data?.sites.find((s) => s.id === r.siteId)?.name || '—'}
+                  </span>
+                  <span className="log-stream-msg">
+                    {[r.method, r.path].filter(Boolean).join(' ') || r.message || '—'}
+                  </span>
+                  <span className="log-stream-dur">
+                    {r.durationMs == null ? '—' : fmt(r.durationMs, 1) + ' ms'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="panel-body">
+              <p className="hint">
+                {!node
+                  ? '先登记并接入 Worker'
+                  : node.status !== 'online'
+                    ? 'Worker 尚未在线，无法读取本机日志'
+                    : '当前条件没有匹配的日志'}
+              </p>
+            </div>
+          )
+        ) : (
+          <Grid
+            rows={displayRows}
+            rowKey={(r) => String(r.rowId)}
+            loading={logs.loading && !logs.data}
+            empty={
+              !node
+                ? '先登记并接入 Worker'
+                : node.status !== 'online'
+                  ? 'Worker 尚未在线，无法读取本机日志'
+                  : '当前条件没有匹配的日志'
+            }
+            columns={[
+              { title: '时间', cell: (r) => <span className="num-cell">{time(r.time)}</span> },
+              {
+                title: '类型 / 等级',
+                cell: (r) => (
+                  <Chip tone={r.level === 'error' || r.level === 'crit' ? 'bad' : 'neutral'}>
+                    {r.kind} {r.level}
+                  </Chip>
                 ),
-            },
-            { title: '耗时', cell: (r) => (r.durationMs == null ? '—' : fmt(r.durationMs, 1) + ' ms') },
-            { title: '操作', cell: (r) => <LinkButton onClick={() => setActive(r)}>详情</LinkButton> },
-          ]}
-        />
+              },
+              {
+                title: '服务 / 域名',
+                cell: (r) => {
+                  const label = r.host || base.data?.sites.find((s) => s.id === r.siteId)?.name
+                  return label ? (
+                    <button
+                      type="button"
+                      className="log-chip-btn mono"
+                      title="点击按此域名筛选"
+                      onClick={() => applyQuickKeyword(label)}
+                    >
+                      {label}
+                    </button>
+                  ) : (
+                    '—'
+                  )
+                },
+              },
+              {
+                title: '请求 / 消息',
+                cell: (r) => (
+                  <button
+                    type="button"
+                    className="log-chip-btn ellipsis mono"
+                    title={r.message || r.path}
+                    onClick={() => (r.path ? applyQuickKeyword(r.path) : setActive(r))}
+                  >
+                    {[r.method, r.path].filter(Boolean).join(' ') || r.message || '—'}
+                  </button>
+                ),
+              },
+              {
+                title: '状态码',
+                cell: (r) =>
+                  r.status ? (
+                    <button
+                      type="button"
+                      className="log-chip-btn"
+                      title="点击按此状态码筛选"
+                      onClick={() => setStatus(String(r.status))}
+                    >
+                      <Chip tone={r.status >= 500 ? 'bad' : r.status >= 400 ? 'warn' : 'good'}>
+                        {r.status}
+                      </Chip>
+                    </button>
+                  ) : (
+                    '—'
+                  ),
+              },
+              {
+                title: '耗时',
+                cell: (r) => (
+                  <span className={'num-cell' + ((r.durationMs || 0) >= 1000 ? ' danger-text' : '')}>
+                    {r.durationMs == null ? '—' : fmt(r.durationMs, 1) + ' ms'}
+                  </span>
+                ),
+              },
+              { title: '操作', cell: (r) => <LinkButton onClick={() => setActive(r)}>详情</LinkButton> },
+            ]}
+          />
+        )}
       </Panel>
+
       {active && (
         <Sheet title="日志详情" close={() => setActive(undefined)}>
-          <Panel>
+          <Panel
+            title="结构化字段"
+            tools={
+              <div className="actions">
+                {active.client && (
+                  <LinkButton onClick={() => applyQuickKeyword(active.client)}>按客户端 IP 筛选</LinkButton>
+                )}
+                {active.requestId && (
+                  <LinkButton onClick={() => applyQuickKeyword(active.requestId)}>
+                    按 Request ID 追踪
+                  </LinkButton>
+                )}
+              </div>
+            }
+          >
             <Details
               items={[
                 ['记录时间', time(active.time)],
                 ['节点', node?.name],
                 ['类型', active.kind],
                 ['域名', active.host],
-                ['路径', active.path],
+                ['路径', <span className="mono">{active.path || '—'}</span>],
                 ['请求方法', active.method],
-                ['请求 ID', active.requestId],
-                ['客户端', active.client],
+                ['请求 ID', <span className="mono">{active.requestId || '—'}</span>],
+                ['客户端', <span className="mono">{active.client || '—'}</span>],
                 ['HTTP 状态', active.status],
-                ['上游', active.upstream],
+                ['上游', <span className="mono">{active.upstream || '—'}</span>],
                 ['配置版本', active.revision],
                 ['响应字节', bytes(active.bytes)],
                 ['级别', active.level],
@@ -361,9 +533,6 @@ export default function Logs() {
             </Panel>
           )}
         </Sheet>
-      )}
-      {policy && base.data && (
-        <LogPolicy initial={base.data.policy} close={() => setPolicy(false)} saved={base.reload} />
       )}
     </>
   )

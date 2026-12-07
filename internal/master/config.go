@@ -2,6 +2,7 @@ package master
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"regexp"
@@ -273,21 +274,36 @@ func resolveSnapshot(db queryer, node string, include func(protocol.Site) bool) 
 }
 func (s *Server) preview(_ http.ResponseWriter, r *http.Request) (any, error) {
 	node := r.PathValue("id")
-	if _, err := load[Node](s.db, "node", node); err != nil {
+	n, err := load[Node](s.db, "node", node)
+	if err != nil {
 		return nil, err
 	}
-	var cfg string
+	var cfg, appliedCfg string
 	var sites []protocol.Site
-	err := transaction(s.db, func(tx *sql.Tx) error {
+	err = transaction(s.db, func(tx *sql.Tx) error {
 		snap, e := build(tx, node, nil)
 		if e != nil {
 			return e
 		}
 		sites = snap.Sites
 		cfg, e = validateRendered(snap)
-		return e
+		if e != nil {
+			return e
+		}
+		if n.AppliedRevision > 0 {
+			var raw []byte
+			if tx.QueryRow("SELECT body FROM revisions WHERE worker=? AND id=?", node, n.AppliedRevision).Scan(&raw) == nil {
+				var old protocol.Snapshot
+				if json.Unmarshal(raw, &old) == nil {
+					if rendered, re := validateRendered(old); re == nil {
+						appliedCfg = rendered
+					}
+				}
+			}
+		}
+		return nil
 	})
-	return map[string]any{"config": cfg, "sites": sites}, err
+	return map[string]any{"config": cfg, "appliedConfig": appliedCfg, "sites": sites}, err
 }
 func (s *Server) publish(_ http.ResponseWriter, r *http.Request) (any, error) {
 	ids := []string{r.PathValue("id")}

@@ -22,7 +22,7 @@ function BackendSummary({ rows }: { rows: Backend[] }) {
   )
 }
 
-export default function Upstreams() {
+export default function Upstreams({ embedded = false }: { embedded?: boolean }) {
   const [search, setSearch] = useState('')
   const [scope, setScope] = useState('')
   const [worker, setWorker] = useState('')
@@ -72,14 +72,29 @@ export default function Upstreams() {
 
   return (
     <>
-      <Heading title="上游服务" description="为反向代理配置后端、负载均衡和 Worker 使用范围。">
-        <Refresh click={reload} loading={loading} />
-        <Button type="primary" icon={<IconPlus />} onClick={create}>
-          新建上游组
-        </Button>
-      </Heading>
+      {!embedded && (
+        <Heading title="上游服务" description="为反向代理配置后端、负载均衡和 Worker 使用范围。">
+          <Refresh click={reload} loading={loading} />
+          <Button type="primary" icon={<IconPlus />} onClick={create}>
+            新建上游组
+          </Button>
+        </Heading>
+      )}
       <ErrorBox error={error} />
-      <Panel flush>
+      <Panel
+        title={embedded ? '上游服务组' : undefined}
+        tools={
+          embedded ? (
+            <>
+              <Refresh click={reload} loading={loading} />
+              <Button type="primary" size="small" icon={<IconPlus />} onClick={create}>
+                新建上游组
+              </Button>
+            </>
+          ) : undefined
+        }
+        flush
+      >
         <div className="toolbar upstream-toolbar">
           <input
             type="search"

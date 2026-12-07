@@ -144,21 +144,19 @@ function Editor({ current, close, saved }: { current: Settings; close: () => voi
   )
 }
 export default function SettingsPage() {
-  const [retention, setRetention] = useState<number>(),
-    [retry, setRetry] = useState<Delivery>(),
+  const [retry, setRetry] = useState<Delivery>(),
     [edit, setEdit] = useState(false),
     [testing, setTesting] = useState(''),
     [testError, setTestError] = useState(''),
     [tab, setTab] = useState<'events' | 'deliveries'>('events')
   const { data, error, loading, reload } = useResource(
     async (s) => {
-      const [settings, events, deliveries, retention] = await Promise.all([
+      const [settings, events, deliveries] = await Promise.all([
         request<Settings>('/notifications', 'GET', undefined, s),
         request<Event[]>('/events', 'GET', undefined, s),
         request<Delivery[]>('/deliveries', 'GET', undefined, s),
-        request<{ days: number }>('/retention', 'GET', undefined, s),
       ])
-      return { settings, events, deliveries, retention }
+      return { settings, events, deliveries }
     },
     [],
     7000,
@@ -185,9 +183,12 @@ export default function SettingsPage() {
   return (
     <>
       <Heading
-        title="Webhook 与告警"
-        description="设置 Bark 与通用 Webhook，测试接收端并查看每次投递结果。"
+        title="告警中心"
+        description="配置 Bark 与通用 Webhook 通知渠道，测试接收端并追踪每次告警投递状态。"
       >
+        <a className="link-button" href="#system">
+          数据保留与系统设置 →
+        </a>
         <Refresh click={reload} loading={loading} />
       </Heading>
       <ErrorBox error={testError || error} />
@@ -224,40 +225,6 @@ export default function SettingsPage() {
           </Button>
         </div>
       </Panel>
-      <Panel
-        title="指标数据保留"
-        tools={
-          <Button disabled={!data} onClick={() => setRetention(data?.retention.days)}>
-            修改保留天数
-          </Button>
-        }
-      >
-        <p className="hint">
-          Master 保存最近 {data?.retention.days ?? '—'} 天的节点采样，供历史趋势和报表查询。
-        </p>
-      </Panel>
-      {retention !== undefined && (
-        <FormDialog
-          title="修改历史指标保留天数"
-          close={() => setRetention(undefined)}
-          submit={async () => {
-            await request('/retention', 'PUT', { days: retention })
-            setRetention(undefined)
-            reload()
-          }}
-        >
-          <Field label="保留天数" hint="缩短保留周期后，超出期限的历史采样会被清理。">
-            <input
-              required
-              type="number"
-              min={1}
-              max={90}
-              value={retention}
-              onChange={(e) => setRetention(Number(e.target.value))}
-            />
-          </Field>
-        </FormDialog>
-      )}
       <Panel
         title="告警记录"
         tools={

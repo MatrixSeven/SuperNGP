@@ -83,7 +83,7 @@ export function Segments<T extends string>({
   )
 }
 
-export type Column<T> = { title: string; cell: (row: T) => ReactNode; width?: number }
+export type Column<T> = { title: ReactNode; cell: (row: T) => ReactNode; width?: number }
 export function Grid<T extends object>({
   rows,
   columns,
@@ -322,5 +322,64 @@ export function LinkButton({ children, onClick }: { children: ReactNode; onClick
     <button type="button" className="link-button" onClick={onClick}>
       {children}
     </button>
+  )
+}
+
+type DiffRow = { kind: 'ctx' | 'add' | 'del'; text: string }
+
+function computeLineDiff(before: string, after: string): DiffRow[] {
+  const a = before ? before.split('\n') : []
+  const b = after ? after.split('\n') : []
+  if (a.length * b.length > 250000) {
+    // Fallback for very large configs: simple set-based diff
+    const aSet = new Set(a)
+    const bSet = new Set(b)
+    return [
+      ...a.filter((l) => !bSet.has(l)).map((text): DiffRow => ({ kind: 'del', text })),
+      ...b.map((text): DiffRow => ({ kind: aSet.has(text) ? 'ctx' : 'add', text })),
+    ]
+  }
+  const m = a.length,
+    n = b.length
+  const dp = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1))
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1])
+    }
+  }
+  const rows: DiffRow[] = []
+  let i = 0,
+    j = 0
+  while (i < m && j < n) {
+    if (a[i] === b[j]) {
+      rows.push({ kind: 'ctx', text: a[i] })
+      i++
+      j++
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      rows.push({ kind: 'del', text: a[i++] })
+    } else {
+      rows.push({ kind: 'add', text: b[j++] })
+    }
+  }
+  while (i < m) rows.push({ kind: 'del', text: a[i++] })
+  while (j < n) rows.push({ kind: 'add', text: b[j++] })
+  return rows
+}
+
+export function DiffView({ before, after }: { before: string; after: string }) {
+  const rows = computeLineDiff(before, after)
+  const changed = rows.some((r) => r.kind !== 'ctx')
+  if (!changed) {
+    return <p className="note gap-top">待发布草稿与当前已生效配置完全一致，无新增变更。</p>
+  }
+  return (
+    <div className="diff-box" role="region" aria-label="配置变更对比">
+      {rows.map((row, idx) => (
+        <div key={idx} className={'diff-line ' + row.kind}>
+          <span className="diff-mark">{row.kind === 'add' ? '+' : row.kind === 'del' ? '−' : ' '}</span>
+          <span>{row.text || ' '}</span>
+        </div>
+      ))}
+    </div>
   )
 }

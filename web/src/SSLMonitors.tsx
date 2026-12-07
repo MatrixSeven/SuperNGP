@@ -86,7 +86,7 @@ function Editor({ initial, saved, close }: { initial: Monitor; saved: () => void
     </FormDialog>
   )
 }
-export default function SSLMonitors() {
+export default function SSLMonitors({ embedded = false }: { embedded?: boolean }) {
   const [edit, setEdit] = useState<Monitor>(),
     [del, setDel] = useState<Monitor>(),
     [checking, setChecking] = useState(''),
@@ -120,22 +120,32 @@ export default function SSLMonitors() {
   }
   return (
     <>
-      <Heading
-        title="SSL 到期监控"
-        description="独立检查 HTTPS 域名的证书到期时间和信任链，按提前天数告警。"
-      >
-        <Refresh click={reload} loading={loading} />
-        <Button type="primary" icon={<IconPlus />} onClick={() => setEdit({ ...empty })}>
-          添加 SSL 监控
-        </Button>
-      </Heading>
+      {!embedded && (
+        <Heading
+          title="SSL 到期监控"
+          description="独立检查 HTTPS 域名的证书到期时间和信任链，按提前天数告警。"
+        >
+          <Refresh click={reload} loading={loading} />
+          <Button type="primary" icon={<IconPlus />} onClick={() => setEdit({ ...empty })}>
+            添加 SSL 监控
+          </Button>
+        </Heading>
+      )}
       <ErrorBox error={checkError || error} />
       <Panel
-        title="监控目标"
+        title="独立 SSL 监控目标"
         tools={
-          <a className="link-button" href="#settings">
-            配置 Webhook / Bark →
-          </a>
+          <>
+            <a className="link-button" href="#alerts">
+              配置告警渠道 →
+            </a>
+            {embedded && <Refresh click={reload} loading={loading} />}
+            {embedded && (
+              <Button type="primary" size="small" icon={<IconPlus />} onClick={() => setEdit({ ...empty })}>
+                添加 SSL 监控
+              </Button>
+            )}
+          </>
         }
         flush
       >
