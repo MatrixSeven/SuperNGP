@@ -11,6 +11,7 @@ import { RouteEditor } from './route-editor'
 import { canReissue, certificateBusy, ReissueCertificate, ServiceCertificate } from './acme-form'
 import { CertSheet } from './Certificates'
 import ServiceDeployments from './ServiceDeployments'
+import { ServiceIPAccess } from './service-ip-access'
 import Upstreams from './Upstreams'
 
 type ServiceTab = 'sites' | 'upstreams' | 'publish'
@@ -352,6 +353,7 @@ export default function Services() {
   const [tab, setTab] = useState<ServiceTab>(resolveServiceTab),
     [site, setSite] = useState<Site>(),
     [issue, setIssue] = useState<Site>(),
+    [access, setAccess] = useState<Site>(),
     [certFocus, setCertFocus] = useState(''),
     [renewId, setRenewId] = useState(''),
     [deployed, setDeployed] = useState(''),
@@ -626,6 +628,9 @@ export default function Services() {
                           </LinkButton>
                         )
                       )}
+                      <LinkButton onClick={() => setAccess(s)}>
+                        {s.ipAccess?.mode === 'deny' ? 'IP 黑名单' : s.ipAccess?.mode === 'allow' ? 'IP 白名单' : 'IP 访问控制'}
+                      </LinkButton>
                       <LinkButton onClick={() => setDeployed(s.id)}>部署与下线</LinkButton>
                     </div>
                   )
@@ -679,6 +684,12 @@ export default function Services() {
           close={() => setDeployed('')}
           saved={reload}
         />
+      )}
+      {access && (
+        <ServiceIPAccess site={access} close={() => setAccess(undefined)} saved={(published) => {
+          reload()
+          if (published) setDeployed(access.id)
+        }} />
       )}
       {site && (
         <SiteForm

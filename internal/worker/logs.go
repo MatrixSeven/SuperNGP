@@ -53,6 +53,18 @@ func decodeLine(kind string, line []byte) (protocol.LogEntry, bool) {
 		if len(record.Message) > 2048 {
 			record.Message = record.Message[:2048]
 		}
+		for key, value := range record.Headers {
+			switch key {
+			case "User-Agent", "Referer", "Origin", "Content-Type", "CF-Connecting-IP", "X-Forwarded-For", "X-Real-IP", "X-Forwarded-Proto":
+				if value == "" || value == "-" {
+					delete(record.Headers, key)
+				} else if len(value) > 512 {
+					record.Headers[key] = value[:512]
+				}
+			default:
+				delete(record.Headers, key)
+			}
+		}
 		return record.LogEntry, true
 	}
 	if len(line) < 22 {
@@ -151,6 +163,15 @@ func (r *Runtime) query(q protocol.LogQuery) protocol.LogResult {
 	if len(result.Entries) > limit {
 		result.Entries = result.Entries[len(result.Entries)-limit:]
 	}
+	size := 0
+	for i := len(result.Entries) - 1; i >= 0; i-- {
+		row, _ := json.Marshal(result.Entries[i])
+		size += len(row) + 1
+		if size > followPayloadLimit {
+			result.Entries = result.Entries[i+1:]
+			break
+		}
+	}
 	return result
 }
 
@@ -206,7 +227,7 @@ func logSegments(base string) ([]logSegment, error) {
 	return result, nil
 }
 
-func (r *Runtime) rotate(meter *sampler) (err error) {
+func (r *Runtime) rotate() (err error) {
 	policy := r.state.LogPolicy
 	size := policy.MaxMegabytes
 	if size <= 0 {
@@ -248,22 +269,9 @@ func (r *Runtime) rotate(meter *sampler) (err error) {
 			if seg.number < keep || seg.number == keep && !rotateCurrent {
 				continue
 			}
-			if kind == "access" {
-				consumed, e := meter.consumed(seg.path)
-				if e != nil {
-					return e
-				}
-				if !consumed {
-					// Finish accounting for this segment before the retention
-					// window removes it. Size is a rotation threshold, not a write cap.
-					rotateCurrent = false
-					continue
-				}
-			}
-			if seg.number > keep {
-				if e := os.Remove(seg.path); e != nil {
-					return e
-				}
+			// Statistics are best effort. Retention also applies to unread segments.
+			if e := os.Remove(seg.path); e != nil {
+				return e
 			}
 		}
 		if !rotateCurrent {
@@ -317,18 +325,6 @@ func newSampler(r *Runtime) (*sampler, error) {
 	}
 	return s, nil
 }
-func (s *sampler) consumed(path string) (bool, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return false, err
-	}
-	defer f.Close()
-	id, size, err := fileIdentity(f)
-	if err != nil {
-		return false, err
-	}
-	return s.cursors[id].Offset >= size, nil
-}
 func (s *sampler) collect(r *Runtime) (*protocol.Metrics, error) {
 	m := &protocol.Metrics{Time: time.Now().UTC()}
 	busy, total, used, mem := hostSample()
@@ -349,12 +345,15 @@ func (s *sampler) collect(r *Runtime) (*protocol.Metrics, error) {
 				if len(f) == 3 {
 					count, parseErr := strconv.ParseInt(f[2], 10, 64)
 					if parseErr == nil {
+						var probes int64
+						if r.probeRequests != nil {
+							probes = r.probeRequests.Load()
+						}
 						if s.hasRequests && count >= s.previousRequests {
-							// The private revision/status checks are also counted by stub_status.
-							m.Requests = max(int64(0), count-s.previousRequests-(r.probeRequests-s.previousProbes))
+							m.Requests = max(int64(0), count-s.previousRequests-(probes-s.previousProbes))
 						}
 						s.previousRequests = count
-						s.previousProbes = r.probeRequests
+						s.previousProbes = probes
 						s.hasRequests = true
 						m.Connections = max(int64(0), m.Connections-1)
 					}
@@ -367,7 +366,7 @@ func (s *sampler) collect(r *Runtime) (*protocol.Metrics, error) {
 		return nil, err
 	}
 	stats := map[string]*protocol.SiteMetrics{}
-	budget := int64(32 << 20)
+	budget := int64(4 << 20)
 	positions := map[string]fileCursor{}
 	for _, seg := range segments {
 		f, err := os.Open(seg.path)
@@ -413,18 +412,26 @@ func (s *sampler) collect(r *Runtime) (*protocol.Metrics, error) {
 }
 func countLogLines(r io.Reader, pos *fileCursor, stats map[string]*protocol.SiteMetrics) error {
 	return readLogLines(r, pos, func(line []byte) bool {
-		entry, ok := decodeLine("access", line)
-		if !ok || entry.SiteID == "" {
+		var entry struct {
+			SiteID  string  `json:"siteId"`
+			Status  int     `json:"status"`
+			Seconds float64 `json:"seconds"`
+			Bytes   int64   `json:"bytes"`
+		}
+		if json.Unmarshal(line, &entry) != nil || entry.SiteID == "" {
 			return true
 		}
 		v := stats[entry.SiteID]
 		if v == nil {
+			if len(stats) >= 4096 {
+				return true
+			}
 			v = &protocol.SiteMetrics{SiteID: entry.SiteID}
 			stats[entry.SiteID] = v
 		}
 		v.Requests++
 		v.Bytes += entry.Bytes
-		v.SumLatencyMS += entry.DurationMS
+		v.SumLatencyMS += entry.Seconds * 1000
 		switch entry.Status / 100 {
 		case 4:
 			v.Errors4xx++

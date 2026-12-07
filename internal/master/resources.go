@@ -213,6 +213,14 @@ func checkCapabilities(n Node, snap protocol.Snapshot) error {
 		if err := check(site.HSTS || site.MaxBodyMiB == -1 || site.RedirectHTTPS && site.RedirectHTTPSStatus == 301, protocol.HTTPPolicyCapability); err != nil {
 			return err
 		}
+		if site.IPAccess != nil {
+			if err := check(true, protocol.IPAccessCapability); err != nil {
+				return err
+			}
+			if err := check(site.IPAccess.SourceHeader != "", protocol.IPRealCapability); err != nil {
+				return err
+			}
+		}
 		if err := check(site.HTTP2, "http2"); err != nil {
 			return err
 		}

@@ -16,8 +16,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"super-ngp/internal/protocol"
@@ -40,9 +42,11 @@ type Runtime struct {
 	state                runtimeState
 	stub                 bool
 	http2                bool
+	realIP               bool
+	ipAccess             bool
 	upstreamKeepalive    bool
 	client               *http.Client
-	probeRequests        int64
+	probeRequests        *atomic.Int64
 }
 
 func newID() (string, error) {
@@ -79,6 +83,12 @@ func (r *Runtime) capabilities() []string {
 	features := []string{"static", "sse", protocol.HTTP01Capability, protocol.BodySizeCapability, protocol.RuntimeLimitsCapability, protocol.RouteTuningCapability, protocol.HTTPPolicyCapability, protocol.LogFollowCapability, "revision-high-water"}
 	if r.upstreamKeepalive {
 		features = append(features, protocol.UpstreamKeepaliveCapability)
+	}
+	if r.ipAccess {
+		features = append(features, protocol.IPAccessCapability)
+	}
+	if r.realIP {
+		features = append(features, protocol.IPRealCapability)
 	}
 	if r.http2 {
 		features = append(features, "http2")
@@ -128,8 +138,11 @@ func openRuntime(dataDir, binary string) (*Runtime, error) {
 	if !ok || !nginxVersionAtLeast(version, 0, 0, 0) {
 		return nil, fmt.Errorf("unexpected nginx -V output: %s", line)
 	}
-	rt := &Runtime{Dir: dir, Binary: binary, Version: version, stub: strings.Contains(string(out), "--with-http_stub_status_module"), client: &http.Client{Timeout: 750 * time.Millisecond, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: noRedirect}}
+	rt := &Runtime{Dir: dir, Binary: binary, Version: version, stub: strings.Contains(string(out), "--with-http_stub_status_module"), client: &http.Client{Timeout: 750 * time.Millisecond, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: noRedirect}, probeRequests: new(atomic.Int64)}
 	rt.http2 = supportsHTTP2(rt.Version, string(out))
+	flags := strings.Fields(string(out))
+	rt.realIP = slices.Contains(flags, "--with-http_realip_module")
+	rt.ipAccess = !slices.Contains(flags, "--without-http_geo_module")
 	rt.upstreamKeepalive = nginxVersionAtLeast(rt.Version, 1, 15, 3) && !strings.Contains(string(out), "--without-http_upstream_keepalive_module")
 	file := filepath.Join(dir, "state.json")
 	if err := readJSON(file, &rt.state); err != nil {
@@ -173,7 +186,9 @@ func (r *Runtime) get(path string) (string, error) {
 		return "", err
 	}
 	defer res.Body.Close()
-	r.probeRequests++
+	if r.probeRequests != nil {
+		r.probeRequests.Add(1)
+	}
 	if res.StatusCode != 200 {
 		return "", fmt.Errorf("probe HTTP %d", res.StatusCode)
 	}

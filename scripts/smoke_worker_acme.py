@@ -157,6 +157,20 @@ def smoke(args):
         signer = nodes[initial["issuerWorkerId"]][1]
         assert list(signer.rglob("key.der")), "ACME account key was not kept on signing Worker"
         assert not (master_data / "acme").exists(), "Master executed HTTP-01 order"
+        policy = request(f"/api/services/{site['id']}/ip-access", "PUT", {
+            "policy": {"mode": "allow", "addresses": ["192.0.2.19"]}, "publish": True,
+        })
+        def access_applied():
+            return all(n["appliedRevision"] == policy["revisions"][n["id"]] for n in request("/api/nodes"))
+        wait_for(access_applied, "all Workers applied site allowlist", 40)
+        blocked = urllib.request.Request(f"http://{ingress[0]}/", headers={"Host": domain})
+        try:
+            api.open(blocked, timeout=3).close()
+        except urllib.error.HTTPError as err:
+            assert err.code == 403, err.code
+            err.close()
+        else:
+            raise AssertionError("site allowlist did not block ordinary traffic")
         request(f"/api/certificates/{cert['id']}/renew", "POST", {})
         wait_for(is_issued, "renew via assigned Worker", 120)
         second = wait_for(lambda: applied_leaf(first), "new live TLS leaf on both nodes without manual publish", 50)
@@ -170,7 +184,7 @@ def smoke(args):
         checks = request(receipt + "/check", "POST", {})
         assert len(checks) == len(nodes) and all(c["scope"] == "node" and c["ok"] and
                c["fingerprint"] == fingerprint and c.get("issuer") for c in checks)
-        print("PASS real Worker ACME issue, Master result sync, renewal and automatic Nginx TLS switch on two Workers", flush=True)
+        print("PASS real HTTP-01 renewal through a protected site and automatic TLS switch on both Workers", flush=True)
 
 
 if __name__ == "__main__":

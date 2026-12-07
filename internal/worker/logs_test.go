@@ -143,14 +143,10 @@ func TestRotationKeepsLateOldWritesAndNewFileOffsetsAcrossRestart(t *testing.T) 
 		t.Fatalf("cold-start delta=%d", again.first().Requests)
 	}
 }
-func TestRotatedRetentionDoesNotDeleteUncountedRows(t *testing.T) {
+func TestRotatedRetentionDropsUnreadSegments(t *testing.T) {
 	r := &Runtime{Dir: t.TempDir()}
 	r.state.LogPolicy = protocol.LogPolicy{KeepFiles: 1, MaxMegabytes: 1}
 	if e := os.Mkdir(filepath.Join(r.Dir, "logs"), 0700); e != nil {
-		t.Fatal(e)
-	}
-	meter, e := newSampler(r)
-	if e != nil {
 		t.Fatal(e)
 	}
 	base := r.logPath("access")
@@ -162,17 +158,7 @@ func TestRotatedRetentionDoesNotDeleteUncountedRows(t *testing.T) {
 		metricLine(t, f, 200)
 		f.Close()
 	}
-	if e := r.rotate(meter); e != nil {
-		t.Fatal(e)
-	}
-	if _, e := os.Stat(base + ".4"); e != nil {
-		t.Fatal("unread segment deleted before counting")
-	}
-	m, e := meter.collect(r)
-	if e != nil || m.Requests != 2 {
-		t.Fatal("missing pre-rotation backlog", e)
-	}
-	if e := r.rotate(meter); e != nil {
+	if e := r.rotate(); e != nil {
 		t.Fatal(e)
 	}
 	for _, n := range []int{2, 4} {
@@ -308,7 +294,7 @@ func TestRealNginxRotationCountsStaticAndCompletedSSE(t *testing.T) {
 		}
 		trafficDone <- nil
 	}()
-	if e := r.rotate(box.sampler); e != nil {
+	if e := r.rotate(); e != nil {
 		t.Fatal(e)
 	}
 	if e := <-trafficDone; e != nil {

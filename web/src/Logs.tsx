@@ -29,6 +29,17 @@ function statusBucket(code?: number) {
   return 's2'
 }
 
+function logAddress(row: LogRow) {
+  if (!row.path) return ''
+  const authority = row.authority || row.host
+  return row.scheme && authority ? row.scheme + '://' + authority + row.path : row.path
+}
+
+function forwardedIP(row: LogRow) {
+  const headers = row.headers
+  return headers?.['CF-Connecting-IP'] || headers?.['X-Forwarded-For'] || headers?.['X-Real-IP']
+}
+
 export default function Logs() {
   const [nodeId, setNode] = useState(
       () => new URLSearchParams(location.hash.split('?')[1]).get('node') || '',
@@ -387,7 +398,7 @@ export default function Logs() {
                     {r.host || base.data?.sites.find((s) => s.id === r.siteId)?.name || '—'}
                   </span>
                   <span className="log-stream-msg">
-                    {[r.method, r.path].filter(Boolean).join(' ') || r.message || '—'}
+                    {[r.method, logAddress(r)].filter(Boolean).join(' ') || r.message || '—'}
                   </span>
                   <span className="log-stream-dur">
                     {r.durationMs == null ? '—' : fmt(r.durationMs, 1) + ' ms'}
@@ -447,18 +458,32 @@ export default function Logs() {
                 },
               },
               {
-                title: '请求 / 消息',
+                title: kind === 'access' ? '请求地址' : '请求 / 消息',
                 cell: (r) => (
                   <button
                     type="button"
                     className="log-chip-btn ellipsis mono"
-                    title={r.message || r.path}
+                    title={r.message || logAddress(r)}
                     onClick={() => (r.path ? applyQuickKeyword(r.path) : setActive(r))}
                   >
-                    {[r.method, r.path].filter(Boolean).join(' ') || r.message || '—'}
+                    {[r.method, logAddress(r)].filter(Boolean).join(' ') || r.message || '—'}
                   </button>
                 ),
               },
+              ...(kind === 'access' ? [{
+                title: '来源 IP',
+                cell: (r: LogRow) => (
+                  <>
+                    {r.client ? <button type="button" className="log-chip-btn mono"
+                      title="按此 IP 筛选" onClick={() => applyQuickKeyword(r.client)}>
+                      {r.client}
+                    </button> : '—'}
+                    {forwardedIP(r) && forwardedIP(r) !== r.client && (
+                      <small className="subline log-field" title="代理上报，原始请求头">转发头 {forwardedIP(r)}</small>
+                    )}
+                  </>
+                ),
+              }] : []),
               {
                 title: '状态码',
                 cell: (r) =>
@@ -514,10 +539,12 @@ export default function Logs() {
                 ['节点', node?.name],
                 ['类型', active.kind],
                 ['域名', active.host],
-                ['路径', <span className="mono">{active.path || '—'}</span>],
+                ['请求地址', <span className="mono log-field">{logAddress(active) || '—'}</span>],
                 ['请求方法', active.method],
                 ['请求 ID', <span className="mono">{active.requestId || '—'}</span>],
-                ['客户端', <span className="mono">{active.client || '—'}</span>],
+                ['客户端 IP', <span className="mono">{active.client || '—'}</span>],
+                ['直连对端 IP', <span className="mono">{active.peer || active.client || '—'}</span>],
+                ['HTTP 协议', active.httpProtocol],
                 ['HTTP 状态', active.status],
                 ['上游', <span className="mono">{active.upstream || '—'}</span>],
                 ['配置版本', active.revision],
@@ -527,6 +554,18 @@ export default function Logs() {
               ]}
             />
           </Panel>
+          {active.kind === 'access' && (
+            <Panel title="请求头">
+              {active.headers && Object.keys(active.headers).length ? (
+                <Details items={Object.entries(active.headers).map(([key, value]) => [
+                  key, <span className="mono log-field">{value}</span>,
+                ])} />
+              ) : (
+                <p className="hint">此条日志没有记录可展示的请求头。</p>
+              )}
+              <p className="hint">转发来源头展示的是收到的内容。实际采用的来源见上方客户端 IP。</p>
+            </Panel>
+          )}
           {active.message && (
             <Panel title="原始消息">
               <pre>{active.message}</pre>

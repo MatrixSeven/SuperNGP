@@ -1679,3 +1679,26 @@ pre {
     display: none;
   }
 }
+
+.upgrade-targets {
+  display: grid;
+  gap: 10px;
+  max-height: 300px;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.upgrade-targets legend {
+  padding-inline: 6px;
+}
+
+.upgrade-impact {
+  margin-block: 12px;
+}
+
+.log-field {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}

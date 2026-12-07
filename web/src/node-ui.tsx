@@ -18,6 +18,7 @@ import {
 } from './ui'
 import type { Join, NodeRow, Site } from './models'
 import { RecoveryPanel, type RecoveryNode } from './node-recovery'
+import { hasUpgradePlatform, upgradeActive, WorkerUpgradeDialog } from './worker-upgrade'
 
 export const rev = (n?: number) => (n ? '#' + n : '—')
 export const stateNames: Record<string, string> = {
@@ -228,7 +229,8 @@ export function NodeSheet({
     [rollback, setRollback] = useState<number>(),
     [publish, setPublish] = useState(false)
   const [retire, setRetire] = useState(false),
-    [reapply, setReapply] = useState(false)
+    [reapply, setReapply] = useState(false),
+    [upgrading, setUpgrading] = useState(false)
   const recovering = !!node.recovery && node.recovery.state !== 'complete'
   const retired = node.status === 'retired'
   const [rejoin, setRejoin] = useState(false),
@@ -277,7 +279,16 @@ export function NodeSheet({
 
       {tab === 'overview' && (
         <>
-          <Panel title="Worker 详情" tools={<NodeStatus node={node} />}>
+          <Panel title="Worker 详情" tools={
+            <>
+              <NodeStatus node={node} />
+              {hasUpgradePlatform(node) && !recovering && (
+                <Button size="small" onClick={() => setUpgrading(true)}>
+                  {upgradeActive(node) ? '跟踪升级' : '升级此 Worker'}
+                </Button>
+              )}
+            </>
+          }>
             <Details
               items={[
                 ['节点 ID', <span className="mono">{node.id}</span>],
@@ -308,6 +319,8 @@ export function NodeSheet({
                               'log-follow': '增量日志跟随',
                               'upstream-keepalive': '上游连接复用',
                               'site-http-policy': 'HTTP 安全与缓存策略',
+                              'site-ip-access': 'IP 黑白名单',
+                              'site-ip-realip': '受信代理来源 IP',
                             })[c] || c,
                         )
                         .join('、')
@@ -348,9 +361,6 @@ export function NodeSheet({
                 <a className="link-button" href={'#logs?node=' + ident(node.id)}>
                   查看节点日志
                 </a>
-                <a className="link-button" href={'#nodes?tab=releases&node=' + ident(node.id)}>
-                  升级此 Worker
-                </a>
                 <a className="link-button" href={'#nodes?tab=migrations&source=' + ident(node.id)}>
                   从此节点迁移
                 </a>
@@ -358,6 +368,17 @@ export function NodeSheet({
             )}
           </Panel>
         </>
+      )}
+
+      {upgrading && (
+        <WorkerUpgradeDialog key={node.id} node={node} track={false} saved={reload}
+          close={() => setUpgrading(false)}
+          manage={() => {
+            setUpgrading(false)
+            close()
+            location.hash = '#nodes?tab=releases&view=packages'
+          }}
+        />
       )}
 
       {tab === 'publish' && !retired && (

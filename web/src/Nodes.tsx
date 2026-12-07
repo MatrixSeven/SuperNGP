@@ -7,6 +7,7 @@ import { JoinCommands } from './JoinCommands'
 import { NodeForm, NodeSheet, NodeStatus, Revisions } from './node-ui'
 import Migrations from './Migrations'
 import Releases from './Releases'
+import { hasUpgradePlatform, upgradeActive, WorkerUpgradeDialog } from './worker-upgrade'
 import type { Join, NodeRow, Site } from './models'
 
 type NodeTab = 'list' | 'migrations' | 'releases'
@@ -28,6 +29,7 @@ export default function Nodes() {
     [statusFilter, setStatusFilter] = useState<StatusFilter>('all'),
     [search, setSearch] = useState(''),
     [focus, setFocus] = useState(() => new URLSearchParams(location.hash.split('?')[1]).get('focus') || ''),
+    [upgrading, setUpgrading] = useState(''),
     [edit, setEdit] = useState<NodeRow | null>(),
     [info, setInfo] = useState<Join>()
 
@@ -75,6 +77,7 @@ export default function Nodes() {
       ),
     )
 
+  const upgradeNode = data?.nodes.find((n) => n.id === upgrading)
   const focused = data?.nodes.find((n) => n.id === focus),
     groups = Object.values(
       nodes.reduce<Record<string, NodeRow[]>>((o, n) => {
@@ -207,6 +210,11 @@ export default function Nodes() {
                   cell: (n) => (
                     <div className="actions">
                       <LinkButton onClick={() => setFocus(n.id)}>详情与发布</LinkButton>
+                      {hasUpgradePlatform(n) && (
+                        <LinkButton onClick={() => setUpgrading(n.id)}>
+                          {upgradeActive(n) ? '跟踪升级' : '升级'}
+                        </LinkButton>
+                      )}
                       {n.status !== 'retired' && (
                         <LinkButton onClick={() => setEdit(n)}>编辑</LinkButton>
                       )}
@@ -260,6 +268,15 @@ export default function Nodes() {
         />
       )}
       {info && <JoinCommands info={info} close={() => setInfo(undefined)} />}
+      {upgradeNode && (
+        <WorkerUpgradeDialog key={upgradeNode.id} node={upgradeNode} track={false} saved={reload}
+          close={() => setUpgrading('')}
+          manage={() => {
+            setUpgrading('')
+            location.hash = '#nodes?tab=releases&view=packages'
+          }}
+        />
+      )}
       {focused && (
         <NodeSheet
           node={focused}

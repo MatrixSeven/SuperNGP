@@ -281,7 +281,27 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 	if slices.ContainsFunc(s.Upstreams, func(u protocol.Upstream) bool { return u.Keepalive > 0 }) {
 		b.WriteString("  map $http_upgrade $ngp_keepalive_connection { default upgrade; '' ''; }\n")
 	}
-	fmt.Fprintf(&b, `  log_format ngp escape=json '{"time":"$time_iso8601","kind":"access","siteId":"$ngp_site","host":"$host","method":"$request_method","path":"$uri","client":"$remote_addr","requestId":"$request_id","status":$status,"upstream":"$upstream_addr","seconds":$request_time,"bytes":$bytes_sent,"revision":%d}';`+"\n", s.Revision)
+	b.WriteString(`  map $http_referer $ngp_referer {
+    default "";
+    "~^(?<ngp_referer_url>https?://[^/?#@]+(?:/[^?#]*)?)(?=[?#]|$)" $ngp_referer_url;
+  }
+  map $request_uri $ngp_request_path {
+    "~^(?<ngp_original_path>[^?]*)" $ngp_original_path;
+  }
+`)
+	peer := "$remote_addr"
+	if slices.ContainsFunc(s.Sites, func(site protocol.Site) bool {
+		return site.Enabled && site.IPAccess != nil && site.IPAccess.SourceHeader != ""
+	}) {
+		peer = "$realip_remote_addr"
+	}
+	fmt.Fprintf(&b, `  log_format ngp escape=json
+    '{"time":"$time_iso8601","kind":"access","siteId":"$ngp_site","host":"$host","method":"$request_method","path":"$ngp_request_path",'
+    '"scheme":"$scheme","authority":"$http_host","client":"$remote_addr","peer":"%s","httpProtocol":"$server_protocol",'
+    '"requestId":"$request_id","status":$status,"upstream":"$upstream_addr","seconds":$request_time,"bytes":$bytes_sent,"revision":%d,'
+    '"headers":{"User-Agent":"$http_user_agent","Referer":"$ngp_referer","Origin":"$http_origin","Content-Type":"$http_content_type",'
+    '"CF-Connecting-IP":"$http_cf_connecting_ip","X-Forwarded-For":"$http_x_forwarded_for","X-Real-IP":"$http_x_real_ip","X-Forwarded-Proto":"$http_x_forwarded_proto"}}';
+`, peer, s.Revision)
 	b.WriteString("  access_log off;\n")
 	up := map[string]protocol.Upstream{}
 	for _, u := range s.Upstreams {
@@ -337,7 +357,7 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 	}
 	dualPorts := map[int]bool{}
 	siteIDs := map[string]bool{}
-	for _, site := range s.Sites {
+	for i, site := range s.Sites {
 		if !site.Enabled {
 			continue
 		}
@@ -374,6 +394,15 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 				dualDomains[strings.ToLower(d)] = true
 			}
 		}
+		ipAccess, err := NormalizeIPAccess(site.IPAccess)
+		if err != nil {
+			return "", err
+		}
+		var httpGuard, tlsGuard string
+		if ipAccess != nil {
+			httpGuard = renderIPAccess(&b, ipAccess, i, site.Domains, challenges)
+			tlsGuard = fmt.Sprintf("$ngp_ip_blocked_%d", i)
+		}
 		for _, tlsPort := range []bool{false, true} {
 			p := site.HTTPPort
 			if tlsPort {
@@ -409,6 +438,13 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 				options = " ssl"
 			}
 			fmt.Fprintf(&b, "  server {\n    %s\n    server_name %s;\n    set $ngp_site '%s';\n", local.listeners(p, true, site.IPv6, options), strings.Join(site.Domains, " "), site.ID)
+			if ipAccess != nil {
+				guard := httpGuard
+				if tlsPort {
+					guard = tlsGuard
+				}
+				renderServerIPAccess(&b, ipAccess, guard)
+			}
 			if site.MaxBodyMiB == -1 {
 				b.WriteString("    client_max_body_size 0;\n")
 			} else if site.MaxBodyMiB > 0 {

@@ -37,6 +37,7 @@ func (s *Server) configRoutes() {
 		s.route(method+" /api/upstreams"+suffix, true, s.saveUpstream)
 	}
 	s.lifecycleRoutes()
+	s.route("PUT /api/services/{id}/ip-access", true, s.saveIPAccess)
 	s.upstreamRoutes()
 	s.route("GET /api/log-policy", true, func(http.ResponseWriter, *http.Request) (any, error) { return logPolicy(s.db) })
 	s.route("PUT /api/log-policy", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -147,6 +148,19 @@ func (s *Server) saveSite(_ http.ResponseWriter, r *http.Request) (any, error) {
 		site.ID, e = objectID(tx, r, "site")
 		if e != nil {
 			return e
+		}
+		if r.Method == http.MethodPut {
+			current, err := load[protocol.Site](tx, "site", site.ID)
+			if err != nil {
+				return err
+			}
+			site.IPAccess = current.IPAccess
+		} else {
+			policy, err := worker.NormalizeIPAccess(site.IPAccess)
+			if err != nil {
+				return problem(400, "%s", err)
+			}
+			site.IPAccess = policy
 		}
 		for _, n := range site.NodeIDs {
 			if _, e := mappingNode(tx, n); e != nil {

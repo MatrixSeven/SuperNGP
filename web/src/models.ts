@@ -32,6 +32,7 @@ export interface NodeRow {
   lastSeen: string
   releaseId?: string
   expectedVersion?: string
+  upgradeAttempt?: string
   upgradeStatus?: string
   upgradeError?: string
   requestsPerSecond?: number | null
@@ -54,6 +55,12 @@ export interface Route {
   timeoutSeconds?: number
   stripPrefix?: boolean
 }
+export interface IPAccess {
+  mode: 'off' | 'allow' | 'deny'
+  addresses: string[]
+  sourceHeader?: string
+  trustedProxies?: string[]
+}
 export interface Site {
   id: string
   name: string
@@ -70,6 +77,7 @@ export interface Site {
   enabled: boolean
   routes: Route[]
   nodeIds?: string[]
+  ipAccess?: IPAccess
 }
 export interface Backend {
   address: string
@@ -153,7 +161,12 @@ export interface LogRow {
   host?: string
   method?: string
   path?: string
+  scheme?: string
+  authority?: string
   client?: string
+  peer?: string
+  httpProtocol?: string
+  headers?: Record<string, string>
   requestId?: string
   status?: number
   upstream?: string

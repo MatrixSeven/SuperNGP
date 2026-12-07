@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -8,10 +9,76 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"sync/atomic"
 	"time"
 
 	"super-ngp/internal/protocol"
 )
+
+type metricsWork struct {
+	runtime Runtime
+	ack     time.Time
+}
+
+type metricsMaintenance struct {
+	work chan metricsWork
+	head atomic.Pointer[protocol.Metrics]
+}
+
+// Statistics I/O may lag or stall. Heartbeats only offer a snapshot of the
+// runtime and read the last published sample. At most one pass waits in line.
+func startMetrics(ctx context.Context) *metricsMaintenance {
+	m := &metricsMaintenance{work: make(chan metricsWork, 1)}
+	go m.run(ctx)
+	return m
+}
+
+func (m *metricsMaintenance) schedule(r *Runtime, ack time.Time) {
+	select {
+	case m.work <- metricsWork{runtime: *r, ack: ack}:
+	default:
+	}
+}
+
+func (m *metricsMaintenance) run(ctx context.Context) {
+	var box *metricsOutbox
+	var lastCapture time.Time
+	var lastError string
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case work := <-m.work:
+			r := &work.runtime
+			var err error
+			if box != nil {
+				if head := box.first(); head != nil && head.Time.Equal(work.ack) {
+					err = box.acknowledge(work.ack)
+					m.head.Store(box.first())
+				}
+			}
+			if time.Since(lastCapture) >= 3*time.Second {
+				lastCapture = time.Now()
+				if box == nil {
+					box, err = openMetrics(r)
+				}
+				if box != nil && err == nil {
+					err = box.capture(r)
+					m.head.Store(box.first())
+				}
+				err = errors.Join(err, r.rotate())
+			}
+			if err != nil {
+				if err.Error() != lastError {
+					lastError = err.Error()
+					r.note("warn", "metrics/log maintenance: "+lastError)
+				}
+			} else {
+				lastError = ""
+			}
+		}
+	}
+}
 
 // The offsets and unsent deltas share a single atomic commit. A crash can
 // therefore replay a whole sample, but never advance past an unreported request.
@@ -133,6 +200,11 @@ func queueMetrics(existing []protocol.Metrics, newest protocol.Metrics) []protoc
 		add(m)
 	}
 	add(newest)
+	const maxSamples = 256
+	if len(queue) > maxSamples {
+		copy(queue[1:], queue[len(queue)-maxSamples+1:])
+		queue = queue[:maxSamples]
+	}
 	return queue
 }
 func mergeMetrics(a, b protocol.Metrics) (protocol.Metrics, bool) {

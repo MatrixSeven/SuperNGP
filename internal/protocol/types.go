@@ -22,6 +22,8 @@ const (
 	UpstreamKeepaliveCapability = "upstream-keepalive"
 	HTTPPolicyCapability        = "site-http-policy"
 	LogFollowCapability         = "log-follow"
+	IPAccessCapability          = "site-ip-access"
+	IPRealCapability            = "site-ip-realip"
 )
 
 type JoinRequest struct {
@@ -80,21 +82,29 @@ type Upstream struct {
 }
 
 type Site struct {
-	HSTS                bool     `json:"hsts,omitempty"`
-	RedirectHTTPSStatus int      `json:"redirectHttpsStatus,omitempty"`
-	ID                  string   `json:"id"`
-	Name                string   `json:"name"`
-	Domains             []string `json:"domains"`
-	HTTPPort            int      `json:"httpPort"`
-	HTTPSPort           int      `json:"httpsPort"`
-	HTTP2               bool     `json:"http2,omitempty"`
-	IPv6                bool     `json:"ipv6,omitempty"`
-	MaxBodyMiB          int      `json:"maxBodyMiB,omitempty"`
-	CertificateID       string   `json:"certificateId,omitempty"`
-	RedirectHTTPS       bool     `json:"redirectHttps"`
-	Enabled             bool     `json:"enabled"`
-	Routes              []Route  `json:"routes"`
-	NodeIDs             []string `json:"nodeIds,omitempty"`
+	HSTS                bool      `json:"hsts,omitempty"`
+	RedirectHTTPSStatus int       `json:"redirectHttpsStatus,omitempty"`
+	ID                  string    `json:"id"`
+	Name                string    `json:"name"`
+	Domains             []string  `json:"domains"`
+	HTTPPort            int       `json:"httpPort"`
+	HTTPSPort           int       `json:"httpsPort"`
+	HTTP2               bool      `json:"http2,omitempty"`
+	IPv6                bool      `json:"ipv6,omitempty"`
+	MaxBodyMiB          int       `json:"maxBodyMiB,omitempty"`
+	CertificateID       string    `json:"certificateId,omitempty"`
+	RedirectHTTPS       bool      `json:"redirectHttps"`
+	Enabled             bool      `json:"enabled"`
+	Routes              []Route   `json:"routes"`
+	NodeIDs             []string  `json:"nodeIds,omitempty"`
+	IPAccess            *IPAccess `json:"ipAccess,omitempty"`
+}
+
+type IPAccess struct {
+	Mode           string   `json:"mode"`
+	Addresses      []string `json:"addresses"`
+	SourceHeader   string   `json:"sourceHeader,omitempty"`
+	TrustedProxies []string `json:"trustedProxies,omitempty"`
 }
 
 type Certificate struct {
@@ -162,21 +172,26 @@ type LogQuery struct {
 const MaxLogCursor = 32 << 10
 
 type LogEntry struct {
-	Time       time.Time `json:"time"`
-	Kind       string    `json:"kind"`
-	SiteID     string    `json:"siteId,omitempty"`
-	Level      string    `json:"level,omitempty"`
-	Host       string    `json:"host,omitempty"`
-	Method     string    `json:"method,omitempty"`
-	Path       string    `json:"path,omitempty"`
-	Client     string    `json:"client,omitempty"`
-	RequestID  string    `json:"requestId,omitempty"`
-	Status     int       `json:"status,omitempty"`
-	Upstream   string    `json:"upstream,omitempty"`
-	DurationMS float64   `json:"durationMs,omitempty"`
-	Bytes      int64     `json:"bytes,omitempty"`
-	Revision   int64     `json:"revision,omitempty"`
-	Message    string    `json:"message,omitempty"`
+	Time         time.Time         `json:"time"`
+	Kind         string            `json:"kind"`
+	SiteID       string            `json:"siteId,omitempty"`
+	Level        string            `json:"level,omitempty"`
+	Host         string            `json:"host,omitempty"`
+	Method       string            `json:"method,omitempty"`
+	Path         string            `json:"path,omitempty"`
+	Scheme       string            `json:"scheme,omitempty"`
+	Authority    string            `json:"authority,omitempty"`
+	Client       string            `json:"client,omitempty"`
+	Peer         string            `json:"peer,omitempty"`
+	HTTPProtocol string            `json:"httpProtocol,omitempty"`
+	Headers      map[string]string `json:"headers,omitempty"`
+	RequestID    string            `json:"requestId,omitempty"`
+	Status       int               `json:"status,omitempty"`
+	Upstream     string            `json:"upstream,omitempty"`
+	DurationMS   float64           `json:"durationMs,omitempty"`
+	Bytes        int64             `json:"bytes,omitempty"`
+	Revision     int64             `json:"revision,omitempty"`
+	Message      string            `json:"message,omitempty"`
 }
 
 type LogResult struct {
