@@ -22,7 +22,7 @@ interface Deployment {
 const states: Record<string, string> = {
   draft: '仅草稿引用',
   pending: '等待节点生效',
-  applied: '已应用当前证书',
+  applied: '已重载 · 指纹匹配',
   outdated: '版本落后',
   removing: '正在移除',
   failed: '应用失败',
@@ -48,7 +48,7 @@ export default function CertificateDeployments({ id }: { id: string }) {
   const selected = data?.find((r) => r.nodeId === expanded)
   return (
     <Panel
-      title="Worker 证书部署"
+      title="Worker 生效回报"
       tools={
         <>
           <Refresh click={reload} loading={loading} />
@@ -65,7 +65,7 @@ export default function CertificateDeployments({ id }: { id: string }) {
       <Grid
         rows={data}
         rowKey={(r) => r.nodeId}
-        empty={loading ? '正在读取部署回报' : '尚无节点引用此证书'}
+        empty={loading ? '正在读取部署回报' : '等待证书绑定并发布到 Worker'}
         columns={[
           {
             title: 'Worker',
@@ -91,15 +91,17 @@ export default function CertificateDeployments({ id }: { id: string }) {
                           : 'warn'
                   }
                 >
-                  {states[r.state] || r.state}
+                  {r.state === 'applied' && r.nodeStatus !== 'online'
+                    ? '最近一次已生效'
+                    : states[r.state] || r.state}
                 </Chip>
                 {r.error && <small className="subline danger-text">{r.error}</small>}
               </>
             ),
           },
           {
-            title: '目标 / 生效版本',
-            cell: (r) => rev(r.desiredRevision) + ' / ' + rev(r.appliedRevision),
+            title: '生效 / 目标版本',
+            cell: (r) => rev(r.appliedRevision) + ' / ' + rev(r.desiredRevision),
           },
           { title: '已生效证书到期', cell: (r) => time(r.appliedExpiresAt) },
         ]}
@@ -139,8 +141,7 @@ export default function CertificateDeployments({ id }: { id: string }) {
           }}
         >
           <p>
-            将 Master 当前证书同步到已发布配置中引用它的 Worker。收到新版本后，Worker 会校验并重载
-            Nginx。
+            将 Master 当前证书同步到已发布配置中引用它的 Worker。收到新版本后，Worker 会校验并重载 Nginx。
           </p>
         </FormDialog>
       )}

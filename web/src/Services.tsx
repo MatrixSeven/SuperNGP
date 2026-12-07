@@ -426,8 +426,14 @@ export default function Services() {
                     plan = data?.certs.filter((c) => c.siteId === s.id).at(-1)
                   return (
                     <>
-                      {attached?.name || '未绑定'}
-                      {plan && (
+                      {attached ? (
+                        <a className="link-button" href={'#certificates?id=' + ident(attached.id)}>
+                          {attached.challenge === 'import' ? '已绑定证书' : '查看证书生效'}
+                        </a>
+                      ) : (
+                        '未绑定'
+                      )}
+                      {plan && plan.id !== attached?.id && (
                         <a className="subline link-button" href={'#certificates?id=' + ident(plan.id)}>
                           {plan.status === 'cancelled'
                             ? '自动申请已取消'
@@ -436,8 +442,8 @@ export default function Services() {
                               : plan.autoPublish === 'failed'
                                 ? '自动发布失败 · 查看'
                                 : plan.autoPublish === 'published'
-                                  ? '查看已签发证书'
-                                  : '查看自动申请进度'}
+                                  ? '查看部署进度'
+                                  : '查看签发进度'}
                         </a>
                       )}
                     </>
@@ -457,7 +463,7 @@ export default function Services() {
                 cell: (s) => (
                   <div className="actions">
                     <LinkButton onClick={() => setSite(s)}>编辑</LinkButton>
-                    <LinkButton onClick={() => setIssue(s)}>自动申请证书</LinkButton>
+                    <LinkButton onClick={() => setIssue(s)}>申请证书</LinkButton>
                     <LinkButton onClick={() => setDeployed(s.id)}>部署与下线</LinkButton>
                   </div>
                 ),
@@ -500,7 +506,16 @@ export default function Services() {
         />
       )}
       {issue && (
-        <ServiceCertificate site={issue} nodes={nodes} close={() => setIssue(undefined)} saved={reload} />
+        <ServiceCertificate
+          site={issue}
+          nodes={nodes}
+          previous={data?.certs.find((cert) => cert.id === issue.certificateId)}
+          close={() => setIssue(undefined)}
+          issued={(id) => {
+            setIssue(undefined)
+            location.hash = '#certificates?id=' + ident(id)
+          }}
+        />
       )}
       {publish && (
         <PublishDialog nodes={nodes} preselected={[]} close={() => setPublish(false)} saved={reload} />

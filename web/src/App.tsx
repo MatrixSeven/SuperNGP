@@ -39,7 +39,7 @@ const pages = [
   { id: 'migrations', name: '节点迁移', icon: IconSwap, view: Migrations, group: '工作空间' },
   {
     id: 'certificates',
-    name: '证书自动申请与域名',
+    name: '证书与域名',
     icon: IconSafe,
     view: Certificates,
     group: '工作空间',

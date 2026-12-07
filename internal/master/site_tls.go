@@ -33,11 +33,14 @@ func (s *Server) issueSiteCertificate(_ http.ResponseWriter, r *http.Request) (a
 		DomainID      string   `json:"domainId"`
 		Staging       bool     `json:"staging"`
 		HTTPSPort     int      `json:"httpsPort"`
-		HTTP2         bool     `json:"http2"`
-		RedirectHTTPS bool     `json:"redirectHttps"`
+		HTTP2         *bool    `json:"http2"`
+		RedirectHTTPS *bool    `json:"redirectHttps"`
 	}
 	if err := read(r, &request); err != nil {
 		return nil, err
+	}
+	if request.Challenge == "" {
+		request.Challenge = "http-01"
 	}
 	c := certRecord{ID: id(), SiteID: r.PathValue("id"), Status: "queued", AutoPublish: "pending", UpdatedAt: time.Now().UTC(),
 		HTTP01NodeIDs: request.HTTP01NodeIDs, Email: request.Email, Challenge: request.Challenge, DomainID: request.DomainID, Staging: request.Staging}
@@ -50,9 +53,19 @@ func (s *Server) issueSiteCertificate(_ http.ResponseWriter, r *http.Request) (a
 			return problem(409, "请先启用站点并分配 Worker")
 		}
 		if request.HTTPSPort == 0 {
-			request.HTTPSPort = 443
+			request.HTTPSPort = site.HTTPSPort
+			if request.HTTPSPort == 0 {
+				request.HTTPSPort = 443
+			}
 		}
-		if request.HTTPSPort < 1 || request.HTTPSPort > 65535 || request.HTTPSPort == site.HTTPPort || request.RedirectHTTPS && site.HTTPPort == 0 {
+		http2, redirect := site.HTTP2, site.RedirectHTTPS
+		if request.HTTP2 != nil {
+			http2 = *request.HTTP2
+		}
+		if request.RedirectHTTPS != nil {
+			redirect = *request.RedirectHTTPS
+		}
+		if request.HTTPSPort < 1 || request.HTTPSPort > 65535 || request.HTTPSPort == site.HTTPPort || redirect && site.HTTPPort == 0 {
 			return problem(400, "HTTPS 端口须与 HTTP 不同，启用 HTTP 跳转须有 HTTP 监听")
 		}
 		for _, key := range site.NodeIDs {
@@ -67,7 +80,7 @@ func (s *Server) issueSiteCertificate(_ http.ResponseWriter, r *http.Request) (a
 			if err != nil {
 				return err
 			}
-			check.HTTP2 = request.HTTP2
+			check.HTTP2 = http2
 			if err := checkCapabilities(node, protocol.Snapshot{Sites: []protocol.Site{check}}); err != nil {
 				return err
 			}
@@ -90,7 +103,7 @@ func (s *Server) issueSiteCertificate(_ http.ResponseWriter, r *http.Request) (a
 		if err := validateACMERequest(tx, &c); err != nil {
 			return err
 		}
-		plan := siteTLSPlan{Fingerprint: siteFingerprint(site), HTTPSPort: request.HTTPSPort, HTTP2: request.HTTP2, RedirectHTTPS: request.RedirectHTTPS}
+		plan := siteTLSPlan{Fingerprint: siteFingerprint(site), HTTPSPort: request.HTTPSPort, HTTP2: http2, RedirectHTTPS: redirect}
 		if c.Challenge == "http-01" {
 			if err := beginHTTPJob(tx, &c); err != nil {
 				return err

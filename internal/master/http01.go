@@ -114,7 +114,7 @@ func challengeIngress(db queryer, c certRecord, nodes []Node) (map[string][]stri
 		return selected, nil
 	}
 	match := func(site protocol.Site, ids []string) error {
-		if !site.Enabled {
+		if !site.Enabled || c.SiteID != "" && site.ID != c.SiteID {
 			return nil
 		}
 		for _, d := range c.Domains {
@@ -164,7 +164,7 @@ func challengeIngress(db queryer, c certRecord, nodes []Node) (map[string][]stri
 	}
 	for _, d := range c.Domains {
 		if len(selected[d]) == 0 {
-			return nil, problem(409, "域名 %s 未找到 HTTP-01 入口，请指定已接入的 Worker 或绑定站点", d)
+			return nil, problem(409, "域名 %s 没有可用的 HTTP-01 入口，请先在服务配置中分配 Worker", d)
 		}
 	}
 	return selected, nil

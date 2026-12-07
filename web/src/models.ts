@@ -96,7 +96,6 @@ export interface Cert {
   email: string
   siteId?: string
   issuerWorkerId?: string
-  http01NodeIds?: string[]
   autoPublish?: string
   autoPublishError?: string
   challenge: string

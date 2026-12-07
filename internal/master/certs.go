@@ -450,6 +450,7 @@ type certCheck struct {
 	Error         string    `json:"error,omitempty"`
 	ExpiresAt     time.Time `json:"expiresAt"`
 	Fingerprint   string    `json:"fingerprint,omitempty"`
+	Issuer        string    `json:"issuer,omitempty"`
 }
 
 func tlsConfig(c certRecord, host string) *tls.Config {
@@ -542,6 +543,13 @@ func probeTLS(ctx context.Context, c *certCheck, conf *tls.Config) {
 	fp := sha256.Sum256(pc.Raw)
 	c.Fingerprint = hex.EncodeToString(fp[:])
 	c.ExpiresAt = pc.NotAfter
+	c.Issuer = pc.Issuer.CommonName
+	if len(pc.Issuer.Organization) > 0 {
+		c.Issuer = pc.Issuer.Organization[0]
+		if pc.Issuer.CommonName != "" && pc.Issuer.CommonName != c.Issuer {
+			c.Issuer += " · " + pc.Issuer.CommonName
+		}
+	}
 	c.OK = true
 }
 func (s *Server) startBackground() {

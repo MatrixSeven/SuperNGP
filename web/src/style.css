@@ -923,6 +923,69 @@ pre {
 .form-reset {
   margin-inline-end: auto;
 }
+.cert-request-site,
+.cert-probe-name {
+  display: grid;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.cert-request-site strong {
+  font-size: 16px;
+}
+.cert-request-site span,
+.cert-probe-name small {
+  color: var(--muted);
+}
+.cert-ingress {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  background: #edf5f3;
+  border: 1px solid #e0ece9;
+  border-radius: 6px;
+  padding: 10px 12px;
+  color: #235c54;
+}
+.cert-options {
+  margin-block-start: 10px;
+  padding-block-start: 10px;
+  border-top: 1px solid var(--line);
+}
+.cert-options > summary,
+.cert-probe-result > summary {
+  cursor: pointer;
+}
+.cert-options[open] > summary {
+  margin-block-end: 10px;
+}
+.cert-probes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
+  gap: 12px;
+}
+.cert-probe-group {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.cert-probe-group h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+.cert-probe-result + .cert-probe-result {
+  border-top: 1px solid var(--line);
+}
+.cert-probe-result > summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 0;
+}
+.cert-probe-result .details {
+  overflow-wrap: anywhere;
+}
 .nginx-preview-line {
   display: block;
 }

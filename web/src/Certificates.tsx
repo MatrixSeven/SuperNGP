@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Button, Message } from '@arco-design/web-react'
 import { IconPlus } from '@arco-design/web-react/icon'
-import { ident, request, time, useResource } from './api'
+import { ident, message, request, time, useResource } from './api'
 import {
   Chip,
   Details,
@@ -20,7 +20,7 @@ import { DomainForm, providers, Records } from './Dns'
 import type { Domain } from './Dns'
 import type { Cert, NodeRow, Site } from './models'
 import CertificateDeployments from './CertificateDeployments'
-import { AcmeFields, defaultAcme, IngressFields } from './acme-form'
+import { AcmeFields, defaultAcme } from './acme-form'
 
 interface Check {
   scope: string
@@ -34,6 +34,7 @@ interface Check {
   error?: string
   expiresAt?: string
   fingerprint?: string
+  issuer?: string
 }
 const states: Record<string, string> = {
   cancelled: '已取消',
@@ -50,7 +51,7 @@ const states: Record<string, string> = {
 }
 const publishState: Record<string, string> = {
   pending: '等待签发后发布',
-  published: '已生成发布版本',
+  published: '已下发部署',
   cancelled: '已取消',
   failed: '自动发布失败',
 }
@@ -75,16 +76,12 @@ function CertState({ c }: { c: Cert }) {
 }
 function Issue({
   domains,
-  nodes,
-  sites,
   close,
   saved,
 }: {
   domains: Domain[]
-  nodes: NodeRow[]
-  sites: Site[]
   close: () => void
-  saved: () => void
+  saved: (id: string) => void
 }) {
   const [mode, setMode] = useState<'issue' | 'import'>('issue'),
     [name, setName] = useState(''),
@@ -96,34 +93,16 @@ function Issue({
     .trim()
     .split(/[\s,，]+/)
     .filter(Boolean)
-  const inferredIds = [
-    ...new Set(
-      sites
-        .filter(
-          (s) =>
-            s.enabled &&
-            s.domains.some((d) => namesList.some((name) => name.toLowerCase() === d.toLowerCase())),
-        )
-        .flatMap((s) => s.nodeIds || []),
-    ),
-  ]
   return (
     <FormDialog
-      title="自动申请或导入证书"
+      title="申请或导入证书"
       close={close}
-      ok={mode === 'issue' ? '提交签发' : '导入证书'}
+      ok={mode === 'issue' ? '申请证书' : '导入证书'}
       submit={async () => {
         if (!namesList.length) throw Error('请填写证书域名')
-        if (
-          mode === 'issue' &&
-          acme.challenge === 'http-01' &&
-          !inferredIds.length &&
-          !acme.http01NodeIds?.length
-        )
-          throw Error('当前域名尚无已绑定的服务，请选择至少一台 HTTP-01 公网入口 Worker')
         const options = mode === 'import' ? { chainPem: chain, keyPem: key } : acme
-        await request('/certificates', 'POST', { name, domains: namesList, ...options })
-        saved()
+        const cert = await request<Cert>('/certificates', 'POST', { name, domains: namesList, ...options })
+        saved(cert.id)
         close()
       }}
     >
@@ -131,29 +110,24 @@ function Issue({
         value={mode}
         onChange={setMode}
         items={[
-          ['issue', "Let's Encrypt 签发"],
+          ['issue', "Let's Encrypt"],
           ['import', '导入 PEM'],
         ]}
       />
-      <Field label="证书名称">
-        <input required value={name} onChange={(e) => setName(e.target.value)} />
-      </Field>
-      <Field label="证书域名" hint="多个域名用空格或换行分开">
+      <Field label="域名" hint="多个域名用空格或换行分开">
         <textarea
           required
+          rows={2}
           value={names}
           onChange={(e) => setNames(e.target.value)}
-          placeholder="example.com *.example.com"
+          placeholder="example.com"
         />
       </Field>
+      <Field label="名称（可选）">
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="默认使用第一个域名" />
+      </Field>
       {mode === 'issue' ? (
-        <AcmeFields
-          value={acme}
-          change={setAcme}
-          domains={domains}
-          nodes={nodes}
-          inferredIds={inferredIds}
-        />
+        <AcmeFields value={acme} change={setAcme} domains={domains} />
       ) : (
         <>
           <Field label="完整证书链 PEM">
@@ -177,7 +151,64 @@ function Issue({
           </Field>
         </>
       )}
+      <p className="hint">
+        在这里获取独立证书。需要申请后自动生效，可从
+        <a className="link-button" href="#services">
+          服务与路由
+        </a>
+        发起。
+      </p>
     </FormDialog>
+  )
+}
+
+function TLSResults({
+  checks,
+  publicEntry,
+  nodes,
+}: {
+  checks: Check[]
+  publicEntry: boolean
+  nodes: NodeRow[]
+}) {
+  const rows = checks.filter((c) => (publicEntry ? c.scope === 'public' : c.scope === 'node'))
+  return (
+    <div className="cert-probe-group">
+      <h3>{publicEntry ? '公网入口 · 浏览器看到' : 'Worker 源站 · Nginx 提供'}</h3>
+      {!rows.length ? (
+        <p className="hint">暂无探测记录</p>
+      ) : (
+        rows.map((c) => (
+          <details key={c.id} className="cert-probe-result">
+            <summary>
+              <span className="cert-probe-name">
+                <b>{c.domain}</b>
+                <small>{c.issuer || (c.ok ? '已取得证书' : '探测失败')}</small>
+              </span>
+              <Chip tone={c.ok ? 'good' : 'bad'}>
+                {c.ok ? (publicEntry ? '公信验证通过' : '指纹匹配') : '失败'}
+              </Chip>
+            </summary>
+            <Details
+              items={[
+                [
+                  '连接地址',
+                  (nodes.find((n) => n.id === c.nodeId)?.name
+                    ? nodes.find((n) => n.id === c.nodeId)?.name + ' · '
+                    : '') +
+                    c.address +
+                    ':' +
+                    c.port,
+                ],
+                ['到期时间', time(c.expiresAt)],
+                ['探测时间', time(c.time)],
+                [c.error ? '失败原因' : 'SHA-256 指纹', c.error || c.fingerprint || '—'],
+              ]}
+            />
+          </details>
+        ))
+      )}
+    </div>
   )
 }
 function CertSheet({
@@ -193,153 +224,126 @@ function CertSheet({
   close: () => void
   saved: () => void
 }) {
-  const [action, setAction] = useState<'renew' | 'check' | 'monitor'>(),
-    [ingress, setIngress] = useState<string[]>(),
-    [includePublic, setPublic] = useState(false),
-    [cancel, setCancel] = useState(false),
-    [replace, setReplace] = useState(false),
-    [chain, setChain] = useState(''),
-    [key, setKey] = useState('')
+  const [action, setAction] = useState<'renew' | 'monitor'>()
+  const [checking, setChecking] = useState(false)
+  const [probeError, setProbeError] = useState('')
+  const [cancel, setCancel] = useState(false)
+  const [replace, setReplace] = useState(false)
+  const [chain, setChain] = useState('')
+  const [key, setKey] = useState('')
+  const path = '/certificates/' + ident(cert.id)
   const checks = useResource(
-    (s) => request<Check[]>('/certificates/' + ident(cert.id) + '/checks', 'GET', undefined, s),
+    (signal) => request<Check[]>(path + '/checks', 'GET', undefined, signal),
     [cert.id],
-    10000,
   )
-  const services = sites.filter((s) => s.enabled && s.certificateId === cert.id)
-  const workerName = (id: string) => nodes.find((n) => n.id === id)?.name || id
+  const bound = sites.filter((s) => s.enabled && s.certificateId === cert.id)
+  const requested = sites.find((s) => s.id === cert.siteId)
+  const rows = checks.data || []
+  const differentEdge = rows.some(
+    (edge) =>
+      edge.scope === 'public' &&
+      edge.ok &&
+      rows.some(
+        (origin) =>
+          origin.scope === 'node' &&
+          origin.ok &&
+          origin.domain === edge.domain &&
+          origin.fingerprint !== edge.fingerprint,
+      ),
+  )
+  async function checkTLS() {
+    setChecking(true)
+    setProbeError('')
+    try {
+      const results = await request<Check[]>(path + '/check?public=1', 'POST', {})
+      checks.reload()
+      if (!results.length) Message.info('当前证书没有可探测的具体域名')
+    } catch (e) {
+      setProbeError(message(e))
+    } finally {
+      setChecking(false)
+    }
+  }
   return (
     <Sheet title={cert.name} close={close}>
-      <Panel title="当前证书" tools={<CertState c={cert} />}>
+      <Panel title="签发状态" tools={<CertState c={cert} />}>
         <Details
           items={[
-            ['域名', cert.domains?.join('、')],
-            ['来源', cert.challenge !== 'import' ? "Let's Encrypt · " + cert.challenge : 'PEM 导入'],
-            ...(cert.challenge === 'http-01'
-              ? ([
-                  ['签发 Worker', issuerName(cert, nodes)],
-                  [
-                    'HTTP-01 验证入口',
-                    cert.http01NodeIds?.length
-                      ? cert.http01NodeIds.map(workerName).join('、')
-                      : '按域名匹配的服务入口选择',
-                  ],
-                ] as [string, string][])
-              : []),
-            ['签发环境', cert.challenge !== 'import' ? (cert.staging ? 'Staging' : 'Production') : '—'],
+            ['域名', cert.domains.join('、')],
             ['到期时间', time(cert.expiresAt)],
-            ['上次签发尝试', time(cert.lastAttempt)],
-            ['上次更新', time(cert.updatedAt)],
-            ['关联服务', services.map((s) => s.name).join('、') || '—'],
-            ['公网定时探测', cert.publicProbe ? '已启用' : '已关闭'],
-            ['自动发布', publishState[cert.autoPublish || ''] || '—'],
-            ['目标服务', sites.find((s) => s.id === cert.siteId)?.name || cert.siteId || '—'],
-            ['最近错误', cert.autoPublishError || cert.lastError || '—'],
+            [
+              '使用服务',
+              bound.map((s) => s.name).join('、') || (requested ? '计划部署到 ' + requested.name : '未绑定'),
+            ],
+            [
+              '签发方式',
+              cert.challenge === 'http-01'
+                ? 'HTTP-01 · ' + issuerName(cert, nodes)
+                : cert.challenge === 'dns-01'
+                  ? 'DNS-01 · Master'
+                  : 'PEM 导入',
+            ],
           ]}
         />
-        {cert.challenge !== 'import' && (
-          <p className="hint gap-top">
-            Master 定期安排续期，并更新已使用该证书的配置快照。Worker
-            收到新版本后校验、重载并回报生效版本。
-          </p>
-        )}
+        <ErrorBox error={cert.autoPublishError || cert.lastError} />
         <div className="actions gap-top">
           {cert.challenge !== 'import' && cert.status !== 'cancelled' && (
             <Button
-              disabled={cert.status === 'issuing' || cert.status === 'renewing'}
+              disabled={['issuing', 'renewing', 'queued'].includes(cert.status)}
               onClick={() => setAction('renew')}
             >
               {cert.status === 'failed' ? '重试签发' : '立即续期'}
             </Button>
           )}
-          {cert.challenge === 'http-01' && (
-            <Button
-              disabled={cert.status === 'issuing' || cert.status === 'renewing'}
-              onClick={() => setIngress(cert.http01NodeIds || [])}
-            >
-              编辑验证入口
-            </Button>
-          )}
           {cert.siteId && cert.autoPublish === 'pending' && cert.status === 'failed' && (
-            <Button onClick={() => setCancel(true)}>取消自动申请</Button>
+            <Button onClick={() => setCancel(true)}>取消本次申请</Button>
           )}
-          {cert.challenge === 'import' && <Button onClick={() => setReplace(true)}>替换导入证书</Button>}
-          <Button onClick={() => setAction('check')}>执行 TLS 探测</Button>
-          <Button onClick={() => setAction('monitor')}>公网探测设置</Button>
+          {cert.challenge === 'import' && <Button onClick={() => setReplace(true)}>替换证书</Button>}
         </div>
-      </Panel>
-      <CertificateDeployments id={cert.id} />
-      {ingress && (
-        <FormDialog
-          title="编辑 HTTP-01 验证入口"
-          close={() => setIngress(undefined)}
-          submit={async () => {
-            await request('/certificates/' + ident(cert.id) + '/ingress', 'PUT', {
-              http01NodeIds: ingress,
-            })
-            saved()
-            setIngress(undefined)
-            Message.success('已保存下次签发使用的验证入口')
-          }}
-        >
-          <IngressFields
-            nodes={nodes}
-            ids={ingress}
-            change={setIngress}
-            inferredIds={[
-              ...new Set(
-                sites
-                  .filter((s) => s.enabled && s.domains.some((d) => cert.domains?.includes(d)))
-                  .flatMap((s) => s.nodeIds || []),
-              ),
+        <details className="cert-options">
+          <summary>签发详情与设置</summary>
+          <Details
+            items={[
+              ['签发环境', cert.challenge === 'import' ? '—' : cert.staging ? 'Staging' : 'Production'],
+              ['最近尝试', time(cert.lastAttempt)],
+              ['记录更新', time(cert.updatedAt)],
+              ['自动部署', publishState[cert.autoPublish || ''] || '—'],
+              ['公网定时探测', cert.publicProbe ? '已开启' : '已关闭'],
             ]}
           />
-        </FormDialog>
-      )}
+          <LinkButton onClick={() => setAction('monitor')}>公网探测设置</LinkButton>
+        </details>
+      </Panel>
+      <CertificateDeployments id={cert.id} />
       <Panel
-        title="TLS 探测结果"
-        tools={<Refresh click={checks.reload} loading={checks.loading} />}
-        flush
+        title="实际 TLS 证书"
+        tools={
+          <Button onClick={checkTLS} loading={checking}>
+            核验源站与公网
+          </Button>
+        }
       >
-        <ErrorBox error={checks.error} />
-        <Grid
-          rows={checks.data}
-          rowKey={(c) => c.id}
-          columns={[
-            {
-              title: '探测目标',
-              cell: (c) => (
-                <>
-                  {c.domain}
-                  <small className="subline">
-                    {c.scope === 'public'
-                      ? '公网入口'
-                      : nodes.find((n) => n.id === c.nodeId)?.name || c.nodeId || '—'}{' '}
-                    · {c.address}:{c.port}
-                  </small>
-                </>
-              ),
-            },
-            {
-              title: '结果',
-              cell: (c) => <Chip tone={c.ok ? 'good' : 'bad'}>{c.ok ? '通过' : '失败'}</Chip>,
-            },
-            { title: '时间', cell: (c) => time(c.time) },
-            { title: '证书指纹 / 原因', cell: (c) => c.error || c.fingerprint || '—' },
-          ]}
-        />
+        <ErrorBox error={probeError || checks.error} />
+        {differentEdge && (
+          <p className="note">公网入口与 Worker 使用了不同证书。浏览器显示公网入口一侧的证书。</p>
+        )}
+        <div className="cert-probes">
+          <TLSResults checks={rows} publicEntry={false} nodes={nodes} />
+          <TLSResults checks={rows} publicEntry nodes={nodes} />
+        </div>
       </Panel>
       {cancel && (
         <FormDialog
           title="取消自动申请"
           close={() => setCancel(false)}
-          ok="确认取消申请"
+          ok="确认取消"
           submit={async () => {
-            await request('/certificates/' + ident(cert.id) + '/cancel-auto', 'POST', {})
+            await request(path + '/cancel-auto', 'POST', {})
             setCancel(false)
             saved()
           }}
         >
-          <p>取消本次失败的自动申请，随后可从服务清单重新设置 HTTPS 参数和验证方式。</p>
+          <p>取消后，可从服务清单重新申请证书。</p>
         </FormDialog>
       )}
       {replace && (
@@ -348,11 +352,12 @@ function CertSheet({
           ok="保存并同步"
           close={() => setReplace(false)}
           submit={async () => {
-            await request('/certificates/' + ident(cert.id), 'PUT', { chainPem: chain, keyPem: key })
+            await request(path, 'PUT', { chainPem: chain, keyPem: key })
             setReplace(false)
             setChain('')
             setKey('')
             saved()
+            Message.success('已保存证书，使用该证书的 Worker 会同步并重载')
           }}
         >
           <Field label="完整证书链 PEM">
@@ -372,60 +377,35 @@ function CertSheet({
       )}
       {action && (
         <FormDialog
-          title={
-            action === 'monitor' ? '公网定时探测' : action === 'renew' ? '重新申请证书' : '执行 TLS 探测'
-          }
-          ok={
-            action === 'monitor'
-              ? cert.publicProbe
-                ? '关闭定时探测'
-                : '启用定时探测'
-              : action === 'renew'
-                ? '提交申请'
-                : '开始探测'
-          }
+          title={action === 'renew' ? '立即续期' : '公网定时探测'}
+          ok={action === 'renew' ? '提交申请' : cert.publicProbe ? '关闭定时探测' : '启用定时探测'}
           close={() => setAction(undefined)}
           submit={async () => {
-            await request(
-              '/certificates/' +
-                ident(cert.id) +
-                '/' +
-                action +
-                (action === 'check' && includePublic ? '?public=1' : ''),
-              action === 'monitor' ? 'PUT' : 'POST',
-              action === 'monitor' ? { publicProbe: !cert.publicProbe } : {},
-            )
+            if (action === 'renew') {
+              await request(path + '/renew', 'POST', {})
+              Message.success('已提交签发，成功后将自动同步使用该证书的 Worker')
+            } else {
+              await request(path + '/monitor', 'PUT', { publicProbe: !cert.publicProbe })
+            }
             setAction(undefined)
-            checks.reload()
             saved()
-            Message.success('请求已处理，请查看结果')
           }}
         >
           <p>
-            {action === 'monitor'
-              ? 'Master 每小时通过公网 DNS 和系统信任根检查域名的 HTTPS 入口。'
-              : action === 'renew'
-                ? '使用已保存的 ACME 配置重新申请 ' + cert.name
-                : '检查域名与目标节点实际提供的证书。'}
+            {action === 'renew'
+              ? '根据现有 ACME 配置重新签发，Worker 将在签发成功后热重载。'
+              : '开启后，Master 每小时检查公网入口证书。'}
           </p>
-          {action === 'check' && (
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={includePublic}
-                onChange={(e) => setPublic(e.target.checked)}
-              />
-              同时检查公网入口（443）
-            </label>
-          )}
         </FormDialog>
       )}
     </Sheet>
   )
 }
+
 export default function Certificates() {
   const [tab, setTab] = useState<'cert' | 'dns'>('cert'),
     [issue, setIssue] = useState(false),
+    [search, setSearch] = useState(''),
     [focus, setFocus] = useState(() => new URLSearchParams(location.hash.split('?')[1]).get('id') || ''),
     [edit, setEdit] = useState<Domain | null>(),
     [records, setRecords] = useState<Domain>()
@@ -445,17 +425,14 @@ export default function Certificates() {
   const active = data?.certs.find((c) => c.id === focus)
   return (
     <>
-      <Heading
-        title="证书自动申请与域名"
-        description="通过 Let's Encrypt 自动申请和续期证书，管理托管域名与业务解析。"
-      >
+      <Heading title="证书与域名" description="申请、续期和核对生效证书。">
         <Refresh click={reload} loading={loading} />
         <Button
           type="primary"
           icon={<IconPlus />}
           onClick={() => (tab === 'cert' ? setIssue(true) : setEdit(null))}
         >
-          {tab === 'cert' ? '自动申请 / 导入证书' : '添加托管域名'}
+          {tab === 'cert' ? '申请或导入证书' : '添加托管域名'}
         </Button>
       </Heading>
       <ErrorBox error={error} />
@@ -464,8 +441,8 @@ export default function Certificates() {
           value={tab}
           onChange={setTab}
           items={[
-            ['cert', '证书清单'],
-            ['dns', '托管域名与业务 DNS'],
+            ['cert', '证书'],
+            ['dns', 'DNS 托管'],
           ]}
         />
       </div>
@@ -473,14 +450,26 @@ export default function Certificates() {
         <Panel
           title="证书清单"
           tools={
-            <a className="link-button" href="#ssl-monitors">
-              独立 SSL 到期监控 →
-            </a>
+            <>
+              <input
+                className="compact-select"
+                type="search"
+                aria-label="搜索证书"
+                placeholder="搜索名称或域名"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+              <a className="link-button" href="#ssl-monitors">
+                SSL 到期监控
+              </a>
+            </>
           }
           flush
         >
           <Grid
-            rows={data?.certs}
+            rows={data?.certs.filter((c) =>
+              [c.name, ...c.domains].join(' ').toLowerCase().includes(search.trim().toLowerCase()),
+            )}
             rowKey={(c) => c.id}
             empty="尚未签发或导入证书"
             columns={[
@@ -493,27 +482,27 @@ export default function Certificates() {
                   </>
                 ),
               },
-              { title: '状态', cell: (c) => <CertState c={c} /> },
               {
-                title: '验证方式 / 签发端',
-                cell: (c) =>
-                  c.challenge === 'import' ? (
-                    'PEM 导入'
-                  ) : c.challenge === 'dns-01' ? (
-                    'DNS-01 · Master'
-                  ) : (
-                    <>
-                      HTTP-01
-                      <small className="subline">{issuerName(c, data?.nodes || [])}</small>
-                    </>
-                  ),
+                title: '签发',
+                cell: (c) => (
+                  <>
+                    <CertState c={c} />
+                    {c.staging && <small className="subline">Staging</small>}
+                  </>
+                ),
               },
-              { title: '有效期至', cell: (c) => time(c.expiresAt) },
-              { title: '服务自动发布', cell: (c) => publishState[c.autoPublish || ''] || '—' },
-              { title: '最近错误', cell: (c) => c.autoPublishError || c.lastError || '—' },
+              {
+                title: '使用服务',
+                cell: (c) =>
+                  data?.sites
+                    .filter((s) => s.enabled && s.certificateId === c.id)
+                    .map((s) => s.name)
+                    .join('、') || '未绑定',
+              },
+              { title: '到期时间', cell: (c) => time(c.expiresAt) },
               {
                 title: '操作',
-                cell: (c) => <LinkButton onClick={() => setFocus(c.id)}>详情与探测</LinkButton>,
+                cell: (c) => <LinkButton onClick={() => setFocus(c.id)}>查看生效</LinkButton>,
               },
             ]}
           />
@@ -560,10 +549,11 @@ export default function Certificates() {
       {issue && (
         <Issue
           domains={data?.domains || []}
-          nodes={data?.nodes || []}
-          sites={data?.sites || []}
           close={() => setIssue(false)}
-          saved={reload}
+          saved={(id) => {
+            setFocus(id)
+            reload()
+          }}
         />
       )}
       {edit !== undefined && (

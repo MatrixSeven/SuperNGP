@@ -3,6 +3,7 @@
 
 import argparse
 import contextlib
+import hashlib
 import http.cookiejar
 import http.server
 import json
@@ -125,8 +126,8 @@ def smoke(args):
         stack.callback(upstream.shutdown)
         site = request("/api/services", "POST", {"name": "worker ACME", "domains": [domain], "httpPort": 80,
                        "enabled": True, "nodeIds": list(nodes), "routes": [{"path":"/", "target": f"http://127.0.0.1:{upstream.server_port}"}]})
-        cert = request(f"/api/services/{site['id']}/issue-certificate", "POST", {"email":"admin@example.test", "challenge":"http-01", "staging":True,
-                        "http01NodeIds": list(nodes), "httpsPort": tls_port, "redirectHttps":True})
+        cert = request(f"/api/services/{site['id']}/issue-certificate", "POST", {"email":"admin@example.test",
+                        "staging":True, "httpsPort": tls_port, "redirectHttps":True})
         def state():
             return next(c for c in request("/api/certificates") if c["id"] == cert["id"])
 
@@ -160,6 +161,15 @@ def smoke(args):
         wait_for(is_issued, "renew via assigned Worker", 120)
         second = wait_for(lambda: applied_leaf(first), "new live TLS leaf on both nodes without manual publish", 50)
         assert first != second
+        receipt = f"/api/certificates/{cert['id']}"
+        fingerprint = hashlib.sha256(second).hexdigest()
+        def confirmed():
+            reports = request(receipt + "/deployments")
+            return len(reports) == len(nodes) and all(r["state"] == "applied" and r["appliedFingerprint"] == fingerprint for r in reports)
+        wait_for(confirmed, "applied report matches both local TLS endpoints", 25)
+        checks = request(receipt + "/check", "POST", {})
+        assert len(checks) == len(nodes) and all(c["scope"] == "node" and c["ok"] and
+               c["fingerprint"] == fingerprint and c.get("issuer") for c in checks)
         print("PASS real Worker ACME issue, Master result sync, renewal and automatic Nginx TLS switch on two Workers", flush=True)
 
 
