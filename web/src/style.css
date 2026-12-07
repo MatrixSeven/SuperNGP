@@ -928,3 +928,54 @@ pre {
   overflow-wrap: anywhere;
   font-size: 12px;
 }
+
+.join-platforms {
+  display: flex;
+  gap: 22px;
+  border-bottom: 1px solid #dce5e7;
+  margin-bottom: 16px;
+}
+.join-platforms button {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: #586e76;
+  padding: 4px 2px 10px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.join-platforms button[aria-selected="true"] {
+  color: var(--teal);
+  border-bottom-color: currentColor;
+}
+.join-mode {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  color: #536974;
+  font-size: 12px;
+}
+.join-command .code-box pre {
+  max-height: min(36vh, 320px);
+  background: #172c32;
+  color: #eef4f5;
+  line-height: 1.65;
+  tab-size: 2;
+}
+.join-highlight .hljs-keyword,
+.join-highlight .hljs-literal,
+.join-highlight .hljs-selector-tag { color: #d4b4ff; }
+.join-highlight .hljs-built_in,
+.join-highlight .hljs-title,
+.join-highlight .hljs-name { color: #82def1; }
+.join-highlight .hljs-string,
+.join-highlight .hljs-regexp { color: #ace2af; }
+.join-highlight .hljs-variable,
+.join-highlight .hljs-attr,
+.join-highlight .hljs-params,
+.join-highlight .hljs-type { color: #ffd499; }
+.join-highlight .hljs-number,
+.join-highlight .hljs-meta { color: #f6b5a6; }
+.join-highlight .hljs-comment { color: #a2b7bd; }

@@ -189,6 +189,7 @@ type UpgradeResult struct {
 }
 
 type SyncRequest struct {
+	ConfirmOnline        bool           `json:"confirmOnline,omitempty"`
 	RevisionHighWater    int64          `json:"revisionHighWater,omitempty"`
 	NodeID               string         `json:"nodeId"`
 	Version              string         `json:"version"`

@@ -73,7 +73,7 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := worker.Join(ctx, worker.LocalOptions{DataDir: abs, Master: *master, BindIP: *bindIP, BindIPv6: *bindIPv6, LogsDir: *logsDir, Token: *token, Nginx: *nginx, Version: version, AllowHTTP: *httpAllowed}); err != nil {
+		if err := worker.Join(ctx, worker.LocalOptions{DataDir: abs, Master: *master, BindIP: *bindIP, BindIPv6: *bindIPv6, LogsDir: *logsDir, Token: *token, Nginx: *nginx, Version: version, AllowHTTP: *httpAllowed, Progress: func(msg string) { fmt.Fprintln(os.Stderr, msg) }}); err != nil {
 			return err
 		}
 		fmt.Println("Worker enrolled. Data directory:", abs)
@@ -81,7 +81,47 @@ func run(ctx context.Context, args []string) error {
 			return nil
 		}
 		return worker.Supervise(ctx, abs)
-	case "run", "agent", "service", "install-service", "stop-nginx":
+	case "install-service":
+		expectNode := f.String("expect-node", "", "require this enrolled node ID")
+		expectMaster := f.String("expect-master", "", "require this enrolled Master URL")
+		wait := f.Duration("wait-online", 0, "wait for a fresh authenticated sync from the managed service (e.g. 45s)")
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *wait < 0 {
+			return errors.New("--wait-online must be a nonnegative duration")
+		}
+		if f.NArg() != 0 {
+			return errors.New("unexpected install-service arguments")
+		}
+		if err := worker.CheckEnrollment(*dir, *expectNode, *expectMaster); err != nil {
+			return err
+		}
+		var check *worker.OnlineCheck
+		if *wait > 0 {
+			var err error
+			check, err = worker.BeginOnlineCheck(*dir)
+			if err != nil {
+				return err
+			}
+			defer check.Close()
+		}
+		fmt.Fprintln(os.Stderr, "正在安装或启动 Worker 后台服务。")
+		if err := installService(ctx, *dir); err != nil {
+			return err
+		}
+		if check == nil {
+			return nil
+		}
+		fmt.Fprintf(os.Stderr, "正在等待后台 Agent 与 Master 同步（最长 %s）。\n", wait.String())
+		waitCtx, cancel := context.WithTimeout(ctx, *wait)
+		defer cancel()
+		if err := check.Wait(waitCtx, servicePID); err != nil {
+			return fmt.Errorf("%w。%s", err, serviceHelp())
+		}
+		fmt.Fprintln(os.Stderr, "Worker 后台服务已运行，Master 已确认本次同步。")
+		return nil
+	case "run", "agent", "service", "stop-nginx":
 		if err := f.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -92,8 +132,6 @@ func run(ctx context.Context, args []string) error {
 			return worker.Agent(ctx, *dir, version)
 		case "service":
 			return runService(ctx, *dir)
-		case "install-service":
-			return installService(*dir)
 		default:
 			return worker.StopNginx(*dir)
 		}

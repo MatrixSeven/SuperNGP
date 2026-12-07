@@ -201,15 +201,19 @@ def smoke(args):
             node = request("/api/nodes", "POST", {"name": name, "address": address})
             home = root / name
             home.mkdir()
-            assert node["linux_command"].endswith(")"), "Linux join command contract changed"
             # Extend the real join command with the sandbox address, to exercise its bootstrap download.
-            command = node["linux_command"][:-1] + f" --bind-ip {address})"
+            command = node["linux_foreground_command"]
+            assert command.count("--register-only") == 1, "Linux foreground join command changed"
+            command = command.replace("--register-only", f"--bind-ip {address} --register-only", 1)
             with (home / "worker.log").open("wb") as log:
                 p = subprocess.Popen(["bash", "-c", command], cwd=home, env=env, stdout=log, stderr=log, start_new_session=True)
             data = home / "super-ngp" / "data"
             stack.callback(lambda: subprocess.run([worker, "stop-nginx", "--data-dir", data], env=env, timeout=8, capture_output=True))
             stack.callback(end_worker, p)
             wait_for(lambda: (data / "identity.json").exists(), f"{name} enrollment")
+            phases = ["[1/4]", "[2/4] 下载完成", "[3/4]", "[4/4] 进入前台调试"]
+            wait_for(lambda: all(phase in (home / "worker.log").read_text() for phase in phases),
+                     f"{name} interactive progress")
             request("/api/bootstrap/linux/amd64", headers={"Authorization": "Bearer " + node["token"]}, want=401)
             return node["id"], p, data
 

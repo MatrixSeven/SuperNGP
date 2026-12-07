@@ -4,7 +4,8 @@ import { useState } from 'react'
 import { request, time, useResource } from './api'
 import { ErrorBox, Grid, Heading, LinkButton, Panel, Refresh, Segments } from './ui'
 import { HistorySettings } from './node-recovery'
-import { JoinCommands, NodeForm, NodeSheet, NodeStatus, Revisions } from './node-ui'
+import { JoinCommands } from './JoinCommands'
+import { NodeForm, NodeSheet, NodeStatus, Revisions } from './node-ui'
 import type { Join, NodeRow, Site } from './models'
 
 export default function Nodes() {

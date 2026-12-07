@@ -26,6 +26,7 @@ type identity struct{ Master, NodeID, Token, ReleasePublicKey, Nginx string }
 type LocalOptions struct {
 	DataDir, Master, Token, Nginx, Version, BindIP, BindIPv6, LogsDir string
 	AllowHTTP                                                         bool
+	Progress                                                          func(string)
 }
 type api struct {
 	id     identity
@@ -120,9 +121,15 @@ func Join(ctx context.Context, opts LocalOptions) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	binary, err := resolveNginx(opts.DataDir, opts.Nginx)
+	if opts.Progress != nil {
+		opts.Progress("正在查找或安装 Nginx，首次安装可能需要下载软件包。")
+	}
+	binary, err := selectNginx(ctx, opts.DataDir, opts.Nginx, opts.Progress)
 	if err != nil {
 		return err
+	}
+	if opts.Progress != nil {
+		opts.Progress("正在验证 Nginx 及本地数据目录。")
 	}
 	rt, err := openRuntime(opts.DataDir, binary)
 	if err != nil {
@@ -180,6 +187,9 @@ func Join(ctx context.Context, opts LocalOptions) error {
 	}
 	request := protocol.JoinRequest{Token: opts.Token, Hostname: host, OS: runtime.GOOS, Arch: runtime.GOARCH, Version: opts.Version}
 	var joined protocol.JoinResponse
+	if opts.Progress != nil {
+		opts.Progress("正在向 Master 注册节点。")
+	}
 	if err = newAPI(id).post(ctx, protocol.JoinPath, request, &joined); err != nil {
 		return err
 	}
@@ -234,6 +244,7 @@ func Agent(ctx context.Context, dataDir, version string) error {
 	var metricError string
 	var lastMetric, lastRetry, lastAttempt time.Time
 	var lastNetwork string
+	var onlineReceipt onlineRecord
 	for ctx.Err() == nil {
 		if rev, ok := r.actual(); ok && rev == r.state.Revision {
 			report.AppliedRevision = rev
@@ -286,9 +297,14 @@ func Agent(ctx context.Context, dataDir, version string) error {
 		default:
 		}
 		var resp protocol.SyncResponse
+		pending := pendingOnlineCheck(dataDir, id.NodeID)
+		report.ConfirmOnline = pending.Nonce != "" && (pending.Nonce != onlineReceipt.Nonce || onlineReceipt.Error != "")
 		err = client.post(ctx, protocol.SyncPath, report, &resp)
 		if ctx.Err() != nil {
 			return nil
+		}
+		if e := reportOnlineCheck(dataDir, pending, err, &onlineReceipt); e != nil {
+			r.note("warn", "write service readiness receipt: "+e.Error())
 		}
 		if err != nil {
 			if err.Error() != lastNetwork {

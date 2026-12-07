@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"super-ngp/internal/worker"
 	"time"
 )
@@ -48,7 +50,39 @@ func (h handler) Execute(_ []string, events <-chan svc.ChangeRequest, status cha
 	}
 }
 func runService(_ context.Context, dir string) error { return svc.Run(serviceName, handler{dir}) }
-func installService(dir string) error {
+func serviceHelp() string {
+	return "请用 Get-Service SuperNGPWorker 检查服务状态，并核对 Master 地址和 Worker 日志；自定义 nginx.exe 与日志目录需允许 NT SERVICE\\SuperNGPWorker 读取、写入对应文件"
+}
+
+func servicePID(ctx context.Context) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	m, err := mgr.Connect()
+	if err != nil {
+		return 0, err
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(serviceName)
+	if err != nil {
+		return 0, err
+	}
+	defer s.Close()
+	st, err := s.Query()
+	if err != nil {
+		return 0, err
+	}
+	if st.State != svc.Running || st.ProcessId == 0 {
+		return 0, fmt.Errorf("SCM 服务状态 %d，Win32 退出码 %d", st.State, st.Win32ExitCode)
+	}
+	return int(st.ProcessId), nil
+}
+
+func sameWindowsService(config mgr.Config, exe, dir string) bool {
+	args, err := windows.DecomposeCommandLine(config.BinaryPathName)
+	return err == nil && len(args) == 4 && strings.EqualFold(filepath.Clean(args[0]), filepath.Clean(exe)) && args[1] == "service" && args[2] == "--data-dir" && strings.EqualFold(filepath.Clean(args[3]), filepath.Clean(dir)) && config.StartType == mgr.StartAutomatic && strings.EqualFold(config.ServiceStartName, `NT AUTHORITY\LocalService`) && config.SidType == windows.SERVICE_SID_TYPE_UNRESTRICTED
+}
+func installService(ctx context.Context, dir string) error {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return err
@@ -66,17 +100,21 @@ func installService(dir string) error {
 	}
 	defer mgrConn.Disconnect()
 	cfg := mgr.Config{DisplayName: "Super NGP Worker", Description: "Manages one isolated Nginx instance", StartType: mgr.StartAutomatic, ServiceStartName: `NT AUTHORITY\LocalService`, SidType: windows.SERVICE_SID_TYPE_UNRESTRICTED}
-	service, err := mgrConn.CreateService(serviceName, exe, cfg, "service", "--data-dir", dir)
+	service, err := mgrConn.OpenService(serviceName)
+	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		service, err = mgrConn.CreateService(serviceName, exe, cfg, "service", "--data-dir", dir)
+	}
+	if err != nil {
+		return fmt.Errorf("打开或创建 Windows 服务失败，请用管理员 PowerShell 执行：%w", err)
+	}
+	defer service.Close()
+	existing, err := service.Config()
 	if err != nil {
 		return err
 	}
-	defer service.Close()
-	installed := false
-	defer func() {
-		if !installed {
-			_ = service.Delete()
-		}
-	}()
+	if !sameWindowsService(existing, exe, dir) {
+		return fmt.Errorf("existing Windows service %s uses a different executable, data directory or service account", serviceName)
+	}
 	// Only this service SID gets access to the private prefix. The launcher runs
 	// as LocalService, even when an administrator installed it from a user folder.
 	sid, _, _, err := windows.LookupSID("", `NT SERVICE\`+serviceName)
@@ -88,7 +126,7 @@ func installService(dir string) error {
 		return err
 	}
 	for _, grant := range []struct{ path, rights string }{{dir, "(OI)(CI)M"}, {exe, "RX"}} {
-		cmd := exec.Command(filepath.Join(system, "icacls.exe"), grant.path, "/grant", "*"+sid.String()+":"+grant.rights)
+		cmd := exec.CommandContext(ctx, filepath.Join(system, "icacls.exe"), grant.path, "/grant:r", "*"+sid.String()+":"+grant.rights)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("grant worker service access: %w: %s", err, out)
 		}
@@ -96,9 +134,22 @@ func installService(dir string) error {
 	if err = service.SetRecoveryActions([]mgr.RecoveryAction{{Type: mgr.ServiceRestart, Delay: 3 * time.Second}}, 86400); err != nil {
 		return err
 	}
-	if err = service.Start(); err != nil {
+	if err = service.SetRecoveryActionsOnNonCrashFailures(true); err != nil {
 		return err
 	}
-	installed = true
-	return nil
+	st, err := service.Query()
+	if err != nil {
+		return err
+	}
+	switch st.State {
+	case svc.Running, svc.StartPending:
+		return nil
+	case svc.Stopped:
+		if err = service.Start(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
+			return err
+		}
+		return nil
+	default:
+		return fmt.Errorf("Windows service %s is in state %d; retry after it finishes stopping", serviceName, st.State)
+	}
 }

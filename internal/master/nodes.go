@@ -147,16 +147,13 @@ func (s *Server) rejoinNode(_ http.ResponseWriter, r *http.Request) (any, error)
 }
 func (s *Server) joinInfo(r *http.Request, n Node, token string) map[string]any {
 	base := s.baseURL(r)
-	// Single-quote parameters even when a local administrator configured the origin.
-	sh := "'" + strings.ReplaceAll(base, "'", "'\"'\"'") + "'"
-	ps := "'" + strings.ReplaceAll(base, "'", "''") + "'"
-	insecure := ""
-	if strings.HasPrefix(base, "http://") {
-		insecure = " --allow-http"
+	return map[string]any{
+		"id": n.ID, "name": n.Name, "token": token, "expiresInHours": 24,
+		"linux_command":              makeLinuxBootstrap(base, n.ID, token, "service"),
+		"windows_command":            makeWindowsBootstrap(base, n.ID, token, "service"),
+		"linux_foreground_command":   makeLinuxBootstrap(base, n.ID, token, "foreground"),
+		"windows_foreground_command": makeWindowsBootstrap(base, n.ID, token, "foreground"),
 	}
-	linux := "(set -eu; umask 077; u=" + sh + "; t='" + token + "'; case $(uname -m) in x86_64|amd64) a=amd64;; aarch64|arm64) a=arm64;; *) exit 1;; esac; test ! -f ./super-ngp/data/identity.json || { echo 'Worker already enrolled in this directory' >&2; exit 1; }; mkdir -p ./super-ngp; f=$(mktemp ./super-ngp/worker.XXXXXX); trap 'rm -f \"$f\"' EXIT; curl -fsS --header \"Authorization: Bearer $t\" \"$u/api/bootstrap/linux/$a\" -o \"$f\"; chmod 700 \"$f\"; mv \"$f\" ./super-ngp/worker; exec ./super-ngp/worker join --data-dir ./super-ngp/data --master \"$u\" --token \"$t\"" + insecure + ")"
-	psCmd := "$ErrorActionPreference='Stop'; $u=" + ps + "; $t='" + token + "'; $a=[Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant(); if ($a -eq 'x64') {$a='amd64'}; if ($a -notin @('amd64','arm64')) {throw 'Unsupported architecture'}; if (Test-Path .\\super-ngp\\data\\identity.json) {throw 'Worker already enrolled in this directory'}; New-Item -ItemType Directory -Path .\\super-ngp -Force | Out-Null; $f=Join-Path (Resolve-Path .\\super-ngp) ([guid]::NewGuid().ToString()+'.exe'); try {Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -Headers @{Authorization=('Bearer '+$t)} -Uri ($u+'/api/bootstrap/windows/'+$a) -OutFile $f; Move-Item -Force $f .\\super-ngp\\worker.exe} finally {if (Test-Path $f) {Remove-Item $f}}; & .\\super-ngp\\worker.exe join --data-dir .\\super-ngp\\data --master $u --token $t" + insecure
-	return map[string]any{"id": n.ID, "name": n.Name, "token": token, "expiresInHours": 24, "linux_command": linux, "windows_command": psCmd}
 }
 func (s *Server) join(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var in protocol.JoinRequest
@@ -368,7 +365,7 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 			return nil, err
 		}
 		out, err := s.response(node, in)
-		if err != nil || out.Snapshot != nil || out.LogQuery != nil || out.Release != nil || out.CertificateJob != nil || fastMetricAck {
+		if err != nil || out.Snapshot != nil || out.LogQuery != nil || out.Release != nil || out.CertificateJob != nil || fastMetricAck || in.ConfirmOnline {
 			return out, err
 		}
 		select {

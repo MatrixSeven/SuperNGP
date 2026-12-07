@@ -229,7 +229,8 @@ export function Field({ label, hint, children }: { label: string; hint?: string;
 }
 export function Copy({ value }: { value: string }) {
   const [manual, setManual] = useState(false)
-  const copy = async () => {
+  const copy = async (event: Event) => {
+    const button = event.currentTarget as HTMLElement
     try {
       if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(value)
       else {
@@ -237,15 +238,28 @@ export function Copy({ value }: { value: string }) {
         el.value = value
         el.style.position = 'fixed'
         el.style.opacity = '0'
-        document.body.appendChild(el)
+        el.readOnly = true
+        // A modal keeps focus inside its own DOM. Keep the temporary selection
+        // there too, and supply the exact original string to the copy event.
+        const owner = button.closest('.arco-modal') || document.body
+        owner.appendChild(el)
+        el.focus({ preventScroll: true })
         el.select()
-        let done = false
-        try {
-          done = document.execCommand('copy')
-        } finally {
-          el.remove()
+        let wrote = false
+        const onCopy = (e: ClipboardEvent) => {
+          if (!e.clipboardData) return
+          e.clipboardData.setData('text/plain', value)
+          e.preventDefault()
+          wrote = true
         }
-        if (!done) throw new Error('copy')
+        document.addEventListener('copy', onCopy)
+        try {
+          if (!document.execCommand('copy') || !wrote) throw new Error('copy')
+        } finally {
+          document.removeEventListener('copy', onCopy)
+          el.remove()
+          button.focus({ preventScroll: true })
+        }
       }
       Message.success('已复制')
     } catch {
@@ -261,14 +275,22 @@ export function Copy({ value }: { value: string }) {
     </>
   )
 }
-export function KVCode({ label, value }: { label: string; value: string }) {
+export function KVCode({
+  label,
+  value,
+  children,
+}: {
+  label: string
+  value: string
+  children?: ReactNode
+}) {
   return (
     <div className="code-box">
       <header>
         {label}
         <Copy value={value} />
       </header>
-      <pre>{value}</pre>
+      <pre>{children ?? value}</pre>
     </div>
   )
 }

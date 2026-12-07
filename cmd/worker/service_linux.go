@@ -4,13 +4,19 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+
 	"super-ngp/internal/worker"
 )
+
+const linuxService = "super-ngp-worker.service"
 
 func runService(ctx context.Context, d string) error { return worker.Supervise(ctx, d) }
 func unitArg(s string) (string, error) {
@@ -19,7 +25,53 @@ func unitArg(s string) (string, error) {
 	}
 	return "\"" + strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "%", "%%", "$", "$$").Replace(s) + "\"", nil
 }
-func installService(dir string) error {
+
+func systemctl(ctx context.Context, args ...string) (string, error) {
+	if os.Geteuid() != 0 {
+		args = append([]string{"--user"}, args...)
+	}
+	out, err := exec.CommandContext(ctx, "systemctl", args...).CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("systemctl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+func serviceHelp() string {
+	if os.Geteuid() != 0 {
+		return "请查看 systemctl --user status super-ngp-worker 和 journalctl --user -u super-ngp-worker -n 30，并检查 Master 地址及 Worker 日志"
+	}
+	return "请查看 systemctl status super-ngp-worker 和 journalctl -u super-ngp-worker -n 30，并检查 Master 地址及 Worker 日志"
+}
+func servicePID(ctx context.Context) (int, error) { return systemdPID(ctx, linuxService) }
+func systemdPID(ctx context.Context, name string) (int, error) {
+	out, err := systemctl(ctx, "show", name, "-p", "ActiveState", "-p", "MainPID")
+	if err != nil {
+		return 0, err
+	}
+	pid := 0
+	state := ""
+	for _, line := range strings.Split(out, "\n") {
+		key, value, _ := strings.Cut(line, "=")
+		switch key {
+		case "ActiveState":
+			state = value
+		case "MainPID":
+			pid, _ = strconv.Atoi(value)
+		}
+	}
+	if state != "active" || pid <= 0 {
+		return 0, fmt.Errorf("systemd %s 状态 %s，主进程 PID %d", name, state, pid)
+	}
+	return pid, nil
+}
+func installService(ctx context.Context, dir string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return installSystemd(ctx, dir, exe, linuxService)
+}
+func installSystemd(ctx context.Context, dir, exe, name string) error {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return err
@@ -27,22 +79,33 @@ func installService(dir string) error {
 	if _, err := os.Stat(filepath.Join(dir, "identity.json")); err != nil {
 		return fmt.Errorf("first enroll with join --register-only: %w", err)
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	root := os.Geteuid() == 0
-	units := "/etc/systemd/system"
-	target := "multi-user.target"
-	args := []string{}
-	if !root {
+	units, target := "/etc/systemd/system", "multi-user.target"
+	if os.Geteuid() != 0 {
 		conf, err := os.UserConfigDir()
 		if err != nil {
 			return err
 		}
-		units = filepath.Join(conf, "systemd", "user")
-		target = "default.target"
-		args = []string{"--user"}
+		units, target = filepath.Join(conf, "systemd", "user"), "default.target"
+	}
+	path := filepath.Join(units, name)
+	props, err := systemctl(ctx, "show", name, "-p", "FragmentPath", "-p", "DropInPaths")
+	if err != nil {
+		return fmt.Errorf("systemd 管理器不可用，请使用已运行的 systemd 或 systemd 用户会话：%w", err)
+	}
+	for _, line := range strings.Split(props, "\n") {
+		key, value, _ := strings.Cut(line, "=")
+		if key == "FragmentPath" && value != "" && value != path {
+			return fmt.Errorf("existing unit uses another file: %s", value)
+		}
+		if key == "DropInPaths" && value != "" {
+			unit, err := systemctl(ctx, "cat", "--no-pager", name)
+			if err != nil {
+				return err
+			}
+			if len(regexp.MustCompile(`(?m)^[ \t]*ExecStart[ \t]*=`).FindAllString(unit, -1)) != 1 {
+				return fmt.Errorf("existing unit %s overrides ExecStart; verify the configured Worker and data directory", name)
+			}
+		}
 	}
 	if err := os.MkdirAll(units, 0755); err != nil {
 		return err
@@ -55,24 +118,44 @@ func installService(dir string) error {
 	if err != nil {
 		return err
 	}
-	name := "super-ngp-worker.service"
 	// The supervisor stops its Go agent. Only stop-nginx owns the data-plane shutdown.
 	body := fmt.Sprintf("[Unit]\nDescription=Super NGP Worker\nAfter=network.target\n\n[Service]\nExecStart=%s run --data-dir %s\nRestart=on-failure\nRestartSec=3\nKillMode=process\nUMask=0077\n\n[Install]\nWantedBy=%s\n", exe, dir, target)
-	path := filepath.Join(units, name)
-	if b, e := os.ReadFile(path); e == nil && string(b) != body {
-		return fmt.Errorf("existing service %s uses different settings", path)
-	}
-	if err := os.WriteFile(path, []byte(body), 0644); err != nil {
-		return err
-	}
-	for _, cmd := range [][]string{{"daemon-reload"}, {"enable", "--now", name}} {
-		out, err := exec.Command("systemctl", append(args, cmd...)...).CombinedOutput()
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	if errors.Is(err, os.ErrExist) {
+		b, err := os.ReadFile(path)
 		if err != nil {
-			return fmt.Errorf("systemctl: %s: %w", out, err)
+			return err
+		}
+		if string(b) != body {
+			return fmt.Errorf("existing service %s uses different settings or a different data directory", path)
+		}
+	} else if err != nil {
+		return err
+	} else {
+		_, writeErr := f.WriteString(body)
+		if err := errors.Join(writeErr, f.Close()); err != nil {
+			_ = os.Remove(path)
+			return err
 		}
 	}
-	if !root {
-		fmt.Println("Installed a per-user systemd service. Boot before login requires lingering for this user.")
+	if _, err := systemctl(ctx, "daemon-reload"); err != nil {
+		return err
+	}
+	source, err := systemctl(ctx, "show", name, "-p", "FragmentPath", "--value")
+	if err != nil {
+		return err
+	}
+	if source != path {
+		return fmt.Errorf("systemd 未加载本次服务文件 %s（实际为 %s）", path, source)
+	}
+	if _, err := systemctl(ctx, "enable", "--now", name); err != nil {
+		return err
+	}
+	if os.Geteuid() != 0 {
+		out, err := exec.CommandContext(ctx, "loginctl", "show-user", strconv.Itoa(os.Geteuid()), "--property=Linger", "--value").Output()
+		if err != nil || strings.TrimSpace(string(out)) != "yes" {
+			fmt.Fprintf(os.Stderr, "当前使用 systemd 用户服务。登录前开机自启及注销后运行，需要管理员执行 loginctl enable-linger %d。\n", os.Geteuid())
+		}
 	}
 	return nil
 }

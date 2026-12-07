@@ -19,6 +19,10 @@ import (
 // Only the executable is extracted. The managed prefix supplies all configuration,
 // logs, certificate material and temporary paths independently of the OS service.
 func resolveNginx(dataDir, explicit string) (string, error) {
+	return selectNginx(context.Background(), dataDir, explicit, nil)
+}
+
+func selectNginx(ctx context.Context, dataDir, explicit string, progress func(string)) (string, error) {
 	if explicit != "" {
 		p, err := exec.LookPath(explicit)
 		if err != nil {
@@ -46,75 +50,28 @@ func resolveNginx(dataDir, explicit string) (string, error) {
 				return p, nil
 			}
 		}
-		if err := installDebNginx(dest); err != nil {
+		if err := installDebNginx(ctx, dest, progress); err != nil {
 			return "", fmt.Errorf("isolated nginx install failed: %w; select an installed executable with --nginx", err)
 		}
 	} else if runtime.GOOS == "windows" {
-		if err := installWindowsNginx(dest); err != nil {
-			return "", err
+		if err := installWindowsNginx(ctx, dest, progress); err != nil {
+			return "", fmt.Errorf("Nginx 安装失败：%w。可用 --nginx 指定已安装的 nginx.exe 后重试", err)
 		}
 	} else {
 		return "", errors.New("unsupported OS")
 	}
 	return dest, nil
 }
-func installDebNginx(dest string) error {
-	apt, err := exec.LookPath("apt-get")
-	if err != nil {
-		return errors.New("automatic Linux installation requires Debian/Ubuntu apt indexes")
-	}
-	dpkg, err := exec.LookPath("dpkg-deb")
-	if err != nil {
-		return err
-	}
-	dir, err := os.MkdirTemp("", "ngp-apt-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	for _, pkg := range []string{"nginx", "nginx-core"} {
-		// apt checks the package digest against authenticated distribution indexes.
-		cmd := exec.CommandContext(ctx, apt, "-o", "APT::Get::AllowUnauthenticated=false", "-o", "Acquire::AllowInsecureRepositories=false", "download", pkg)
-		cmd.Dir = dir
-		if out, e := cmd.CombinedOutput(); e != nil {
-			return fmt.Errorf("apt-get download %s: %s", pkg, out)
-		}
-		files, _ := filepath.Glob(filepath.Join(dir, pkg+"_*.deb"))
-		if len(files) != 1 {
-			return fmt.Errorf("expected one package for %s", pkg)
-		}
-		root := filepath.Join(dir, pkg)
-		if out, e := exec.CommandContext(ctx, dpkg, "-x", files[0], root).CombinedOutput(); e != nil {
-			return fmt.Errorf("dpkg-deb: %s", out)
-		}
-		p := filepath.Join(root, "usr", "sbin", "nginx")
-		f, e := os.Open(p)
-		if errors.Is(e, os.ErrNotExist) {
-			continue
-		}
-		if e != nil {
-			return e
-		}
-		// The package may need system libraries that are not installed yet.
-		if out, e := exec.CommandContext(ctx, p, "-v").CombinedOutput(); e != nil {
-			f.Close()
-			return fmt.Errorf("nginx package runtime dependencies: %s", out)
-		}
-		err = atomicCopy(dest, f, 0700)
-		f.Close()
-		return err
-	}
-	return errors.New("nginx executable missing from distribution packages")
-}
 
 const nginxWindowsVersion = "1.30.8"
 const nginxWindowsSHA256 = "ccd0c03ff665d4534e6595e455624ededc9eeb11a81a6a128920fcc928be1151"
 
-func installWindowsNginx(dest string) error {
+func installWindowsNginx(ctx context.Context, dest string, progress func(string)) error {
+	if progress != nil {
+		progress("正在下载 nginx.org 发布的 Windows 软件包（最长两分钟）。")
+	}
 	u := "https://nginx.org/download/nginx-" + nginxWindowsVersion + ".zip"
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -141,6 +98,9 @@ func installWindowsNginx(dest string) error {
 	}
 	if hex.EncodeToString(h.Sum(nil)) != nginxWindowsSHA256 {
 		return errors.New("nginx archive SHA256 mismatch")
+	}
+	if progress != nil {
+		progress("Nginx 软件包 SHA-256 校验通过，正在解压 nginx.exe。")
 	}
 	z, err := zip.NewReader(tmp, n)
 	if err != nil {

@@ -124,6 +124,10 @@ export interface Join {
   name: string
   linux_command: string
   windows_command: string
+  linux_foreground_command?: string
+  windows_foreground_command?: string
+  linux_rejoin_command?: string
+  windows_rejoin_command?: string
   expiresInHours: number
 }
 export interface Policy {

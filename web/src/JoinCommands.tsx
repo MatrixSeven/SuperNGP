@@ -1,0 +1,127 @@
+import { useId, useMemo, useState } from 'react'
+import type { KeyboardEvent } from 'react'
+import { Button, Modal } from '@arco-design/web-react'
+import hljs from 'highlight.js/lib/core'
+import bash from 'highlight.js/lib/languages/bash'
+import powershell from 'highlight.js/lib/languages/powershell'
+import type { Join } from './models'
+import { KVCode, Segments } from './ui'
+
+hljs.registerLanguage('bash', bash)
+hljs.registerLanguage('powershell', powershell)
+
+const platforms = [
+  { id: 'linux', label: 'Linux · Bash', language: 'bash' },
+  { id: 'windows', label: 'Windows · PowerShell', language: 'powershell' },
+] as const
+type Platform = (typeof platforms)[number]['id']
+type Mode = 'background' | 'foreground' | 'rejoin'
+
+function instructions(os: Platform, mode: Mode) {
+  if (mode === 'rejoin')
+    return '先停止原 Worker 进程，保留 Nginx 运行。在原安装位置执行命令后，重新启动原 Worker 服务。若使用自定义数据目录，请核对命令中的路径。'
+  if (mode === 'foreground')
+    return '在目标机器的终端运行，下载进度和 Worker 日志会在终端显示。调试期间保持终端打开。'
+  return os === 'windows'
+    ? '用管理员身份打开 PowerShell。下载进度会在终端显示，接入后将安装并启动 Windows 服务，随系统开机运行。'
+    : '在目标机器的 Bash 中运行并查看下载进度。root 安装 systemd 系统服务。普通用户安装用户服务，脚本会尝试启用 lingering，以便开机后无需登录即可运行。'
+}
+
+export function JoinCommands({
+  info,
+  close,
+  defaultOS,
+}: {
+  info: Join
+  close: () => void
+  defaultOS?: string
+}) {
+  const [os, setOS] = useState<Platform>(defaultOS === 'windows' ? 'windows' : 'linux')
+  const rejoin = os === 'linux' ? info.linux_rejoin_command : info.windows_rejoin_command
+  const foreground = os === 'linux' ? info.linux_foreground_command : info.windows_foreground_command
+  const install = os === 'linux' ? info.linux_command : info.windows_command
+  const [selected, setSelected] = useState<Mode>()
+  const commands: { mode: Mode; label: string; raw: string }[] = []
+  if (rejoin) commands.push({ mode: 'rejoin', label: '原目录重新接入', raw: rejoin })
+  if (foreground) commands.push({ mode: 'background', label: '后台守护', raw: install })
+  commands.push({ mode: 'foreground', label: '前台调试', raw: foreground || install })
+  const { mode, raw } = commands.find((item) => item.mode === selected) || commands[0]
+  const platform = os === 'linux' ? platforms[0] : platforms[1]
+  const highlighted = useMemo(
+    () => hljs.highlight(raw, { language: platform.language, ignoreIllegals: true }).value,
+    [raw, platform.language],
+  )
+  const group = useId(),
+    panel = group + '-command'
+  function switchTab(e: KeyboardEvent<HTMLButtonElement>) {
+    const other = os === 'linux' ? 'windows' : 'linux'
+    const keys: Record<string, Platform> = {
+      Home: 'linux',
+      End: 'windows',
+      ArrowLeft: other,
+      ArrowRight: other,
+    }
+    const next = keys[e.key]
+    if (next) {
+      e.preventDefault()
+      setOS(next)
+      document.getElementById(group + '-' + next)?.focus()
+    }
+  }
+  return (
+    <Modal
+      title={'接入 ' + info.name}
+      visible
+      onCancel={close}
+      footer={
+        <Button type="primary" onClick={close}>
+          完成
+        </Button>
+      }
+      style={{ width: 780, maxWidth: 'calc(100vw - 24px)' }}
+    >
+      <div className="join-command">
+        <div role="tablist" aria-label="目标操作系统" className="join-platforms">
+          {platforms.map((p) => (
+            <button
+              key={p.id}
+              role="tab"
+              type="button"
+              id={group + '-' + p.id}
+              aria-selected={p.id === os}
+              aria-controls={panel}
+              tabIndex={p.id === os ? 0 : -1}
+              onClick={() => setOS(p.id)}
+              onKeyDown={switchTab}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+        <div role="tabpanel" id={panel} aria-labelledby={group + '-' + os} className="stack">
+          <div className="join-mode">
+            <span>{rejoin ? '接入方式' : '运行方式'}</span>
+            <Segments
+              value={mode}
+              onChange={setSelected}
+              items={commands.map((c) => [c.mode, c.label])}
+            />
+          </div>
+          {rejoin && mode !== 'rejoin' && (
+            <p className="hint">在新机器或全新目录安装并接管此节点身份。</p>
+          )}
+          <p className="hint">
+            {instructions(os, mode)}
+            {mode === 'background' && ' 收到首次心跳后，终端会提示安装完成。'}
+          </p>
+          <KVCode label={platform.label + ' 命令'} value={raw}>
+            <code className="join-highlight" dangerouslySetInnerHTML={{ __html: highlighted }} />
+          </KVCode>
+          <p className="hint">
+            接入令牌仅可使用一次，有效期 {info.expiresInHours} 小时。在节点详情可查看最近心跳与运行版本。
+          </p>
+        </div>
+      </div>
+    </Modal>
+  )
+}

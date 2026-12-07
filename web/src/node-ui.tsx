@@ -1,5 +1,6 @@
+import { JoinCommands } from './JoinCommands'
 import { useState } from 'react'
-import { Button, Message, Modal } from '@arco-design/web-react'
+import { Button, Message } from '@arco-design/web-react'
 import { fmt, ident, request, time, useResource } from './api'
 import {
   Chip,
@@ -8,7 +9,6 @@ import {
   Field,
   FormDialog,
   Grid,
-  KVCode,
   LinkButton,
   Panel,
   Refresh,
@@ -77,53 +77,6 @@ export function NodeChecks({
         <small className="hint">尚未登记 Worker</small>
       )}
     </div>
-  )
-}
-export function JoinCommands({
-  info,
-  close,
-}: {
-  info: Join & { linux_rejoin_command?: string; windows_rejoin_command?: string }
-  close: () => void
-}) {
-  return (
-    <Modal
-      title={'接入 ' + info.name}
-      visible
-      onCancel={close}
-      footer={
-        <Button type="primary" onClick={close}>
-          完成
-        </Button>
-      }
-      style={{ width: 700, maxWidth: '96vw' }}
-    >
-      <div className="stack">
-        <p className="hint">
-          在目标机器运行对应命令。接入令牌仅可使用一次，有效期 {info.expiresInHours} 小时。
-        </p>
-        {info.linux_rejoin_command && info.windows_rejoin_command ? (
-          <>
-            <p className="hint">
-              使用原数据目录。先停 Go Worker，保留 Nginx 运行，在原安装位置执行对应命令后启动原
-              Worker 服务。自定义安装路径请替换命令中的路径。
-            </p>
-            <KVCode label="Linux · 原目录重新接入" value={info.linux_rejoin_command} />
-            <KVCode label="Windows · 原目录重新接入" value={info.windows_rejoin_command} />
-            <details>
-              <summary>在新机器上安装 Worker</summary>
-              <KVCode label="Linux · Bash" value={info.linux_command} />
-              <KVCode label="Windows · PowerShell" value={info.windows_command} />
-            </details>
-          </>
-        ) : (
-          <>
-            <KVCode label="Linux · Bash" value={info.linux_command} />
-            <KVCode label="Windows · PowerShell" value={info.windows_command} />
-          </>
-        )}
-      </div>
-    </Modal>
   )
 }
 export function NodeForm({
@@ -515,7 +468,7 @@ export function NodeSheet({
           <p>之前尚未使用的接入令牌将失效。新 Worker 使用命令接入后将接管此节点身份。</p>
         </FormDialog>
       )}
-      {join && <JoinCommands info={join} close={() => setJoin(undefined)} />}
+      {join && <JoinCommands info={join} defaultOS={node.os} close={() => setJoin(undefined)} />}
     </Sheet>
   )
 }
