@@ -102,6 +102,7 @@ export interface Cert {
   dnsProvider: string
   staging: boolean
   status: string
+  issuedAt?: string
   expiresAt?: string
   lastAttempt?: string
   publicProbe?: boolean

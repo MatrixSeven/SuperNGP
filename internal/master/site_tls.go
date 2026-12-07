@@ -90,11 +90,11 @@ func (s *Server) issueSiteCertificate(_ http.ResponseWriter, r *http.Request) (a
 			if err != nil {
 				return err
 			}
-			if prior.AutoPublish == "pending" && (prior.Status == "queued" || prior.Status == "issuing") {
-				return problem(409, "该站点已有自动申请任务，请在证书页查看")
+			if prior.AutoPublish == "pending" && (prior.Status == "queued" || prior.Status == "issuing" || prior.Status == "issued") {
+				return problem(409, "该服务已有自动申请任务，请查看签发进度")
 			}
 			if prior.AutoPublish == "pending" && prior.Status == "failed" {
-				return problem(409, "请在证书页重试已有申请，或取消后重新申请")
+				return problem(409, "请重试已有申请，或取消后重新申请")
 			}
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -219,11 +219,29 @@ func (s *Server) publishIssuedSite(c *certRecord) {
 		return put(tx, "certificate", c.ID, updated)
 	})
 	if err != nil {
-		c.AutoPublish, c.AutoPublishError = "failed", err.Error()
-		if saveErr := put(s.db, "certificate", c.ID, *c); saveErr != nil {
+		failed := false
+		saveErr := transaction(s.db, func(tx *sql.Tx) error {
+			stored, e := load[certRecord](tx, "certificate", c.ID)
+			if errors.Is(e, sql.ErrNoRows) {
+				return nil
+			}
+			if e != nil {
+				return e
+			}
+			if stored.AutoPublish != "pending" || stored.Status != "issued" {
+				*c = stored
+				return nil
+			}
+			stored.AutoPublish, stored.AutoPublishError = "failed", err.Error()
+			*c, failed = stored, true
+			return put(tx, "certificate", c.ID, stored)
+		})
+		if saveErr != nil {
 			s.notice("auto-tls-store:"+c.ID, "deploy_failed", "证书发布状态保存失败", c.Name)
 		}
-		s.notice("auto-tls:"+c.ID, "deploy_failed", "证书已签发，站点自动发布失败", c.Name+" "+c.AutoPublishError)
+		if failed {
+			s.notice("auto-tls:"+c.ID, "deploy_failed", "证书已签发，站点自动发布失败", c.Name+" "+c.AutoPublishError)
+		}
 		return
 	}
 	if len(changed) != 0 {

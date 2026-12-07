@@ -20,7 +20,7 @@ import { DomainForm, providers, Records } from './Dns'
 import type { Domain } from './Dns'
 import type { Cert, NodeRow, Site } from './models'
 import CertificateDeployments from './CertificateDeployments'
-import { AcmeFields, defaultAcme } from './acme-form'
+import { AcmeFields, canReissue, certificateBusy, defaultAcme, defaultAcmeEmail, ReissueCertificate } from './acme-form'
 import SSLMonitors from './SSLMonitors'
 
 interface Check {
@@ -33,6 +33,7 @@ interface Check {
   time: string
   ok: boolean
   error?: string
+  issuedAt?: string
   expiresAt?: string
   fingerprint?: string
   issuer?: string
@@ -87,13 +88,18 @@ function Issue({
   const [mode, setMode] = useState<'issue' | 'import'>('issue'),
     [name, setName] = useState(''),
     [names, setNames] = useState(''),
-    [acme, setAcme] = useState(defaultAcme),
+    [acme, setAcme] = useState(() => ({ ...defaultAcme(), challenge: '' })),
     [chain, setChain] = useState(''),
     [key, setKey] = useState('')
   const namesList = names
     .trim()
     .split(/[\s,，]+/)
     .filter(Boolean)
+  const options = {
+    ...acme,
+    email: acme.email || defaultAcmeEmail(namesList),
+    challenge: acme.challenge || (namesList.some((d) => d.startsWith('*.')) ? 'dns-01' : 'http-01'),
+  }
   return (
     <FormDialog
       title="申请或导入证书"
@@ -101,8 +107,8 @@ function Issue({
       ok={mode === 'issue' ? '申请证书' : '导入证书'}
       submit={async () => {
         if (!namesList.length) throw Error('请填写证书域名')
-        const options = mode === 'import' ? { chainPem: chain, keyPem: key } : acme
-        const cert = await request<Cert>('/certificates', 'POST', { name, domains: namesList, ...options })
+        const payload = mode === 'import' ? { chainPem: chain, keyPem: key } : options
+        const cert = await request<Cert>('/certificates', 'POST', { name, domains: namesList, ...payload })
         saved(cert.id)
         close()
       }}
@@ -128,7 +134,15 @@ function Issue({
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder="默认使用第一个域名" />
       </Field>
       {mode === 'issue' ? (
-        <AcmeFields value={acme} change={setAcme} domains={domains} />
+        <AcmeFields
+          value={options}
+          change={(next) => setAcme({
+            ...next,
+            email: next.email === options.email ? acme.email : next.email,
+            challenge: next.challenge === options.challenge ? acme.challenge : next.challenge,
+          })}
+          domains={domains}
+        />
       ) : (
         <>
           <Field label="完整证书链 PEM">
@@ -152,13 +166,6 @@ function Issue({
           </Field>
         </>
       )}
-      <p className="hint">
-        在这里获取独立证书。需要申请后自动生效，可从
-        <a className="link-button" href="#services">
-          服务与路由
-        </a>
-        发起。
-      </p>
     </FormDialog>
   )
 }
@@ -201,6 +208,7 @@ function TLSResults({
                     ':' +
                     c.port,
                 ],
+                ['签发时间', time(c.issuedAt)],
                 ['到期时间', time(c.expiresAt)],
                 ['探测时间', time(c.time)],
                 [c.error ? '失败原因' : 'SHA-256 指纹', c.error || c.fingerprint || '—'],
@@ -212,7 +220,7 @@ function TLSResults({
     </div>
   )
 }
-function CertSheet({
+export function CertSheet({
   cert,
   sites,
   nodes,
@@ -225,7 +233,8 @@ function CertSheet({
   close: () => void
   saved: () => void
 }) {
-  const [action, setAction] = useState<'renew' | 'monitor'>()
+  const [renew, setRenew] = useState(false)
+  const [monitor, setMonitor] = useState(false)
   const [checking, setChecking] = useState(false)
   const [probeError, setProbeError] = useState('')
   const [cancel, setCancel] = useState(false)
@@ -237,7 +246,7 @@ function CertSheet({
     (signal) => request<Check[]>(path + '/checks', 'GET', undefined, signal),
     [cert.id],
   )
-  const bound = sites.filter((s) => s.enabled && s.certificateId === cert.id)
+  const bound = sites.filter((s) => s.certificateId === cert.id)
   const requested = sites.find((s) => s.id === cert.siteId)
   const rows = checks.data || []
   const differentEdge = rows.some(
@@ -271,6 +280,7 @@ function CertSheet({
         <Details
           items={[
             ['域名', cert.domains.join('、')],
+            ['签发时间', time(cert.issuedAt)],
             ['到期时间', time(cert.expiresAt)],
             [
               '使用服务',
@@ -288,12 +298,9 @@ function CertSheet({
         />
         <ErrorBox error={cert.autoPublishError || cert.lastError} />
         <div className="actions gap-top">
-          {cert.challenge !== 'import' && cert.status !== 'cancelled' && (
-            <Button
-              disabled={['issuing', 'renewing', 'queued'].includes(cert.status)}
-              onClick={() => setAction('renew')}
-            >
-              {cert.status === 'failed' ? '重试签发' : '立即续期'}
+          {canReissue(cert) && (
+            <Button disabled={certificateBusy(cert)} onClick={() => setRenew(true)}>
+              {cert.status === 'failed' ? '重试签发' : '重新签发'}
             </Button>
           )}
           {cert.siteId && cert.autoPublish === 'pending' && cert.status === 'failed' && (
@@ -312,7 +319,7 @@ function CertSheet({
               ['公网定时探测', cert.publicProbe ? '已开启' : '已关闭'],
             ]}
           />
-          <LinkButton onClick={() => setAction('monitor')}>公网探测设置</LinkButton>
+          <LinkButton onClick={() => setMonitor(true)}>公网探测设置</LinkButton>
         </details>
       </Panel>
       <CertificateDeployments id={cert.id} />
@@ -376,27 +383,28 @@ function CertSheet({
           </Field>
         </FormDialog>
       )}
-      {action && (
+      {renew && (
+        <ReissueCertificate
+          cert={cert}
+          close={() => setRenew(false)}
+          submitted={() => {
+            setRenew(false)
+            saved()
+          }}
+        />
+      )}
+      {monitor && (
         <FormDialog
-          title={action === 'renew' ? '立即续期' : '公网定时探测'}
-          ok={action === 'renew' ? '提交申请' : cert.publicProbe ? '关闭定时探测' : '启用定时探测'}
-          close={() => setAction(undefined)}
+          title="公网定时探测"
+          ok={cert.publicProbe ? '关闭定时探测' : '启用定时探测'}
+          close={() => setMonitor(false)}
           submit={async () => {
-            if (action === 'renew') {
-              await request(path + '/renew', 'POST', {})
-              Message.success('已提交签发，成功后将自动同步使用该证书的 Worker')
-            } else {
-              await request(path + '/monitor', 'PUT', { publicProbe: !cert.publicProbe })
-            }
-            setAction(undefined)
+            await request(path + '/monitor', 'PUT', { publicProbe: !cert.publicProbe })
+            setMonitor(false)
             saved()
           }}
         >
-          <p>
-            {action === 'renew'
-              ? '根据现有 ACME 配置重新签发，Worker 将在签发成功后热重载。'
-              : '开启后，Master 每小时检查公网入口证书。'}
-          </p>
+          <p>开启后，Master 每小时检查公网入口证书。</p>
         </FormDialog>
       )}
     </Sheet>
@@ -416,6 +424,8 @@ export default function Certificates() {
     [issue, setIssue] = useState(false),
     [search, setSearch] = useState(''),
     [focus, setFocus] = useState(() => new URLSearchParams(location.hash.split('?')[1]).get('id') || ''),
+    [renewId, setRenewId] = useState(''),
+    [deleteCert, setDeleteCert] = useState<Cert>(),
     [edit, setEdit] = useState<Domain | null>(),
     [records, setRecords] = useState<Domain>()
   useEffect(() => {
@@ -441,9 +451,10 @@ export default function Certificates() {
     10000,
   )
   const active = data?.certs.find((c) => c.id === focus)
+  const renew = data?.certs.find((c) => c.id === renewId)
   return (
     <>
-      <Heading title="证书与安全" description="统一管理 ACME 证书申请续期、DNS 托管账号与独立 SSL 到期监控。">
+      <Heading title="证书与安全" description="托管证书用于部署到 Worker。SSL 到期监控通过 HTTPS 地址检查实际对外提供的证书。">
         {tab !== 'monitors' && <Refresh click={reload} loading={loading} />}
         {tab !== 'monitors' && (
           <Button
@@ -513,14 +524,33 @@ export default function Certificates() {
                 title: '使用服务',
                 cell: (c) =>
                   data?.sites
-                    .filter((s) => s.enabled && s.certificateId === c.id)
+                    .filter((s) => s.certificateId === c.id)
                     .map((s) => s.name)
                     .join('、') || '未绑定',
               },
-              { title: '到期时间', cell: (c) => time(c.expiresAt) },
+              {
+                title: '证书有效期',
+                cell: (c) => (
+                  <>
+                    <span>签发 {time(c.issuedAt)}</span>
+                    <small className="subline">到期 {time(c.expiresAt)}</small>
+                  </>
+                ),
+              },
               {
                 title: '操作',
-                cell: (c) => <LinkButton onClick={() => setFocus(c.id)}>查看生效</LinkButton>,
+                cell: (c) => (
+                  <div className="actions">
+                    {canReissue(c) && !certificateBusy(c) && (
+                      <LinkButton onClick={() => setRenewId(c.id)}>
+                        {c.status === 'failed' ? '重试签发' : '重新签发'}
+                      </LinkButton>
+                    )}
+                    {!certificateBusy(c) && !data?.sites.some((site) => site.certificateId === c.id) && (
+                      <LinkButton onClick={() => setDeleteCert(c)}>删除</LinkButton>
+                    )}
+                  </div>
+                ),
               },
             ]}
           />
@@ -573,6 +603,33 @@ export default function Certificates() {
             reload()
           }}
         />
+      )}
+      {renew && (
+        <ReissueCertificate
+          cert={renew}
+          close={() => setRenewId('')}
+          submitted={() => {
+            setRenewId('')
+            setFocus(renew.id)
+            reload()
+          }}
+        />
+      )}
+      {deleteCert && (
+        <FormDialog
+          title="删除托管证书"
+          close={() => setDeleteCert(undefined)}
+          ok="确认删除"
+          submit={async () => {
+            await request('/certificates/' + ident(deleteCert.id), 'DELETE')
+            if (focus === deleteCert.id) setFocus('')
+            setDeleteCert(undefined)
+            reload()
+            Message.success('已删除托管证书')
+          }}
+        >
+          <p>确认删除「{deleteCert.name}」的证书、私钥及签发配置？</p>
+        </FormDialog>
       )}
       {edit !== undefined && (
         <DomainForm initial={edit || undefined} close={() => setEdit(undefined)} saved={reload} />

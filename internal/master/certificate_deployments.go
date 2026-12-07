@@ -49,17 +49,21 @@ func certificateFingerprint(chain string) (string, *time.Time, error) {
 	if chain == "" {
 		return "", nil, nil
 	}
-	block, _ := pem.Decode([]byte(chain))
-	if block == nil || block.Type != "CERTIFICATE" {
-		return "", nil, problem(409, "证书链缺少 PEM 证书")
-	}
-	parsed, err := x509.ParseCertificate(block.Bytes)
+	parsed, err := parseCertificateChain(chain)
 	if err != nil {
 		return "", nil, err
 	}
 	sum := sha256.Sum256(parsed.Raw)
 	expires := parsed.NotAfter.UTC()
 	return hex.EncodeToString(sum[:]), &expires, nil
+}
+
+func parseCertificateChain(chain string) (*x509.Certificate, error) {
+	block, _ := pem.Decode([]byte(chain))
+	if block == nil || block.Type != "CERTIFICATE" {
+		return nil, problem(409, "证书链缺少 PEM 证书")
+	}
+	return x509.ParseCertificate(block.Bytes)
 }
 
 func (s *Server) certificateDeployments(_ http.ResponseWriter, r *http.Request) (any, error) {

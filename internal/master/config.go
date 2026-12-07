@@ -442,7 +442,16 @@ func checkExistingSites(tx *sql.Tx, snap protocol.Snapshot) error {
 			return err
 		}
 	}
-
+	for _, cert := range snap.Certificates {
+		var exists int
+		err := tx.QueryRow("SELECT 1 FROM objects WHERE kind='certificate' AND id=?", cert.ID).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			return problem(409, "历史版本含已删除的证书 %s，无法应用该版本", cert.ID)
+		}
+		if err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

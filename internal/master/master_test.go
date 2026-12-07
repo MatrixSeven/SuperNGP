@@ -366,8 +366,9 @@ func TestCertificateBindingAndAlertDelivery(t *testing.T) {
 	chain, key := pair(t, "tls.test")
 	var cert certRecord
 	raw := f.call("POST", "/api/certificates", map[string]string{"name": "tls", "chainPem": chain, "keyPem": key}, 200, "", &cert)
-	if bytes.Contains(raw, []byte("PRIVATE KEY")) || bytes.Contains(raw, []byte("CERTIFICATE-----")) {
-		t.Fatal("private material in admin response")
+	if cert.IssuedAt == nil || cert.ExpiresAt.Before(*cert.IssuedAt) ||
+		bytes.Contains(raw, []byte("PRIVATE KEY")) || bytes.Contains(raw, []byte("CERTIFICATE-----")) {
+		t.Fatal("admin response must include certificate dates without disclosing the PEM")
 	}
 	site := f.site(a.NodeID, "tls", 8100)
 	site.HTTPSPort = 8443
@@ -408,6 +409,70 @@ func TestCertificateBindingAndAlertDelivery(t *testing.T) {
 	defer mu.Unlock()
 	if hits != 1 {
 		t.Fatalf("duplicate delivery count %d", hits)
+	}
+}
+
+func TestSharedWildcardRotationAndCertificateDeletion(t *testing.T) {
+	f := newFixture(t)
+	originalChain, originalKey := pair(t, "*.example.test")
+	c := certRecord{
+		ID: id(), Name: "shared wildcard", Status: "issued", Challenge: "dns-01",
+		Domains: []string{"*.example.test"}, Email: "admin@example.test",
+		ChainPEM: originalChain, KeyPEM: originalKey, ExpiresAt: time.Now().Add(90 * 24 * time.Hour),
+	}
+	if err := put(f.core.db, "certificate", c.ID, c); err != nil {
+		t.Fatal(err)
+	}
+	certPath := "/api/certificates/" + c.ID
+	revisions := map[string]int64{}
+	workers := map[string]protocol.JoinResponse{}
+	sites := map[string]protocol.Site{}
+	for i := 0; i < 5; i++ {
+		name := fmt.Sprintf("shared-%d", i)
+		node := f.joined(name)
+		site := f.site(node.NodeID, name, 8080)
+		site.Domains = []string{name + ".example.test"}
+		site.HTTPSPort, site.CertificateID = 8443, c.ID
+		f.call("PUT", "/api/services/"+site.ID, site, 200, "", nil)
+		revisions[node.NodeID] = f.publish(node.NodeID)
+		workers[node.NodeID], sites[node.NodeID] = node, site
+	}
+	f.call("DELETE", certPath, nil, 409, "", nil)
+	c.ChainPEM, c.KeyPEM = pair(t, "*.example.test")
+	if err := f.core.installCertificate(&c); err != nil {
+		t.Fatal(err)
+	}
+	for worker, before := range revisions {
+		n, err := load[Node](f.core.db, "node", worker)
+		if err != nil || n.DesiredRevision <= before {
+			t.Fatalf("worker %s did not receive a renewal revision: %v", worker, err)
+		}
+		snap, err := revision(f.core.db, worker, n.DesiredRevision)
+		material, found := certInSnapshot(snap, c.ID)
+		if err != nil || !found || material.ChainPEM != c.ChainPEM || len(snap.Sites) != 1 || snap.Sites[0].ID != sites[worker].ID {
+			t.Fatalf("worker %s did not get the new PEM alongside its original site: %v", worker, err)
+		}
+	}
+	for worker, site := range sites {
+		site.HTTPSPort, site.CertificateID = 0, ""
+		f.call("PUT", "/api/services/"+site.ID, site, 200, "", nil)
+		f.publish(worker)
+	}
+	// These enrolled Workers could have loaded a certificate-bearing revision without reporting it yet.
+	f.call("DELETE", certPath, nil, 409, "", nil)
+	for worker, identity := range workers {
+		n, err := load[Node](f.core.db, "node", worker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.call("POST", protocol.SyncPath, protocol.SyncRequest{
+			NodeID: worker, AppliedRevision: n.DesiredRevision, AttemptedRevision: n.DesiredRevision, ConfirmOnline: true,
+		}, 200, identity.Token, nil)
+	}
+	f.call("DELETE", certPath, nil, 200, "", nil)
+	f.call("GET", certPath+"/checks", nil, 404, "", nil)
+	for worker, previous := range revisions {
+		f.call("POST", "/api/nodes/"+worker+"/rollback", map[string]int64{"revision": previous}, 409, "", nil)
 	}
 }
 

@@ -97,7 +97,7 @@ func TestSSLMonitorAndNotificationReceipt(t *testing.T) {
 	var monitor sslMonitor
 	f.call("POST", "/api/ssl-monitors", sslMonitorConfig{Name: "standalone", Host: host, Port: n, WarningDays: 120, Enabled: true}, 200, "", &monitor)
 	f.call("POST", "/api/ssl-monitors/"+monitor.ID+"/check", nil, 200, "", &monitor)
-	if monitor.Status != "expiring" || monitor.Verified || monitor.ExpiresAt.IsZero() || monitor.Issuer == "" || monitor.LastError == "" {
+	if monitor.Status != "expiring" || monitor.Verified || monitor.IssuedAt == nil || monitor.ExpiresAt.IsZero() || monitor.Issuer == "" || monitor.LastError == "" {
 		t.Fatalf("TLS diagnostics did not distinguish time and trust: %+v", monitor)
 	}
 	seen := map[string]bool{}
@@ -112,5 +112,37 @@ func TestSSLMonitorAndNotificationReceipt(t *testing.T) {
 	}
 	if sslStatus(sslMonitor{ExpiresAt: time.Now().Add(-time.Hour)}, time.Now()) != "expired" {
 		t.Fatal("an expired certificate must be distinguishable from an invalid chain")
+	}
+}
+
+func TestImportServiceSSLMonitorsPreservesExistingEntries(t *testing.T) {
+	f := newFixture(t)
+	n := f.joined("ssl ingress")
+	site := f.site(n.NodeID, "managed", 8080)
+	chain, key := pair(t, "*.example.test")
+	var cert certRecord
+	f.call("POST", "/api/certificates", map[string]string{"chainPem": chain, "keyPem": key}, 200, "", &cert)
+	site.Domains = []string{"test.example.test", "already.example.test", "*.example.test"}
+	site.HTTPSPort, site.CertificateID = 8443, cert.ID
+	f.call("PUT", "/api/services/"+site.ID, site, 200, "", nil)
+	f.site(n.NodeID, "http-only", 8081)
+	f.call("POST", "/api/ssl-monitors", sslMonitorConfig{
+		Name: "custom", Host: "already.example.test", Port: 8443, WarningDays: 12, Enabled: false,
+	}, 200, "", nil)
+	var result map[string]int
+	const endpoint = "/api/ssl-monitors/import-services"
+	f.call("POST", endpoint, nil, 200, "", &result)
+	if result["added"] != 1 || result["existing"] != 1 || result["skippedWildcard"] != 1 {
+		t.Fatalf("unexpected import results %+v", result)
+	}
+	f.call("POST", endpoint, nil, 200, "", &result)
+	if result["added"] != 0 || result["existing"] != 2 {
+		t.Fatalf("repeated import is not idempotent: %+v", result)
+	}
+	var monitors []sslMonitor
+	f.call("GET", "/api/ssl-monitors", nil, 200, "", &monitors)
+	if len(monitors) != 2 || monitors[0].Enabled || monitors[0].WarningDays != 12 ||
+		!monitors[1].Enabled || monitors[1].WarningDays != 30 || monitors[1].Port != 8443 {
+		t.Fatalf("unexpected monitor configuration %+v", monitors)
 	}
 }

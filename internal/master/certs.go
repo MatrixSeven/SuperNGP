@@ -35,6 +35,7 @@ type certRecord struct {
 	Credentials      map[string]string `json:"credentials,omitempty"`
 	Staging          bool              `json:"staging"`
 	Status           string            `json:"status"`
+	IssuedAt         *time.Time        `json:"issuedAt,omitempty"`
 	ExpiresAt        time.Time         `json:"expiresAt"`
 	UpdatedAt        time.Time         `json:"updatedAt"`
 	LastAttempt      time.Time         `json:"lastAttempt"`
@@ -48,6 +49,13 @@ type certRecord struct {
 }
 
 func (c certRecord) view() certRecord {
+	c.IssuedAt = nil
+	if c.ChainPEM != "" {
+		if issued, err := parseCertificateChain(c.ChainPEM); err == nil {
+			start := issued.NotBefore.UTC()
+			c.IssuedAt = &start
+		}
+	}
 	c.HasCredentials = len(c.Credentials) > 0 || c.DomainID != ""
 	c.Credentials = nil
 	c.KeyPEM = ""
@@ -99,6 +107,7 @@ func (s *Server) certificateRoutes() {
 		return cs, e
 	})
 	s.route("POST /api/certificates", true, s.createCert)
+	s.route("DELETE /api/certificates/{id}", true, s.deleteCertificate)
 	s.route("POST /api/certificates/{id}/renew", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		c, e := load[certRecord](s.db, "certificate", r.PathValue("id"))
 		if e != nil {
@@ -175,10 +184,12 @@ func (s *Server) certificateRoutes() {
 			return nil, e
 		}
 		key := r.PathValue("id")
-		if _, e := load[certRecord](s.db, "certificate", key); e != nil {
-			return nil, e
-		}
-		return m, put(s.db, "public-probe", key, m.PublicProbe)
+		return m, transaction(s.db, func(tx *sql.Tx) error {
+			if _, e := load[certRecord](tx, "certificate", key); e != nil {
+				return e
+			}
+			return put(tx, "public-probe", key, m.PublicProbe)
+		})
 	})
 	s.dnsRoutes()
 	s.workerCertificateRoutes()
@@ -193,6 +204,7 @@ func (s *Server) createCert(_ http.ResponseWriter, r *http.Request) (any, error)
 	c.UpdatedAt = time.Now().UTC()
 	c.LastAttempt = time.Time{}
 	c.LastError = ""
+	c.IssuedAt = nil
 	c.ExpiresAt = time.Time{}
 	c.SiteID, c.AutoPublish, c.AutoPublishError, c.IssuerWorkerID = "", "", "", ""
 	if len(c.Name) > 128 || len(c.Domains) > 100 {
@@ -252,6 +264,10 @@ func (s *Server) createCert(_ http.ResponseWriter, r *http.Request) (any, error)
 func validateACMERequest(db queryer, c *certRecord) error {
 	if c.Challenge != "http-01" && c.Challenge != "dns-01" {
 		return problem(400, "请选择 HTTP-01 或 DNS-01")
+	}
+	c.Email = strings.TrimSpace(c.Email)
+	if c.Email == "" && len(c.Domains) != 0 {
+		c.Email = "admin@" + strings.TrimPrefix(c.Domains[0], "*.")
 	}
 	email, err := mail.ParseAddress(c.Email)
 	if err != nil || email.Name != "" {
@@ -313,6 +329,9 @@ func (s *Server) installCertificate(c *certRecord) error {
 	return e
 }
 func installInTransaction(tx *sql.Tx, c *certRecord) ([]string, error) {
+	if err := tx.QueryRow("SELECT 1 FROM objects WHERE kind='certificate' AND id=?", c.ID).Scan(new(int)); err != nil {
+		return nil, err
+	}
 	l, e := leaf(*c)
 	if e != nil {
 		return nil, e
@@ -327,7 +346,7 @@ func installInTransaction(tx *sql.Tx, c *certRecord) ([]string, error) {
 		return nil, err
 	}
 	for _, n := range nodes {
-		if n.DesiredRevision == 0 {
+		if n.DesiredRevision == 0 || n.RetiredAt != nil {
 			continue
 		}
 		snap, err := revision(tx, n.ID, n.DesiredRevision)
@@ -438,19 +457,20 @@ func scrubSecrets(msg string, creds map[string]string) string {
 }
 
 type certCheck struct {
-	Scope         string    `json:"scope"`
-	ID            string    `json:"id"`
-	CertificateID string    `json:"certificateId"`
-	NodeID        string    `json:"nodeId"`
-	Domain        string    `json:"domain"`
-	Address       string    `json:"address"`
-	Port          int       `json:"port"`
-	Time          time.Time `json:"time"`
-	OK            bool      `json:"ok"`
-	Error         string    `json:"error,omitempty"`
-	ExpiresAt     time.Time `json:"expiresAt"`
-	Fingerprint   string    `json:"fingerprint,omitempty"`
-	Issuer        string    `json:"issuer,omitempty"`
+	Scope         string     `json:"scope"`
+	ID            string     `json:"id"`
+	CertificateID string     `json:"certificateId"`
+	NodeID        string     `json:"nodeId"`
+	Domain        string     `json:"domain"`
+	Address       string     `json:"address"`
+	Port          int        `json:"port"`
+	Time          time.Time  `json:"time"`
+	OK            bool       `json:"ok"`
+	Error         string     `json:"error,omitempty"`
+	IssuedAt      *time.Time `json:"issuedAt,omitempty"`
+	ExpiresAt     time.Time  `json:"expiresAt"`
+	Fingerprint   string     `json:"fingerprint,omitempty"`
+	Issuer        string     `json:"issuer,omitempty"`
 }
 
 func tlsConfig(c certRecord, host string) *tls.Config {
@@ -495,7 +515,7 @@ func (s *Server) checkCertificate(ctx context.Context, certID string, forcePubli
 				if !check.OK {
 					s.notice("tls:"+certID+":"+check.ID, "tls_failed", "节点 TLS 检查失败", n.Name+" "+d+" "+check.Error)
 				}
-				if e = put(s.db, "check:"+certID, check.ID, check); e != nil {
+				if e = s.saveCertificateCheck(check); e != nil {
 					return nil, e
 				}
 				out = append(out, check)
@@ -517,13 +537,23 @@ func (s *Server) checkCertificate(ctx context.Context, certID string, forcePubli
 			if !check.OK {
 				s.notice("public-tls:"+certID+":"+d, "tls_failed", "公网入口 TLS 检查失败", d+" "+check.Error)
 			}
-			if e = put(s.db, "check:"+certID, check.ID, check); e != nil {
+			if e = s.saveCertificateCheck(check); e != nil {
 				return nil, e
 			}
 			out = append(out, check)
 		}
 	}
 	return out, nil
+}
+func (s *Server) saveCertificateCheck(check certCheck) error {
+	return transaction(s.db, func(tx *sql.Tx) error {
+		var exists int
+		err := tx.QueryRow("SELECT 1 FROM objects WHERE kind='certificate' AND id=?", check.CertificateID).Scan(&exists)
+		if err != nil {
+			return err
+		}
+		return put(tx, "check:"+check.CertificateID, check.ID, check)
+	})
 }
 func probeTLS(ctx context.Context, c *certCheck, conf *tls.Config) {
 	if c.Address == "" {
@@ -542,6 +572,8 @@ func probeTLS(ctx context.Context, c *certCheck, conf *tls.Config) {
 	pc := conn.(*tls.Conn).ConnectionState().PeerCertificates[0]
 	fp := sha256.Sum256(pc.Raw)
 	c.Fingerprint = hex.EncodeToString(fp[:])
+	start := pc.NotBefore.UTC()
+	c.IssuedAt = &start
 	c.ExpiresAt = pc.NotAfter
 	c.Issuer = pc.Issuer.CommonName
 	if len(pc.Issuer.Organization) > 0 {

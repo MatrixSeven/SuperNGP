@@ -19,6 +19,49 @@ export const defaultAcme = (): AcmeOptions => ({
   staging: true,
 })
 
+export const defaultAcmeEmail = (domains: string[]) =>
+  domains[0] ? 'admin@' + domains[0].replace(/^\*\./, '') : ''
+
+export const certificateBusy = (cert: Cert) =>
+  ['queued', 'pending', 'issuing', 'renewing'].includes(cert.status) ||
+  (cert.status === 'issued' && cert.autoPublish === 'pending')
+
+export const canReissue = (cert: Cert) =>
+  ['http-01', 'dns-01'].includes(cert.challenge) && cert.status !== 'cancelled'
+
+export function ReissueCertificate({
+  cert,
+  close,
+  submitted,
+}: {
+  cert: Cert
+  close: () => void
+  submitted: () => void
+}) {
+  return (
+    <FormDialog
+      title="重新签发证书"
+      close={close}
+      ok="确认重新签发"
+      disabled={certificateBusy(cert)}
+      submit={async () => {
+        await request('/certificates/' + ident(cert.id) + '/renew', 'POST', {})
+        Message.success('已提交签发，签发成功后会同步至使用此证书的 Worker')
+        submitted()
+      }}
+    >
+      <div className="cert-request-site">
+        <strong>{cert.name}</strong>
+        <span>{cert.domains.join('、')}</span>
+      </div>
+      <p>
+        沿用 {cert.challenge.toUpperCase()} · {cert.staging ? 'Staging' : 'Production'} · {cert.email}
+      </p>
+      <p className="hint">签发成功后，所有使用这张证书的 Worker 会校验配置并热重载 Nginx。离线节点重连后同步。</p>
+    </FormDialog>
+  )
+}
+
 export function AcmeFields({
   value,
   change,
@@ -110,7 +153,7 @@ export function ServiceCertificate({
 }) {
   const [acme, setAcme] = useState(() => ({
     ...defaultAcme(),
-    email: previous?.email || '',
+    email: previous?.email || defaultAcmeEmail(site.domains),
     challenge: site.domains.some((d) => d.startsWith('*.')) ? 'dns-01' : 'http-01',
     staging: false,
   }))
@@ -122,7 +165,7 @@ export function ServiceCertificate({
   const eligible = site.enabled && !!targets.length
   return (
     <FormDialog
-      title="为服务申请 HTTPS 证书"
+      title={previous ? '为服务重新申请 HTTPS 证书' : '为服务申请 HTTPS 证书'}
       close={close}
       ok="申请并自动部署"
       disabled={!eligible}
@@ -150,7 +193,11 @@ export function ServiceCertificate({
         workerNames={targets.map((n) => n.name)}
         productionOnly
       />
-      <p className="hint">签发正式证书后自动绑定服务，Worker 校验、热重载并回报生效结果。</p>
+      <p className="hint">
+        {previous
+          ? '当前使用导入的 PEM。新证书签发成功后才会替换此服务的证书绑定。'
+          : '签发正式证书后自动绑定服务，Worker 校验、热重载并回报生效结果。'}
+      </p>
       <details className="cert-options">
         <summary>HTTPS 设置 · 端口 {port}</summary>
         <div className="stack">

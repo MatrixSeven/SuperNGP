@@ -14,6 +14,7 @@ interface Monitor {
   status?: string
   verified?: boolean
   expiresAt?: string
+  issuedAt?: string
   checkedAt?: string
   lastError?: string
   issuer?: string
@@ -90,12 +91,30 @@ export default function SSLMonitors({ embedded = false }: { embedded?: boolean }
   const [edit, setEdit] = useState<Monitor>(),
     [del, setDel] = useState<Monitor>(),
     [checking, setChecking] = useState(''),
+    [importing, setImporting] = useState(false),
     [checkError, setError] = useState('')
   const { data, error, loading, reload } = useResource(
     (s) => request<Monitor[]>('/ssl-monitors', 'GET', undefined, s),
     [],
     20000,
   )
+  async function importServices() {
+    setImporting(true)
+    setError('')
+    try {
+      const result = await request<{ added: number; existing: number; skippedWildcard: number }>(
+        '/ssl-monitors/import-services', 'POST', {},
+      )
+      const parts = ['新增 ' + result.added + ' 个', '已存在 ' + result.existing + ' 个']
+      if (result.skippedWildcard) parts.push('跳过 ' + result.skippedWildcard + ' 个泛域名')
+      Message.success(parts.join('，'))
+      reload()
+    } catch (e) {
+      setError(message(e))
+    } finally {
+      setImporting(false)
+    }
+  }
   async function check(m: Monitor) {
     if (checking) return
     setChecking(m.id)
@@ -136,6 +155,9 @@ export default function SSLMonitors({ embedded = false }: { embedded?: boolean }
         title="独立 SSL 监控目标"
         tools={
           <>
+            <Button size="small" onClick={importServices} loading={importing}>
+              导入服务域名
+            </Button>
             <a className="link-button" href="#alerts">
               配置告警渠道 →
             </a>
@@ -190,11 +212,11 @@ export default function SSLMonitors({ embedded = false }: { embedded?: boolean }
               ),
             },
             {
-              title: '到期 / 提前告警',
+              title: '证书有效期',
               cell: (m) => (
                 <>
-                  {time(m.expiresAt)}
-                  <small className="subline">提前 {m.warningDays} 天</small>
+                  <span>签发 {time(m.issuedAt)}</span>
+                  <small className="subline">到期 {time(m.expiresAt)} · 提前 {m.warningDays} 天告警</small>
                 </>
               ),
             },

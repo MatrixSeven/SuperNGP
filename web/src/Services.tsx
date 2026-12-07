@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react'
 import { Button, Message } from '@arco-design/web-react'
 import { IconPlus } from '@arco-design/web-react/icon'
-import { ident, request, useResource } from './api'
+import { ident, request, time, useResource } from './api'
 import { Chip, ErrorBox, Field, FormDialog, Grid, Heading, LinkButton, Panel, Refresh, Segments } from './ui'
 import { blankSite } from './models'
 import type { Cert, NodeRow, Site, Upstream } from './models'
 import { NodeChecks, NodeSheet, PublishDialog, Revisions } from './node-ui'
 import { usable } from './upstream-editor'
 import { RouteEditor } from './route-editor'
-import { ServiceCertificate } from './acme-form'
+import { canReissue, certificateBusy, ReissueCertificate, ServiceCertificate } from './acme-form'
+import { CertSheet } from './Certificates'
 import ServiceDeployments from './ServiceDeployments'
 import Upstreams from './Upstreams'
 
@@ -351,6 +352,8 @@ export default function Services() {
   const [tab, setTab] = useState<ServiceTab>(resolveServiceTab),
     [site, setSite] = useState<Site>(),
     [issue, setIssue] = useState<Site>(),
+    [certFocus, setCertFocus] = useState(''),
+    [renewId, setRenewId] = useState(''),
     [deployed, setDeployed] = useState(''),
     [workerFilter, setWorkerFilter] = useState(''),
     [siteFilter, setSiteFilter] = useState<SiteFilter>('all'),
@@ -391,6 +394,11 @@ export default function Services() {
     filteredGroup = upstreams.find((u) => u.id === upstreamFilter),
     focused = nodes.find((n) => n.id === focus),
     selectedService = services.find((s) => s.id === deployed)
+  const certificates = data?.certs || []
+  const certById = new Map(certificates.map((cert) => [cert.id, cert]))
+  const plans = new Map(certificates.filter((cert) => cert.siteId).map((cert) => [cert.siteId, cert]))
+  const focusedCert = certById.get(certFocus)
+  const renew = certById.get(renewId)
 
   const failedNodes = nodes.filter((n) => n.applyError)
   const syncingNodes = nodes.filter((n) => !n.applyError && n.desiredRevision !== n.appliedRevision)
@@ -561,48 +569,33 @@ export default function Services() {
                 ),
               },
               {
-                title: '路由',
-                cell: (s) =>
-                  s.routes
-                    .map(
-                      (r) =>
-                        r.path +
-                        (r.type === 'static'
-                          ? ' · 静态'
-                          : r.sse
-                            ? ' · SSE'
-                            : r.webSocket
-                              ? ' · WS'
-                              : ''),
-                    )
-                    .join('、'),
-              },
-              {
                 title: '证书',
                 cell: (s) => {
-                  const attached = data?.certs.find((c) => c.id === s.certificateId),
-                    plan = data?.certs.filter((c) => c.siteId === s.id).at(-1)
+                  const attached = certById.get(s.certificateId || ''),
+                    plan = plans.get(s.id)
                   return (
                     <>
                       {attached ? (
-                        <a className="link-button" href={'#certificates?id=' + ident(attached.id)}>
-                          {attached.challenge === 'import' ? '已绑定证书' : '查看证书生效'}
-                        </a>
+                        <>
+                          <Chip tone="good">已关联</Chip>{' '}
+                          <LinkButton onClick={() => setCertFocus(attached.id)}>{attached.name}</LinkButton>
+                          <small className="subline">签发 {time(attached.issuedAt)}</small>
+                          <small className="subline">到期 {time(attached.expiresAt)}</small>
+                        </>
                       ) : (
-                        <span className="hint">未绑定</span>
+                        <Chip tone="neutral">未关联</Chip>
                       )}
-                      {plan && plan.id !== attached?.id && (
-                        <a className="subline link-button" href={'#certificates?id=' + ident(plan.id)}>
-                          {plan.status === 'cancelled'
-                            ? '自动申请已取消'
-                            : plan.status === 'failed'
+                      {plan && plan.id !== attached?.id &&
+                        (plan.autoPublish === 'pending' || plan.autoPublish === 'failed') && (
+                        <div className="subline">
+                          <LinkButton onClick={() => setCertFocus(plan.id)}>
+                            {plan.status === 'failed'
                               ? '签发失败 · 重试'
                               : plan.autoPublish === 'failed'
                                 ? '自动发布失败 · 查看'
-                                : plan.autoPublish === 'published'
-                                  ? '查看部署进度'
-                                  : '查看签发进度'}
-                        </a>
+                                : '查看签发进度'}
+                          </LinkButton>
+                        </div>
                       )}
                     </>
                   )
@@ -618,13 +611,25 @@ export default function Services() {
               },
               {
                 title: '操作',
-                cell: (s) => (
-                  <div className="actions">
-                    <LinkButton onClick={() => setSite(s)}>编辑</LinkButton>
-                    <LinkButton onClick={() => setIssue(s)}>申请证书</LinkButton>
-                    <LinkButton onClick={() => setDeployed(s.id)}>部署与下线</LinkButton>
-                  </div>
-                ),
+                cell: (s) => {
+                  const attached = certById.get(s.certificateId || '')
+                  const plan = plans.get(s.id)
+                  return (
+                    <div className="actions">
+                      <LinkButton onClick={() => setSite(s)}>编辑</LinkButton>
+                      {plan?.autoPublish !== 'pending' && (
+                        attached && certificateBusy(attached) ? (
+                          <LinkButton onClick={() => setCertFocus(attached.id)}>查看签发进度</LinkButton>
+                        ) : (
+                          <LinkButton onClick={() => attached && canReissue(attached) ? setRenewId(attached.id) : setIssue(s)}>
+                            {attached ? '重新申请' : '申请证书'}
+                          </LinkButton>
+                        )
+                      )}
+                      <LinkButton onClick={() => setDeployed(s.id)}>部署与下线</LinkButton>
+                    </div>
+                  )
+                },
               },
             ]}
           />
@@ -693,7 +698,29 @@ export default function Services() {
           close={() => setIssue(undefined)}
           issued={(id) => {
             setIssue(undefined)
-            location.hash = '#certificates?id=' + ident(id)
+            setCertFocus(id)
+            reload()
+          }}
+        />
+      )}
+      {focusedCert && (
+        <CertSheet
+          key={focusedCert.id}
+          cert={focusedCert}
+          sites={services}
+          nodes={nodes}
+          close={() => setCertFocus('')}
+          saved={reload}
+        />
+      )}
+      {renew && (
+        <ReissueCertificate
+          cert={renew}
+          close={() => setRenewId('')}
+          submitted={() => {
+            setRenewId('')
+            setCertFocus(renew.id)
+            reload()
           }}
         />
       )}

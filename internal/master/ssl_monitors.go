@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"super-ngp/internal/protocol"
 )
 
 type sslMonitorConfig struct {
@@ -24,12 +26,13 @@ type sslMonitorConfig struct {
 type sslMonitor struct {
 	ID string `json:"id"`
 	sslMonitorConfig
-	Status    string    `json:"status"`
-	ExpiresAt time.Time `json:"expiresAt"`
-	CheckedAt time.Time `json:"checkedAt"`
-	Issuer    string    `json:"issuer"`
-	LastError string    `json:"lastError,omitempty"`
-	Verified  bool      `json:"verified"`
+	Status    string     `json:"status"`
+	IssuedAt  *time.Time `json:"issuedAt,omitempty"`
+	ExpiresAt time.Time  `json:"expiresAt"`
+	CheckedAt time.Time  `json:"checkedAt"`
+	Issuer    string     `json:"issuer"`
+	LastError string     `json:"lastError,omitempty"`
+	Verified  bool       `json:"verified"`
 }
 
 func (s *Server) sslMonitorRoutes() {
@@ -39,6 +42,7 @@ func (s *Server) sslMonitorRoutes() {
 		return list[sslMonitor](s.db, "ssl-monitor")
 	})
 	s.route("POST /api/ssl-monitors", true, s.saveSSLMonitor)
+	s.route("POST /api/ssl-monitors/import-services", true, s.importSSLMonitors)
 	s.route("PUT /api/ssl-monitors/{id}", true, s.saveSSLMonitor)
 	s.route("DELETE /api/ssl-monitors/{id}", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return ok(), remove(s.db, "ssl-monitor", r.PathValue("id"))
@@ -50,6 +54,60 @@ func (s *Server) sslMonitorRoutes() {
 		}
 		return s.checkSSLMonitor(r.Context(), monitor)
 	})
+}
+
+func (s *Server) importSSLMonitors(_ http.ResponseWriter, _ *http.Request) (any, error) {
+	result := struct {
+		Added           int `json:"added"`
+		Existing        int `json:"existing"`
+		SkippedWildcard int `json:"skippedWildcard"`
+	}{}
+	err := transaction(s.db, func(tx *sql.Tx) error {
+		sites, err := list[protocol.Site](tx, "site")
+		if err != nil {
+			return err
+		}
+		monitors, err := list[sslMonitor](tx, "ssl-monitor")
+		if err != nil {
+			return err
+		}
+		existing := make(map[string]bool, len(monitors))
+		for _, monitor := range monitors {
+			existing[net.JoinHostPort(monitor.Host, strconv.Itoa(monitor.Port))] = true
+		}
+		seen := map[string]bool{}
+		for _, site := range sites {
+			if !site.Enabled || site.HTTPSPort == 0 || len(site.NodeIDs) == 0 {
+				continue
+			}
+			for _, host := range site.Domains {
+				key := net.JoinHostPort(host, strconv.Itoa(site.HTTPSPort))
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				if strings.HasPrefix(host, "*.") {
+					result.SkippedWildcard++
+					continue
+				}
+				if existing[key] {
+					result.Existing++
+					continue
+				}
+				config := sslMonitorConfig{Host: host, Port: site.HTTPSPort, Enabled: true}
+				if err := validateSSLMonitor(&config); err != nil {
+					return err
+				}
+				monitor := sslMonitor{ID: id(), sslMonitorConfig: config, Status: "pending"}
+				if err := put(tx, "ssl-monitor", monitor.ID, monitor); err != nil {
+					return err
+				}
+				result.Added++
+			}
+		}
+		return nil
+	})
+	return result, err
 }
 
 func validateSSLMonitor(config *sslMonitorConfig) error {
@@ -118,6 +176,7 @@ func sslStatus(monitor sslMonitor, now time.Time) string {
 
 func probeSSLMonitor(ctx context.Context, monitor *sslMonitor) {
 	monitor.CheckedAt = time.Now().UTC()
+	monitor.IssuedAt = nil
 	monitor.ExpiresAt, monitor.Issuer, monitor.LastError, monitor.Verified = time.Time{}, "", "", false
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
@@ -136,6 +195,8 @@ func probeSSLMonitor(ctx context.Context, monitor *sslMonitor) {
 		return
 	}
 	leaf := certs[0]
+	start := leaf.NotBefore.UTC()
+	monitor.IssuedAt = &start
 	intermediates := x509.NewCertPool()
 	for _, cert := range certs[1:] {
 		intermediates.AddCert(cert)
