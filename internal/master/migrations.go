@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -19,25 +20,28 @@ import (
 )
 
 type migration struct {
-	ID                  string    `json:"id"`
-	SourceID            string    `json:"sourceId"`
-	TargetID            string    `json:"targetId"`
-	SiteIDs             []string  `json:"siteIds"`
-	AllowLocalUpstreams bool      `json:"allowLocalUpstreams"`
-	Status              string    `json:"status"`
-	SourceRevision      int64     `json:"sourceRevision"`
-	PreviousRevision    int64     `json:"previousRevision"`
-	TargetRevision      int64     `json:"targetRevision"`
-	CreatedAt           time.Time `json:"createdAt"`
-	VerifiedAddress     string    `json:"verifiedAddress,omitempty"`
-	VerifiedAt          time.Time `json:"verifiedAt"`
-	LastError           string    `json:"lastError,omitempty"`
-	Probes              []string  `json:"probes,omitempty"`
+	HealthChecks        map[string]migrationHealthCheck `json:"healthChecks,omitempty"`
+	ProbeVersion        uint64                          `json:"probeVersion,omitempty"`
+	ID                  string                          `json:"id"`
+	SourceID            string                          `json:"sourceId"`
+	TargetID            string                          `json:"targetId"`
+	SiteIDs             []string                        `json:"siteIds"`
+	AllowLocalUpstreams bool                            `json:"allowLocalUpstreams"`
+	Status              string                          `json:"status"`
+	SourceRevision      int64                           `json:"sourceRevision"`
+	PreviousRevision    int64                           `json:"previousRevision"`
+	TargetRevision      int64                           `json:"targetRevision"`
+	CreatedAt           time.Time                       `json:"createdAt"`
+	VerifiedAddress     string                          `json:"verifiedAddress,omitempty"`
+	VerifiedAt          time.Time                       `json:"verifiedAt"`
+	LastError           string                          `json:"lastError,omitempty"`
+	Probes              []string                        `json:"probes,omitempty"`
 }
 
 func (s *Server) migrationRoutes() {
 	s.route("GET /api/migrations", true, func(http.ResponseWriter, *http.Request) (any, error) { return list[migration](s.db, "migration") })
 	s.route("POST /api/migrations", true, s.stageMigration)
+	s.route("PUT /api/migrations/{id}/health-checks", true, s.editMigrationHealth)
 	s.route("POST /api/migrations/{id}/verify", true, s.verifyMigration)
 	s.route("POST /api/migrations/{id}/commit", true, s.commitMigration)
 	s.route("POST /api/migrations/{id}/cancel", true, s.cancelMigration)
@@ -110,9 +114,10 @@ func checkMigrationResources(db queryer, node string, site protocol.Site, allowL
 }
 func (s *Server) stageMigration(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var input struct {
-		SourceID            string `json:"sourceId"`
-		TargetID            string `json:"targetId"`
-		AllowLocalUpstreams bool   `json:"allowLocalUpstreams"`
+		HealthChecks        map[string]migrationHealthCheck `json:"healthChecks"`
+		SourceID            string                          `json:"sourceId"`
+		TargetID            string                          `json:"targetId"`
+		AllowLocalUpstreams bool                            `json:"allowLocalUpstreams"`
 	}
 	if e := read(r, &input); e != nil {
 		return nil, e
@@ -120,7 +125,7 @@ func (s *Server) stageMigration(_ http.ResponseWriter, r *http.Request) (any, er
 	if input.SourceID == "" || input.TargetID == "" || input.SourceID == input.TargetID {
 		return nil, problem(400, "请选择两个不同的节点")
 	}
-	m := migration{ID: id(), SourceID: input.SourceID, TargetID: input.TargetID, AllowLocalUpstreams: input.AllowLocalUpstreams, Status: "staged", CreatedAt: time.Now().UTC()}
+	m := migration{HealthChecks: input.HealthChecks, ID: id(), SourceID: input.SourceID, TargetID: input.TargetID, AllowLocalUpstreams: input.AllowLocalUpstreams, Status: "staged", CreatedAt: time.Now().UTC()}
 	err := transaction(s.db, func(tx *sql.Tx) error {
 		src, e := load[Node](tx, "node", m.SourceID)
 		if e != nil {
@@ -184,6 +189,9 @@ func (s *Server) stageMigration(_ http.ResponseWriter, r *http.Request) (any, er
 		}
 		snap, e := build(tx, dst.ID, m.SiteIDs)
 		if e != nil {
+			return e
+		}
+		if e = validateHealthChecks(m.HealthChecks, m.SiteIDs, snap); e != nil {
 			return e
 		}
 		if e = preserveChallenges(tx, dst, &snap); e != nil {
@@ -251,27 +259,48 @@ func checkStaged(db queryer, m migration) (Node, protocol.Snapshot, error) {
 }
 func (s *Server) verifyMigration(_ http.ResponseWriter, r *http.Request) (any, error) {
 	key := r.PathValue("id")
-	m, e := load[migration](s.db, "migration", key)
-	if e != nil {
-		return nil, e
+	var m migration
+	var n Node
+	var snap protocol.Snapshot
+	var precheckErr error
+	// Reserve this attempt before doing network I/O. A concurrent commit
+	// cannot reuse an earlier successful probe while the new probe is running.
+	err := transaction(s.db, func(tx *sql.Tx) error {
+		var err error
+		m, err = load[migration](tx, "migration", key)
+		if err != nil {
+			return err
+		}
+		if !activeMigration(m) {
+			return problem(409, "迁移状态不允许验证")
+		}
+		m.invalidateProbes()
+		n, snap, precheckErr = checkStaged(tx, m)
+		if precheckErr != nil {
+			var reason *apiError
+			if !errors.As(precheckErr, &reason) {
+				return precheckErr
+			}
+			m.LastError = reason.message
+		}
+		return put(tx, "migration", key, m)
+	})
+	if err != nil {
+		return nil, err
 	}
-	if !activeMigration(m) {
-		return nil, problem(409, "迁移状态不允许验证")
-	}
-	n, snap, e := checkStaged(s.db, m)
-	if e != nil {
-		return nil, e
+	if precheckErr != nil {
+		return nil, precheckErr
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
-	probes, probeErr := migrationProbes(ctx, n, snap, m.SiteIDs)
-	err := transaction(s.db, func(tx *sql.Tx) error {
+	probes, probeErr := migrationProbes(ctx, n, snap, m)
+	err = transaction(s.db, func(tx *sql.Tx) error {
 		latest, err := load[migration](tx, "migration", key)
 		if err != nil {
 			return err
 		}
-		if !activeMigration(latest) {
-			return problem(409, "迁移状态已变化")
+		if !activeMigration(latest) || latest.ProbeVersion != m.ProbeVersion {
+			return problem(409, "迁移状态或健康检查已变化，请重新验证")
 		}
 		checked, _, err := checkStaged(tx, m)
 		if err != nil {
@@ -280,15 +309,13 @@ func (s *Server) verifyMigration(_ http.ResponseWriter, r *http.Request) (any, e
 		if checked.Address != n.Address {
 			return problem(409, "目标探测地址在验证时已变更")
 		}
-		m.VerifiedAddress = n.Address
 		m.Probes = probes
-		m.Status = "verified"
-		m.VerifiedAt = time.Now().UTC()
-		m.LastError = ""
 		if probeErr != nil {
-			m.Status = "staged"
-			m.VerifiedAt = time.Time{}
 			m.LastError = probeErr.Error()
+		} else {
+			m.VerifiedAddress = n.Address
+			m.Status = "verified"
+			m.VerifiedAt = time.Now().UTC()
 		}
 		return put(tx, "migration", key, m)
 	})
@@ -300,15 +327,23 @@ func (s *Server) verifyMigration(_ http.ResponseWriter, r *http.Request) (any, e
 	}
 	return m, nil
 }
-func migrationProbes(ctx context.Context, n Node, snap protocol.Snapshot, moving []string) ([]string, error) {
+func migrationProbes(ctx context.Context, n Node, snap protocol.Snapshot, m migration) ([]string, error) {
 	probes := []string{}
 	certs := map[string]certRecord{}
 	for _, c := range snap.Certificates {
 		certs[c.ID] = certRecord{ChainPEM: c.ChainPEM, KeyPEM: c.KeyPEM}
 	}
 	for _, site := range snap.Sites {
-		if !slices.Contains(moving, site.ID) {
+		if !slices.Contains(m.SiteIDs, site.ID) {
 			continue
+		}
+		var custom *migrationHealthCheck
+		if rule, exists := m.HealthChecks[site.ID]; exists {
+			custom = &rule
+		}
+		requests, err := siteMigrationProbes(site, custom)
+		if err != nil {
+			return probes, err
 		}
 		for _, host := range site.Domains {
 			host = probeHost(host)
@@ -327,9 +362,9 @@ func migrationProbes(ctx context.Context, n Node, snap protocol.Snapshot, moving
 					return (&net.Dialer{Timeout: 4 * time.Second}).DialContext(c, "tcp", addr)
 				}}
 				client := http.Client{Transport: tr, Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-				for _, route := range site.Routes {
-					u := url.URL{Scheme: scheme, Host: net.JoinHostPort(host, strconv.Itoa(port)), Path: route.Path}
-					req, e := http.NewRequestWithContext(ctx, "HEAD", u.String(), nil)
+				for _, probe := range requests {
+					u := url.URL{Scheme: scheme, Host: net.JoinHostPort(host, strconv.Itoa(port)), Path: probe.path}
+					req, e := http.NewRequestWithContext(ctx, probe.method, u.String(), nil)
 					if e != nil {
 						return probes, e
 					}
@@ -341,9 +376,10 @@ func migrationProbes(ctx context.Context, n Node, snap protocol.Snapshot, moving
 					if scheme == "https" && site.HTTP2 && resp.ProtoMajor != 2 {
 						return probes, fmt.Errorf("%s 未能协商 HTTP/2", u.String())
 					}
-					probes = append(probes, fmt.Sprintf("%s → %d", u.String(), resp.StatusCode))
-					if resp.StatusCode < 200 || resp.StatusCode >= 400 {
-						return probes, fmt.Errorf("%s 返回 HTTP %d", u.String(), resp.StatusCode)
+					result, err := probe.result(u.String(), resp.StatusCode)
+					probes = append(probes, result)
+					if err != nil {
+						return probes, err
 					}
 				}
 				tr.CloseIdleConnections()

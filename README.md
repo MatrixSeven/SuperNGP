@@ -7,11 +7,11 @@
 在开发机安装 Go 1.26 或更新版本、Node.js 与 npm。`make build` 生成宿主平台二进制，`make release` 交叉构建 Linux、Windows 的 amd64 与 arm64 并输出 `SHA256SUMS`。管理页面内嵌在发行版 Master 中。
 
 ```sh
-make release VERSION=v1.3.0
-./bin/v1.3.0/master-linux-amd64 \
+make release VERSION=v1.4.0
+./bin/v1.4.0/master-linux-amd64 \
   --listen 127.0.0.1:8080 \
   --data-dir ./data/master \
-  --artifacts-dir ./bin/v1.3.0
+  --artifacts-dir ./bin/v1.4.0
 ```
 
 打开 `http://127.0.0.1:8080`。首次启动默认账号 `admin`，随机密码保存在 Master 数据目录的 `initial-admin-password`。也可首次启动前由主管服务使用 `SUPER_NGP_ADMIN_PASSWORD` 提供密码。数据目录应由 Master 的专用系统身份读写。
@@ -60,7 +60,8 @@ Master 可用专用的应用接入微信扫码与微信内授权。为 Master �
 - **服务下线与 Worker 退役**。服务列表可查看并撤下指定服务，等节点确认撤下后再删除其记录。其他站点继续运行已发布配置。Worker 退役入口显示尚在运行的站点、签发任务和配置引用等阻塞信息。校验通过后撤销连接凭据并保留历史。
 - **Worker 升级**。在「版本与升级」上传目标平台的 Worker 二进制，版本号与该二进制 `version` 输出一致，然后选择目标节点。Worker 下载并验证签名和摘要，启动候选进程，成功后回报版本。Nginx 仍由现有实例服务。确认一个节点升级成功后可继续发布给其他节点。
 - **日志和统计**。日志可按 Worker、服务、类型、关键字、状态码查阅。为每个日志文件设置大小和保留份数，设置后通过配置发布到 Worker。Worker 持久化尚未确认的样本，重连后回补。指标保留默认 7 天，可配置为 1–90 天。统计按 Worker、机器或服务聚合，可导出 CSV。
-- **备份**。借助 SQLite 在线备份命令备份 `master.db`，或停掉 Master 后复制整个数据目录。ACME 账号目录与发行文件也在目录内。备份包含凭据、私钥和升级签名密钥，应按 Master 数据目录同等级存放。Worker 数据目录包含它的身份和本地已生效版本，换机器通过面板迁移配置并生成新身份。
+- **强制重应用**。在 Worker 页重新同步已发布目标配置，Worker 生成新的本地配置并执行 `nginx -t`。热重载与版本校验通过后回报生效。当前草稿用常规发布，回退在历史修订内选择。
+- **备份**。用 `master backup --data-dir <现有目录> --output <新备份目录>` 对正在运行的 Master 备份。恢复旧备份时在 Master 启动参数加入新的 `--restore-id`，逐节点完成恢复对账。
 
 Linux 推荐在已支持的发行版和架构使用原生 Nginx。Windows 官方版是控制台程序，由 Worker 服务包装，官方限制为一个 Nginx 工作进程处理请求。Windows ARM64 的 Go 二进制是原生的，官方 Windows Nginx 为 x86，运行依赖目标 Windows 的模拟支持。 [Nginx Windows 说明](https://nginx.org/en/docs/windows.html)
 
@@ -70,8 +71,10 @@ Linux 推荐在已支持的发行版和架构使用原生 Nginx。Windows 官方
 make test
 NGP_TEST_NGINX=/absolute/path/to/nginx go test ./internal/worker
 NGP_TEST_PEBBLE=/absolute/path/to/pebble go test -run TestACMEHTTPPebble ./internal/certificates
-CGO_ENABLED=0 go build -ldflags '-X main.version=v1.3.1-smoke' -o bin/worker-upgrade ./cmd/worker
-python scripts/smoke.py --release-dir bin/v1.3.0 --upgrade-worker bin/worker-upgrade --lifecycle-v13 \
+CGO_ENABLED=0 go build -ldflags '-X main.version=v1.4.1-smoke' -o bin/worker-upgrade ./cmd/worker
+python scripts/smoke.py --release-dir bin/v1.4.0 --upgrade-worker bin/worker-upgrade --lifecycle-v13 --migration-health \
+  --nginx /absolute/path/to/nginx
+python scripts/smoke_recovery.py --release-dir bin/v1.4.0 \
   --nginx /absolute/path/to/nginx
 ```
 

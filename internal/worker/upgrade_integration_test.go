@@ -54,6 +54,7 @@ func main(){if len(os.Args)>1 && os.Args[1]=="version"{fmt.Println("broken");ret
 	payloads["broken"] = build("broken", source)
 	pub, key, _ := ed25519.GenerateKey(rand.Reader)
 	stateDir := filepath.Join(dir, "data")
+	logsDir := filepath.Join(dir, "local logs")
 	var mu sync.Mutex
 	next := "healthy"
 	seenHealthy, seenFallback := false, false
@@ -108,7 +109,7 @@ func main(){if len(os.Args)>1 && os.Args[1]=="version"{fmt.Println("broken");ret
 		}
 	}))
 	defer control.Close()
-	if err := Join(context.Background(), LocalOptions{Master: control.URL, Token: "once", Nginx: bin, Version: "initial", DataDir: stateDir}); err != nil {
+	if err := Join(context.Background(), LocalOptions{Master: control.URL, Token: "once", Nginx: bin, Version: "initial", DataDir: stateDir, LogsDir: logsDir}); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(filepath.Join(dir, "initial"), "run", "--data-dir", stateDir)
@@ -131,6 +132,13 @@ func main(){if len(os.Args)>1 && os.Args[1]=="version"{fmt.Println("broken");ret
 		passed := seenHealthy && seenFallback
 		mu.Unlock()
 		if passed {
+			rt, err := openRuntime(stateDir, bin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rt.logPath("worker") != filepath.Join(logsDir, "worker.log") {
+				t.Fatal("local log directory was lost during upgrade/fallback")
+			}
 			return
 		}
 		select {

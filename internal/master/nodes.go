@@ -14,6 +14,7 @@ import (
 )
 
 type Node struct {
+	Recovery          *nodeRecovery     `json:"recovery,omitempty"`
 	RetiredAt         *time.Time        `json:"retiredAt,omitempty"`
 	ID                string            `json:"id"`
 	Name              string            `json:"name"`
@@ -44,6 +45,10 @@ func nodeStatus(n Node) Node {
 		n.Status = "retired"
 		return n
 	}
+	if n.LastSeen.IsZero() && n.recovering() {
+		n.Status = "offline"
+		return n
+	}
 	if n.LastSeen.IsZero() {
 		n.Status = "pending"
 	} else if time.Since(n.LastSeen) > 90*time.Second {
@@ -63,6 +68,7 @@ func validateAddress(a string) bool {
 	return domainOK(a, false)
 }
 func (s *Server) nodeRoutes() {
+	s.recoveryRoutes()
 	s.route("GET /api/nodes", true, func(http.ResponseWriter, *http.Request) (any, error) {
 		ns, e := list[Node](s.db, "node")
 		for i := range ns {
@@ -75,6 +81,7 @@ func (s *Server) nodeRoutes() {
 	s.route("POST /api/nodes/{id}/rejoin", true, s.rejoinNode)
 	s.route("GET /api/bootstrap/{os}/{arch}", false, s.bootstrapWorker)
 	s.route("POST "+protocol.JoinPath, false, s.join)
+	s.route("POST "+protocol.RejoinPath, false, s.join)
 	s.route("POST "+protocol.SyncPath, false, s.syncWorker)
 }
 func (s *Server) createNode(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -131,9 +138,14 @@ func (s *Server) rejoinNode(_ http.ResponseWriter, r *http.Request) (any, error)
 		}
 		return setJoinToken(tx, n.ID, token)
 	})
-	return s.joinInfo(r, n, token), err
+	result := s.joinInfo(r, n, token)
+	if n.OS != "" {
+		result["linux_rejoin_command"] = "./super-ngp/worker rejoin --data-dir ./super-ngp/data --token '" + token + "'"
+		result["windows_rejoin_command"] = "& .\\super-ngp\\worker.exe rejoin --data-dir .\\super-ngp\\data --token '" + token + "'"
+	}
+	return result, err
 }
-func (s *Server) joinInfo(r *http.Request, n Node, token string) any {
+func (s *Server) joinInfo(r *http.Request, n Node, token string) map[string]any {
 	base := s.baseURL(r)
 	// Single-quote parameters even when a local administrator configured the origin.
 	sh := "'" + strings.ReplaceAll(base, "'", "'\"'\"'") + "'"
@@ -166,21 +178,48 @@ func (s *Server) join(_ http.ResponseWriter, r *http.Request) (any, error) {
 		} else if err != nil {
 			return err
 		}
+		if r.URL.Path == protocol.RejoinPath && (in.ExpectedNodeID == "" || in.ExpectedReleasePublicKey == "") {
+			return problem(400, "重新接入必须验证原节点 ID 和 Master 签名公钥")
+		}
+		if in.ExpectedNodeID != "" && in.ExpectedNodeID != node {
+			return problem(409, "一次性令牌所属节点与本机身份不匹配")
+		}
+		pub, err := releaseKey(tx)
+		if err != nil {
+			return err
+		}
+		if in.ExpectedReleasePublicKey != "" && in.ExpectedReleasePublicKey != pub.public() {
+			return problem(409, "Master 公钥与原节点登记信息不匹配")
+		}
 		n, err := load[Node](tx, "node", node)
 		if err != nil {
 			return err
 		}
+		if n.OS == "" {
+			label, e := load[string](tx, "restore-pending", node)
+			if e == nil {
+				if e = armRecovery(tx, &n, label); e != nil {
+					return e
+				}
+				if e = remove(tx, "restore-pending", node); e != nil {
+					return e
+				}
+			} else if e != sql.ErrNoRows {
+				return e
+			}
+		}
 		n.Hostname, n.OS, n.Arch, n.Version, n.LastSeen = in.Hostname, in.OS, in.Arch, in.Version, time.Now().UTC()
 		n.AppliedRevision, n.AttemptedRevision, n.ApplyError = 0, 0, ""
 		n.Capabilities = nil
+		if n.recovering() {
+			n.Recovery.State = "waiting"
+			n.Recovery.ObservedAt = nil
+			n.Recovery.Error = ""
+		}
 		if err = put(tx, "node", node, n); err != nil {
 			return err
 		}
 		if _, err = tx.Exec("UPDATE auth SET join_hash=NULL,token_hash=?,expires=0 WHERE worker=?", hash(newToken), node); err != nil {
-			return err
-		}
-		pub, err := releaseKey(tx)
-		if err != nil {
 			return err
 		}
 		result = protocol.JoinResponse{NodeID: node, Token: newToken, ReleasePublicKey: pub.public()}
@@ -257,7 +296,7 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 			}
 		}
 		n.Capabilities = in.Capabilities
-		if err := acceptRevisionReport(tx, &n, in); err != nil {
+		if err := recordRevisionReport(tx, &n, in); err != nil {
 			return err
 		}
 		if n.ApplyError != "" && (oldFailure != n.ApplyError || oldAttempt != n.AttemptedRevision) {
@@ -395,6 +434,9 @@ func (s *Server) response(node string, in protocol.SyncRequest) (protocol.SyncRe
 	if err != nil {
 		return out, err
 	}
+	if n.recovering() {
+		return s.recoveryResponse(node, in)
+	}
 	if n.DesiredRevision > 0 && in.AppliedRevision != n.DesiredRevision && (in.AttemptedRevision != n.DesiredRevision || in.ApplyError == "") {
 		snap, err := revision(s.db, node, n.DesiredRevision)
 		if err != nil {
@@ -432,7 +474,22 @@ func revision(db queryer, node string, rev int64) (protocol.Snapshot, error) {
 	return snap, json.Unmarshal(b, &snap)
 }
 func saveRevision(tx *sql.Tx, n *Node, snap protocol.Snapshot) error {
-	res, e := tx.Exec("INSERT INTO revisions(worker,created,body) VALUES(?,?,?)", n.ID, time.Now().Unix(), []byte("{}"))
+	if n.recovering() {
+		return problem(409, "Worker %s 正在恢复对账，请先确认恢复配置", n.Name)
+	}
+	return insertRevision(tx, n, snap, 0)
+}
+
+func insertRevision(tx *sql.Tx, n *Node, snap protocol.Snapshot, floor int64) error {
+	var next any // NULL uses SQLite AUTOINCREMENT for every normal publication.
+	if floor > 0 {
+		var above int64
+		if err := tx.QueryRow("SELECT max(?,coalesce((SELECT seq FROM sqlite_sequence WHERE name='revisions'),0))+1", floor).Scan(&above); err != nil {
+			return err
+		}
+		next = above
+	}
+	res, e := tx.Exec("INSERT INTO revisions(id,worker,created,body) VALUES(?,?,?,?)", next, n.ID, time.Now().Unix(), []byte("{}"))
 	if e != nil {
 		return e
 	}

@@ -1,0 +1,10 @@
+[Unit]
+Description=Super NGP Master proxy socket
+
+[Socket]
+ListenStream=/run/super-ngp-master.sock
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

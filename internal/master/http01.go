@@ -81,10 +81,14 @@ func beginHTTPJob(tx *sql.Tx, c *certRecord) error {
 	return put(tx, "certificate", c.ID, *c)
 }
 
+func matchesIngressDomain(pattern, domain string) bool {
+	return pattern == domain || strings.HasPrefix(pattern, "*.") && strings.HasSuffix(domain, pattern[1:])
+}
+
 func challengeIngress(db queryer, c certRecord, nodes []Node) (map[string][]string, error) {
 	registered := map[string]bool{}
 	for _, n := range nodes {
-		registered[n.ID] = n.OS != "" && n.RetiredAt == nil
+		registered[n.ID] = n.OS != "" && n.RetiredAt == nil && !n.recovering()
 	}
 	selected := map[string][]string{}
 	add := func(domain, node string) error {
@@ -115,7 +119,7 @@ func challengeIngress(db queryer, c certRecord, nodes []Node) (map[string][]stri
 		}
 		for _, d := range c.Domains {
 			for _, pattern := range site.Domains {
-				if pattern == d || strings.HasPrefix(pattern, "*.") && strings.HasSuffix(d, pattern[1:]) {
+				if matchesIngressDomain(pattern, d) {
 					for _, n := range ids {
 						if err := add(d, n); err != nil {
 							return err
@@ -197,6 +201,13 @@ func assignedHTTPJob(tx *sql.Tx, r *http.Request, nodeID string) (http01Job, str
 	owner, e := workerIdentity(tx, r)
 	if e != nil {
 		return http01Job{}, "", "", e
+	}
+	n, e := load[Node](tx, "node", owner)
+	if e != nil {
+		return http01Job{}, "", "", e
+	}
+	if n.recovering() {
+		return http01Job{}, "", "", problem(409, "Worker 正在恢复对账")
 	}
 	job, node, state, result, e := readHTTPJob(tx, r.PathValue("id"))
 	if e != nil {
@@ -304,7 +315,9 @@ func (s *Server) workerChallenge(_ http.ResponseWriter, r *http.Request) (any, e
 			if e != nil {
 				return false, e
 			}
-			if !slices.Contains(snap.Challenges, ch) {
+			if !slices.ContainsFunc(snap.Challenges, func(v protocol.Challenge) bool {
+				return v.Domain == ch.Domain && v.Token == ch.Token && v.KeyAuthorization == ch.KeyAuthorization
+			}) {
 				return false, nil
 			}
 		}
@@ -323,6 +336,16 @@ func minTime(a, b time.Time) time.Time {
 }
 
 func writeChallenge(tx *sql.Tx, nodes []string, ch protocol.Challenge, add bool) error {
+	// An initial certificate can precede the site's first runnable snapshot.
+	// Copy only its ingress address-family selection into the challenge.
+	var drafts []protocol.Site
+	if add {
+		var err error
+		drafts, err = list[protocol.Site](tx, "site")
+		if err != nil {
+			return err
+		}
+	}
 	for _, id := range nodes {
 		n, e := load[Node](tx, "node", id)
 		if e != nil {
@@ -340,12 +363,20 @@ func writeChallenge(tx *sql.Tx, nodes []string, ch protocol.Challenge, add bool)
 		i := slices.IndexFunc(snap.Challenges, func(v protocol.Challenge) bool { return v.Domain == ch.Domain && v.Token == ch.Token })
 		if add {
 			if i >= 0 {
-				if snap.Challenges[i] != ch {
+				if snap.Challenges[i].KeyAuthorization != ch.KeyAuthorization {
 					return problem(409, "节点存在同名但内容不同的验证 token")
 				}
 				continue
 			}
-			snap.Challenges = append(snap.Challenges, ch)
+			entry := ch
+			dualSite := func(site protocol.Site) bool {
+				return site.Enabled && site.IPv6 && slices.ContainsFunc(site.Domains, func(d string) bool { return matchesIngressDomain(d, ch.Domain) })
+			}
+			entry.IPv6 = slices.ContainsFunc(snap.Sites, dualSite) || slices.ContainsFunc(drafts, func(site protocol.Site) bool { return slices.Contains(site.NodeIDs, id) && dualSite(site) })
+			snap.Challenges = append(snap.Challenges, entry)
+			if err := checkCapabilities(n, snap); err != nil {
+				return err
+			}
 		} else {
 			if i < 0 {
 				continue

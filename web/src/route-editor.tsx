@@ -40,6 +40,8 @@ export function RouteEditor({
     change({
       path: r.path,
       type: 'proxy',
+      match: r.match,
+      proxyHost: r.proxyHost,
       webSocket: !isStatic && r.webSocket,
       sse: !isStatic && r.sse,
       stripPrefix: !isStatic && r.stripPrefix,
@@ -50,7 +52,7 @@ export function RouteEditor({
   return (
     <div className="form-block stack">
       <div className="form-grid">
-        <Field label="路径前缀" hint={isStatic ? '静态前缀以 / 结尾，例如 /assets/' : undefined}>
+        <Field label={isStatic ? '路径前缀' : '匹配路径'} hint={isStatic ? '静态前缀以 / 结尾，例如 /assets/' : undefined}>
           <input required value={r.path} onChange={(e) => patch({ path: e.target.value })} />
         </Field>
         <Field label="路由方式">
@@ -134,6 +136,17 @@ export function RouteEditor({
         </>
       ) : (
         <>
+          <div className="form-grid">
+            <Field label="匹配方式">
+              <select value={r.match || 'prefix'} onChange={(e) => patch({ match: e.target.value === 'exact' ? 'exact' : 'prefix' })}>
+                <option value="prefix">前缀匹配</option>
+                <option value="exact">精确匹配</option>
+              </select>
+            </Field>
+            <Field label="上游 Host" hint="留空时转发客户端请求的域名。">
+              <input value={r.proxyHost || ''} placeholder="app.example.com" onChange={(e) => patch({ proxyHost: e.target.value })} />
+            </Field>
+          </div>
           <div className="form-grid">
             {useGroup ? (
               <Field label="上游组" hint="候选上游需覆盖全部已选 Worker。">

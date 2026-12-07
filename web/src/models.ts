@@ -39,6 +39,8 @@ export interface NodeRow {
 }
 export interface Route {
   type?: 'proxy' | 'static'
+  match?: 'prefix' | 'exact'
+  proxyHost?: string
   staticPath?: string
   staticPaths?: Record<string, string>
   index?: string
@@ -58,6 +60,8 @@ export interface Site {
   httpPort: number
   httpsPort: number
   certificateId?: string
+  ipv6?: boolean
+  maxBodyMiB?: number
   http2?: boolean
   redirectHttps: boolean
   enabled: boolean
@@ -123,6 +127,8 @@ export interface Join {
   expiresInHours: number
 }
 export interface Policy {
+  workerProcesses?: string
+  workerConnections?: number
   enabled: boolean
   maxMegabytes: number
   keepFiles: number

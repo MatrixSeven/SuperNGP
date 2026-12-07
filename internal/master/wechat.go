@@ -314,7 +314,7 @@ func (s *Server) wechatPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	result := map[string]string{"status": status}
 	if status == "confirmed" {
-		if err := s.startSession(w, r); err != nil {
+		if err := s.startSession(w, r, nil); err != nil {
 			wechatError(w, 500, "创建后台会话失败")
 			return
 		}
@@ -415,7 +415,7 @@ func (s *Server) wechatFinish(w http.ResponseWriter, r *http.Request) {
 	a.cookie(w, r, "", -1)
 	admin, err := load[administrator](s.db, "system", "admin")
 	if err == nil {
-		err = s.startSession(w, r)
+		err = s.startSession(w, r, nil)
 	}
 	if err != nil {
 		wechatError(w, 500, "创建后台会话失败")

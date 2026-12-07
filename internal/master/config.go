@@ -61,6 +61,9 @@ func (s *Server) configRoutes() {
 		if p.MaxMegabytes < 1 || p.MaxMegabytes > 4096 || p.KeepFiles < 1 || p.KeepFiles > 100 || !slices.Contains([]string{"", "debug", "info", "notice", "warn", "error", "crit", "alert", "emerg"}, p.ErrorLevel) {
 			return nil, problem(400, "日志大小、保留数或级别无效")
 		}
+		if _, _, err := worker.RuntimeLimits(p, "linux"); err != nil {
+			return nil, problem(400, "Nginx 并发配置无效：%s", err)
+		}
 		return p, put(s.db, "system", "logPolicy", p)
 	})
 	s.route("GET /api/nodes/{id}/preview", true, s.preview)
@@ -117,6 +120,33 @@ func validateRendered(snap protocol.Snapshot) (string, error) {
 	}
 	return out, nil
 }
+func checkRuntimeCapabilities(n Node, snap protocol.Snapshot) error {
+	procs, conns, err := worker.RuntimeLimits(snap.LogPolicy, n.OS)
+	if err != nil {
+		return problem(400, "Nginx 并发配置无效：%s", err)
+	}
+	if (procs != "1" || conns != 1024) && !slices.Contains(n.Capabilities, protocol.RuntimeLimitsCapability) {
+		return problem(409, "Worker %s 尚未报告 Nginx 并发配置能力", n.Name)
+	}
+	for _, ch := range snap.Challenges {
+		if ch.IPv6 && !slices.Contains(n.Capabilities, protocol.IPv6Capability) {
+			return problem(409, "Worker %s 无法在 IPv6 上提供 %s 的 HTTP-01 验证", n.Name, ch.Domain)
+		}
+	}
+	for _, site := range snap.Sites {
+		if !site.Enabled {
+			continue
+		}
+		if site.IPv6 && !slices.Contains(n.Capabilities, protocol.IPv6Capability) {
+			return problem(409, "Worker %s 无法为服务 %s 监听 IPv6，请检查版本和本机 IPv6 地址", n.Name, site.Name)
+		}
+		if site.MaxBodyMiB > 1 && !slices.Contains(n.Capabilities, protocol.BodySizeCapability) {
+			return problem(409, "Worker %s 尚未报告自定义上传上限能力，无法发布服务 %s", n.Name, site.Name)
+		}
+	}
+	return nil
+}
+
 func (s *Server) saveSite(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var site protocol.Site
 	if err := read(r, &site); err != nil {
@@ -205,6 +235,15 @@ func resolveSnapshot(db queryer, node string, include func(protocol.Site) bool) 
 	p, e := logPolicy(db)
 	if e != nil {
 		return snap, e
+	}
+	if p.WorkerProcesses != "" && p.WorkerProcesses != "1" && node != "" {
+		n, err := mappingNode(db, node)
+		if err != nil {
+			return snap, err
+		}
+		if n.OS == "windows" {
+			p.WorkerProcesses = "1"
+		}
 	}
 	snap.LogPolicy = p
 	sites, e := list[protocol.Site](db, "site")
@@ -343,12 +382,8 @@ func (s *Server) rollback(_ http.ResponseWriter, r *http.Request) (any, error) {
 		if e != nil {
 			return e
 		}
-		for _, site := range snap.Sites {
-			if _, err := load[protocol.Site](tx, "site", site.ID); errors.Is(err, sql.ErrNoRows) {
-				return problem(409, "历史版本含已删除的服务 %s，无法回退到该版本", site.Name)
-			} else if err != nil {
-				return err
-			}
+		if e = checkExistingSites(tx, snap); e != nil {
+			return e
 		}
 		if e = checkCapabilities(n, snap); e != nil {
 			return e
@@ -396,4 +431,76 @@ func (s *Server) revisions(_ http.ResponseWriter, r *http.Request) (any, error) 
 		result = append(result, map[string]any{"revision": rev, "createdAt": time.Unix(stamp, 0).UTC(), "status": status})
 	}
 	return result, rows.Err()
+}
+
+func checkExistingSites(tx *sql.Tx, snap protocol.Snapshot) error {
+	for _, site := range snap.Sites {
+		if _, err := load[protocol.Site](tx, "site", site.ID); errors.Is(err, sql.ErrNoRows) {
+			return problem(409, "历史版本含已删除的服务 %s，无法回退到该版本", site.Name)
+		} else if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (s *Server) reapplyNode(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var in struct {
+		Expected int64 `json:"expectedRevision"`
+	}
+	if r.ContentLength != 0 {
+		if e := read(r, &in); e != nil {
+			return nil, e
+		}
+	}
+	id := r.PathValue("id")
+	var rev int64
+	e := transaction(s.db, func(tx *sql.Tx) error {
+		if e := guardMigration(tx, id); e != nil {
+			return e
+		}
+		n, e := activeNode(tx, id)
+		if e != nil {
+			return e
+		}
+		if in.Expected != 0 && in.Expected != n.DesiredRevision {
+			return problem(409, "节点目标版本已变化，请刷新后确认")
+		}
+		if n.DesiredRevision == 0 {
+			return problem(409, "此 Worker 尚无已发布配置")
+		}
+		if n.recovering() {
+			return problem(409, "请先完成节点恢复对账")
+		}
+		snap, e := revision(tx, id, n.DesiredRevision)
+		if e != nil {
+			return e
+		}
+		active, e := activeCertificateNodes(tx)
+		if e != nil {
+			return e
+		}
+		if len(snap.Challenges) > 0 || active[id] {
+			return problem(409, "节点有 HTTP-01 验证任务，请完成清理后重试")
+		}
+		if e = checkExistingSites(tx, snap); e != nil {
+			return e
+		}
+		if e = checkCapabilities(n, snap); e != nil {
+			return e
+		}
+		if _, e = validateRendered(snap); e != nil {
+			return e
+		}
+		if e = saveRevision(tx, &n, snap); e != nil {
+			return e
+		}
+		rev = n.DesiredRevision
+		return nil
+	})
+	if e == nil {
+		s.wake(id)
+	}
+	return map[string]int64{"revision": rev}, e
 }

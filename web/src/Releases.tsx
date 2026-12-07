@@ -140,7 +140,8 @@ function Rollout({
 export default function Releases() {
   const [upload, setUpload] = useState(false),
     [rollout, setRollout] = useState<Release>(),
-    [focus, setFocus] = useState<Release>()
+    [focus, setFocus] = useState<Release>(),
+    [remove, setRemove] = useState<Release>()
   const { data, error, loading, reload } = useResource(
     async (s) => {
       const [releases, nodes] = await Promise.all([
@@ -273,8 +274,26 @@ export default function Releases() {
                 ['SHA-256', focus.sha256],
               ]}
             />
+            <div className="actions">
+              <Button status="danger" onClick={() => setRemove(focus)}>删除版本包</Button>
+            </div>
           </Panel>
         </Sheet>
+      )}
+      {remove && (
+        <FormDialog
+          title={'删除 Worker ' + remove.version}
+          ok="删除版本包"
+          close={() => setRemove(undefined)}
+          submit={async () => {
+            await request('/releases/' + ident(remove.id), 'DELETE')
+            setRemove(undefined)
+            setFocus(undefined)
+            reload()
+          }}
+        >
+          <p>删除后此版本将从分发列表移除。仍被节点使用的版本包需要先解除分配。</p>
+        </FormDialog>
       )}
     </>
   )

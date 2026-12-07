@@ -128,7 +128,20 @@ func TestRealStaticFilesAndLocalDirectoryRollback(t *testing.T) {
 }
 
 func TestRealHTTP2StreamsSSEBeforeUpstreamCompletes(t *testing.T) {
+	for _, addr := range []string{"127.0.0.1", "::1"} {
+		t.Run(addr, func(t *testing.T) { testHTTP2Stream(t, addr) })
+	}
+}
+
+func testHTTP2Stream(t *testing.T, addr string) {
 	r, _ := testRuntime(t)
+	r.state.BindIP = "127.0.0.1"
+	ipv6 := addr == "::1"
+	if ipv6 {
+		if err := r.local().checkIPv6(); err != nil {
+			t.Skip(err)
+		}
+	}
 	if !r.http2 {
 		t.Skip("test Nginx needs ngx_http_v2_module and 1.25.1 or newer")
 	}
@@ -152,14 +165,14 @@ func TestRealHTTP2StreamsSSEBeforeUpstreamCompletes(t *testing.T) {
 	defer upstream.Close()
 	port := testPort(t)
 	cert := testCert(t, "sse.test")
-	s := protocol.Snapshot{Revision: 1, Certificates: []protocol.Certificate{cert}, Sites: []protocol.Site{{ID: "stream", Domains: []string{"sse.test"}, Enabled: true, HTTPSPort: port, CertificateID: cert.ID, HTTP2: true, Routes: []protocol.Route{{Path: "/events", Target: upstream.URL, SSE: true}}}}}
+	s := protocol.Snapshot{Revision: 1, Certificates: []protocol.Certificate{cert}, Sites: []protocol.Site{{ID: "stream", Domains: []string{"sse.test"}, Enabled: true, HTTPSPort: port, CertificateID: cert.ID, HTTP2: true, IPv6: ipv6, Routes: []protocol.Route{{Path: "/events", Target: upstream.URL, SSE: true}}}}}
 	if err := r.Apply(s); err != nil {
 		t.Fatal(err)
 	}
 	pool := x509.NewCertPool()
 	pool.AppendCertsFromPEM([]byte(cert.ChainPEM))
 	transport := &http.Transport{ForceAttemptHTTP2: true, TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, network, fmt.Sprintf("127.0.0.1:%d", port))
+		return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort(addr, fmt.Sprint(port)))
 	}}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 3 * time.Second}

@@ -24,8 +24,8 @@ import (
 
 type identity struct{ Master, NodeID, Token, ReleasePublicKey, Nginx string }
 type LocalOptions struct {
-	DataDir, Master, Token, Nginx, Version, BindIP string
-	AllowHTTP                                      bool
+	DataDir, Master, Token, Nginx, Version, BindIP, BindIPv6, LogsDir string
+	AllowHTTP                                                         bool
 }
 type api struct {
 	id     identity
@@ -139,7 +139,37 @@ func Join(ctx context.Context, opts LocalOptions) error {
 		}
 		_ = ln.Close()
 	}
-	rt.state.BindIP = opts.BindIP
+	rt.state.BindIP, rt.state.BindIPv6, rt.state.LogsDir = opts.BindIP, opts.BindIPv6, opts.LogsDir
+	if err := rt.local().validate(); err != nil {
+		return err
+	}
+	if opts.BindIPv6 != "" {
+		if err := rt.local().checkIPv6(); err != nil {
+			return err
+		}
+	}
+	if opts.LogsDir != "" {
+		if _, err := rt.local().logFile("access.log"); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(opts.LogsDir, 0700); err != nil {
+			return err
+		}
+		rt.state.LogsDir, err = filepath.EvalSymlinks(opts.LogsDir)
+		if err != nil {
+			return err
+		}
+		if _, err := rt.local().logFile("access.log"); err != nil {
+			return err
+		}
+		probe, err := os.CreateTemp(rt.state.LogsDir, ".worker-log-check-*")
+		if err != nil {
+			return fmt.Errorf("--logs-dir: %w", err)
+		}
+		if err := errors.Join(probe.Close(), os.Remove(probe.Name())); err != nil {
+			return err
+		}
+	}
 	if err := writeJSON(filepath.Join(rt.Dir, "state.json"), rt.state); err != nil {
 		return err
 	}
@@ -248,6 +278,7 @@ func Agent(ctx context.Context, dataDir, version string) error {
 			return e
 		}
 		report.Upgrade = upgrade.Result
+		report.RevisionHighWater = max(r.state.RevisionHighWater, r.state.Revision, report.AttemptedRevision)
 		report.ActiveCertificateJob = jobs.activeID()
 		select {
 		case msg := <-jobs.events:

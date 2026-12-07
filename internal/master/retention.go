@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/csv"
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -22,6 +23,7 @@ func retention(db queryer) (retentionPolicy, error) {
 	return v, e
 }
 func (s *Server) retentionRoutes() {
+	s.historyRoutes()
 	s.route("GET /api/retention", true, func(http.ResponseWriter, *http.Request) (any, error) { return retention(s.db) })
 	s.route("PUT /api/retention", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		var v retentionPolicy
@@ -72,7 +74,7 @@ func (s *Server) maintainNodes() {
 		return
 	}
 	for _, n := range nodes {
-		if nodeStatus(n).Status == "offline" {
+		if nodeStatus(n).Status == "offline" && !n.LastSeen.IsZero() {
 			s.notice("offline:"+n.ID, "node_offline", "Worker 心跳中断", n.Name+" 最近心跳 "+n.LastSeen.Format(time.RFC3339))
 		}
 	}
@@ -84,4 +86,15 @@ func (s *Server) maintainNodes() {
 			_, _ = s.db.Exec("DELETE FROM samples WHERE worker=? AND time<=(SELECT time FROM samples WHERE worker=? ORDER BY time DESC LIMIT 1 OFFSET ?)", n.ID, n.ID, v.Days*8640)
 		}
 	}
+	if _, err := s.pruneHistory(); err != nil {
+		log.Printf("revision retention: %v", err)
+	}
+	if pending, err := list[string](s.db, "release-gc"); err == nil {
+		for _, id := range pending {
+			if err := s.unlinkRelease(id); err != nil {
+				log.Printf("remove retired release %s: %v", id, err)
+			}
+		}
+	}
+
 }

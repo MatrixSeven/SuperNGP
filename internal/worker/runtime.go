@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -23,15 +24,16 @@ import (
 )
 
 type runtimeState struct {
-	Instance, BindIP  string
-	Port              int
-	Revision          int64
-	Current, Previous string
-	LogPolicy         protocol.LogPolicy
-	TLSChecks         []tlsCheck
-	StaticMounts      []staticMount
-	DomainSites       map[string]string
-	ActiveSince       time.Time
+	Instance, BindIP, BindIPv6, LogsDir string
+	RevisionHighWater                   int64
+	Port                                int
+	Revision                            int64
+	Current, Previous                   string
+	LogPolicy                           protocol.LogPolicy
+	TLSChecks                           []tlsCheck
+	StaticMounts                        []staticMount
+	DomainSites                         map[string]string
+	ActiveSince                         time.Time
 }
 type Runtime struct {
 	Dir, Binary, Version string
@@ -65,11 +67,29 @@ func supportsHTTP2(version, build string) bool {
 	return false
 }
 func (r *Runtime) capabilities() []string {
-	features := []string{"static", "sse", protocol.HTTP01Capability}
+	features := []string{"static", "sse", protocol.HTTP01Capability, protocol.BodySizeCapability, protocol.RuntimeLimitsCapability, protocol.RouteTuningCapability, "revision-high-water"}
 	if r.http2 {
 		features = append(features, "http2")
 	}
+	if r.local().checkIPv6() == nil {
+		features = append(features, protocol.IPv6Capability)
+	}
 	return features
+}
+func (r *Runtime) local() localConfig {
+	return localConfig{IPv4: r.state.BindIP, IPv6: r.state.BindIPv6, LogsDir: r.state.LogsDir, OS: runtime.GOOS}
+}
+func (r *Runtime) recordRevision(rev int64) error {
+	if rev <= max(r.state.Revision, r.state.RevisionHighWater) {
+		return nil
+	}
+	next := r.state
+	next.RevisionHighWater = rev
+	if err := writeJSON(filepath.Join(r.Dir, "state.json"), next); err != nil {
+		return err
+	}
+	r.state = next
+	return nil
 }
 func openRuntime(dataDir, binary string) (*Runtime, error) {
 	dir, err := filepath.Abs(filepath.Join(dataDir, "nginx"))
@@ -119,6 +139,17 @@ func openRuntime(dataDir, binary string) (*Runtime, error) {
 	if !identifier.MatchString(rt.state.Instance) || !checkPort(rt.state.Port) {
 		return nil, errors.New("invalid local runtime identity")
 	}
+	if err := rt.local().validate(); err != nil {
+		return nil, err
+	}
+	if rt.state.LogsDir != "" {
+		if _, err := rt.local().logFile("access.log"); err != nil {
+			return nil, err
+		}
+		if err := os.MkdirAll(rt.state.LogsDir, 0700); err != nil {
+			return nil, err
+		}
+	}
 	return rt, nil
 }
 func noRedirect(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
@@ -166,7 +197,7 @@ func (r *Runtime) invoke(config string, extra ...string) error {
 }
 func (r *Runtime) start() error {
 	// Windows nginx remains in the foreground. Both implementations own their pid file.
-	f, err := os.OpenFile(filepath.Join(r.Dir, "logs", "startup.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	f, err := os.OpenFile(r.logPath("startup"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
@@ -184,7 +215,7 @@ func (r *Runtime) start() error {
 	select {
 	case err := <-done:
 		if err != nil {
-			return fmt.Errorf("nginx start: %w (see %s)", err, filepath.Join(r.Dir, "logs", "startup.log"))
+			return fmt.Errorf("nginx start: %w (see %s)", err, r.logPath("startup"))
 		}
 	case <-time.After(100 * time.Millisecond):
 	}
@@ -258,16 +289,24 @@ func (r *Runtime) recover() error {
 	if err := r.activate(r.state.Current, r.state.Revision); err != nil {
 		return err
 	}
-	return probeTLS(r.state.TLSChecks, r.state.BindIP)
+	return probeTLS(r.state.TLSChecks, r.local())
 }
 func (r *Runtime) Apply(s protocol.Snapshot) error {
 	if s.Revision <= 0 || s.Revision < r.state.Revision {
 		return errors.New("stale or invalid revision")
 	}
+	if err := r.recordRevision(s.Revision); err != nil {
+		return err
+	}
 	if s.Revision == r.state.Revision {
 		return r.recover()
 	}
 	for _, site := range s.Sites {
+		if site.Enabled && site.IPv6 {
+			if err := r.local().checkIPv6(); err != nil {
+				return err
+			}
+		}
 		if site.Enabled && site.HTTP2 && !r.http2 {
 			return errors.New("HTTP/2 requires nginx >= 1.25.1 built with --with-http_v2_module")
 		}
@@ -290,7 +329,7 @@ func (r *Runtime) Apply(s protocol.Snapshot) error {
 			_ = os.RemoveAll(dir)
 		}
 	}()
-	if err = writeSnapshot(s, dir, r.state.Port, r.state.Instance, r.stub, r.state.BindIP); err != nil {
+	if err = writeSnapshot(s, dir, r.state.Port, r.state.Instance, r.stub, r.local()); err != nil {
 		return err
 	}
 	if err = r.invoke(filepath.Join(dir, "nginx.conf"), "-t"); err != nil {
@@ -302,7 +341,7 @@ func (r *Runtime) Apply(s protocol.Snapshot) error {
 	}
 	err = r.activate(name, s.Revision)
 	if err == nil {
-		err = probeTLS(checks, r.state.BindIP)
+		err = probeTLS(checks, r.local())
 	}
 	old := r.state
 	if err == nil {
@@ -347,7 +386,7 @@ func (r *Runtime) Apply(s protocol.Snapshot) error {
 }
 
 type tlsCheck struct {
-	HTTP2       bool
+	HTTP2, IPv6 bool
 	Domain      string
 	Port        int
 	Fingerprint string
@@ -369,12 +408,13 @@ func tlsExpectations(s protocol.Snapshot) ([]tlsCheck, error) {
 			continue
 		}
 		for _, domain := range site.Domains {
-			out = append(out, tlsCheck{HTTP2: site.HTTP2, Domain: strings.Replace(domain, "*.", "ngp-probe.", 1), Port: site.HTTPSPort, Fingerprint: fingerprints[site.CertificateID]})
+			out = append(out, tlsCheck{HTTP2: site.HTTP2, IPv6: site.IPv6, Domain: strings.Replace(domain, "*.", "ngp-probe.", 1), Port: site.HTTPSPort, Fingerprint: fingerprints[site.CertificateID]})
 		}
 	}
 	return out, nil
 }
-func probeTLS(checks []tlsCheck, bindIP string) error {
+func probeTLS(checks []tlsCheck, local localConfig) error {
+	bindIP := local.IPv4
 	if bindIP == "" || bindIP == "0.0.0.0" {
 		bindIP = "127.0.0.1"
 	}
@@ -399,8 +439,18 @@ func probeTLS(checks []tlsCheck, bindIP string) error {
 			conf.NextProtos = []string{"h2", "http/1.1"}
 		}
 		dialer := &tls.Dialer{Config: conf, NetDialer: &net.Dialer{Timeout: 2 * time.Second}}
-		if err := waitForTLS(dialer, net.JoinHostPort(bindIP, strconv.Itoa(check.Port))); err != nil {
-			return fmt.Errorf("SNI probe %s: %w", check.Domain, err)
+		addresses := []string{bindIP}
+		if check.IPv6 {
+			addr := local.ipv6()
+			if addr == "::" {
+				addr = "::1"
+			}
+			addresses = append(addresses, addr)
+		}
+		for _, addr := range addresses {
+			if err := waitForTLS(dialer, net.JoinHostPort(addr, strconv.Itoa(check.Port))); err != nil {
+				return fmt.Errorf("SNI probe %s via %s: %w", check.Domain, addr, err)
+			}
 		}
 	}
 	return nil

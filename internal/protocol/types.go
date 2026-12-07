@@ -9,19 +9,26 @@ import (
 )
 
 const (
-	JoinPath         = "/api/worker/join"
-	SyncPath         = "/api/worker/sync"
-	ReleasePath      = "/api/worker/releases/"
-	CertificatePath  = "/api/worker/certificates/"
-	HTTP01Capability = "acme-http01"
+	JoinPath                = "/api/worker/join"
+	RejoinPath              = "/api/worker/rejoin"
+	SyncPath                = "/api/worker/sync"
+	ReleasePath             = "/api/worker/releases/"
+	CertificatePath         = "/api/worker/certificates/"
+	HTTP01Capability        = "acme-http01"
+	IPv6Capability          = "ipv6"
+	BodySizeCapability      = "site-body-size"
+	RuntimeLimitsCapability = "runtime-limits"
+	RouteTuningCapability   = "route-tuning"
 )
 
 type JoinRequest struct {
-	Token    string `json:"token"`
-	Hostname string `json:"hostname"`
-	OS       string `json:"os"`
-	Arch     string `json:"arch"`
-	Version  string `json:"version"`
+	ExpectedNodeID           string `json:"expectedNodeId,omitempty"`
+	ExpectedReleasePublicKey string `json:"expectedReleasePublicKey,omitempty"`
+	Token                    string `json:"token"`
+	Hostname                 string `json:"hostname"`
+	OS                       string `json:"os"`
+	Arch                     string `json:"arch"`
+	Version                  string `json:"version"`
 }
 
 type JoinResponse struct {
@@ -32,8 +39,10 @@ type JoinResponse struct {
 
 type Route struct {
 	Path           string            `json:"path"`
-	Type           string            `json:"type,omitempty"` // proxy (default) or static
+	Match          string            `json:"match,omitempty"` // prefix (default) or exact
+	Type           string            `json:"type,omitempty"`  // proxy (default) or static
 	Target         string            `json:"target,omitempty"`
+	ProxyHost      string            `json:"proxyHost,omitempty"`
 	UpstreamID     string            `json:"upstreamId,omitempty"`
 	WebSocket      bool              `json:"webSocket"`
 	SSE            bool              `json:"sse,omitempty"`
@@ -69,6 +78,8 @@ type Site struct {
 	HTTPPort      int      `json:"httpPort"`
 	HTTPSPort     int      `json:"httpsPort"`
 	HTTP2         bool     `json:"http2,omitempty"`
+	IPv6          bool     `json:"ipv6,omitempty"`
+	MaxBodyMiB    int      `json:"maxBodyMiB,omitempty"`
 	CertificateID string   `json:"certificateId,omitempty"`
 	RedirectHTTPS bool     `json:"redirectHttps"`
 	Enabled       bool     `json:"enabled"`
@@ -83,16 +94,19 @@ type Certificate struct {
 }
 
 type Challenge struct {
+	IPv6             bool   `json:"ipv6,omitempty"`
 	Domain           string `json:"domain"`
 	Token            string `json:"token"`
 	KeyAuthorization string `json:"keyAuthorization"`
 }
 
 type LogPolicy struct {
-	Enabled      bool   `json:"enabled"`
-	MaxMegabytes int    `json:"maxMegabytes"`
-	KeepFiles    int    `json:"keepFiles"`
-	ErrorLevel   string `json:"errorLevel,omitempty"`
+	WorkerProcesses   string `json:"workerProcesses,omitempty"`
+	WorkerConnections int    `json:"workerConnections,omitempty"`
+	Enabled           bool   `json:"enabled"`
+	MaxMegabytes      int    `json:"maxMegabytes"`
+	KeepFiles         int    `json:"keepFiles"`
+	ErrorLevel        string `json:"errorLevel,omitempty"`
 }
 
 type Snapshot struct {
@@ -175,6 +189,7 @@ type UpgradeResult struct {
 }
 
 type SyncRequest struct {
+	RevisionHighWater    int64          `json:"revisionHighWater,omitempty"`
 	NodeID               string         `json:"nodeId"`
 	Version              string         `json:"version"`
 	NginxVersion         string         `json:"nginxVersion"`

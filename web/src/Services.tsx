@@ -38,7 +38,7 @@ function SiteForm({
   close: () => void
   saved: () => void
 }) {
-  const [site, setSite] = useState(initial),
+  const [site, setSite] = useState(() => ({ ...initial, maxBodyMiB: initial.maxBodyMiB || 1 })),
     [domains, setDomains] = useState(initial.domains.join('\n'))
   function field<K extends keyof Site>(key: K, v: Site[K]) {
     setSite((p) => ({ ...p, [key]: v }))
@@ -46,6 +46,8 @@ function SiteForm({
   const targets = site.nodeIds || []
   const needs = [
     ...(site.http2 ? ['http2'] : []),
+    ...(site.ipv6 ? ['ipv6'] : []),
+    ...((site.maxBodyMiB ?? 1) > 1 ? ['site-body-size'] : []),
     ...(site.routes.some((r) => r.type === 'static') ? ['static'] : []),
     ...(site.routes.some((r) => r.sse) ? ['sse'] : []),
   ]
@@ -122,6 +124,27 @@ function SiteForm({
               })
             }
           />
+        </Field>
+      </div>
+      <div className="form-grid">
+        <Field label="请求体上限（MiB）" hint="默认 1 MiB，最大 1024 MiB，超限返回 HTTP 413。">
+          <input
+            required
+            type="number"
+            min={1}
+            max={1024}
+            value={site.maxBodyMiB || ''}
+            onChange={(e) => field('maxBodyMiB', Number(e.target.value))}
+          />
+        </Field>
+        <Field label="入口地址族">
+          <select
+            value={site.ipv6 ? 'dual' : 'v4'}
+            onChange={(e) => field('ipv6', e.target.value === 'dual')}
+          >
+            <option value="v4">IPv4</option>
+            <option value="dual">IPv4 + IPv6</option>
+          </select>
         </Field>
       </div>
       <Field label="TLS 证书">
@@ -344,6 +367,7 @@ export default function Services() {
                 cell: (s) =>
                   [
                     s.httpPort ? 'HTTP ' + s.httpPort : '',
+                    s.ipv6 ? '双栈' : '',
                     s.httpsPort ? 'HTTPS ' + s.httpsPort + (s.http2 ? ' · HTTP/2' : '') : '',
                   ]
                     .filter(Boolean)

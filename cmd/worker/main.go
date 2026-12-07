@@ -35,7 +35,7 @@ func main() {
 }
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: super-ngp-worker join|run|install-service|version")
+		return errors.New("usage: super-ngp-worker join|rejoin|run|install-service|version")
 	}
 	if args[0] == "version" || args[0] == "--version" {
 		fmt.Println(version)
@@ -44,7 +44,22 @@ func run(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	dir := f.String("data-dir", defaultDir(), "private directory for identity, certificates and managed nginx")
 	switch args[0] {
+	case "rejoin":
+		token := f.String("token", "", "one-time registration token for the original node")
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		if f.NArg() != 0 {
+			return errors.New("rejoin accepts only --data-dir and --token")
+		}
+		if err := worker.Rejoin(ctx, *dir, *token, version); err != nil {
+			return err
+		}
+		fmt.Println("Original Worker credentials updated. Start the existing Worker service.")
+		return nil
 	case "join":
+		bindIPv6 := f.String("bind-ipv6", "", "local IPv6 address for dual-stack sites and standalone HTTP-01 challenges")
+		logsDir := f.String("logs-dir", "", "absolute local directory for managed access, error, Worker and startup logs")
 		bindIP := f.String("bind-ip", "", "local IPv4 address for managed sites and HTTP-01 challenges")
 		master := f.String("master", "", "Master URL")
 		token := f.String("token", "", "one-time registration token")
@@ -58,7 +73,7 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := worker.Join(ctx, worker.LocalOptions{DataDir: abs, Master: *master, BindIP: *bindIP, Token: *token, Nginx: *nginx, Version: version, AllowHTTP: *httpAllowed}); err != nil {
+		if err := worker.Join(ctx, worker.LocalOptions{DataDir: abs, Master: *master, BindIP: *bindIP, BindIPv6: *bindIPv6, LogsDir: *logsDir, Token: *token, Nginx: *nginx, Version: version, AllowHTTP: *httpAllowed}); err != nil {
 			return err
 		}
 		fmt.Println("Worker enrolled. Data directory:", abs)

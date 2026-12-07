@@ -17,6 +17,8 @@ import {
   Sheet,
 } from './ui'
 import { rev } from './node-ui'
+import { CheckFields } from './MigrationChecks'
+import type { MigrationChecks } from './MigrationChecks'
 
 interface Migration {
   id: string
@@ -30,6 +32,11 @@ interface Migration {
   sourceRevision: number
   lastError?: string
   probes?: string[]
+  healthChecks?: MigrationChecks
+  probeVersion?: number
+}
+function currentProof(m: Migration) {
+  return m.status === 'verified' && Date.now() - Date.parse(m.verifiedAt) <= 10 * 60 * 1000
 }
 const phases: Record<string, string> = {
   staged: '等待验证',
@@ -58,7 +65,8 @@ function Create({
         '',
     ),
     [target, setTarget] = useState(''),
-    [local, setLocal] = useState(false)
+    [local, setLocal] = useState(false),
+    [checks, setChecks] = useState<MigrationChecks>({})
   const assigned = sites.filter((s) => s.nodeIds?.includes(source))
   return (
     <FormDialog
@@ -70,6 +78,7 @@ function Create({
           sourceId: source,
           targetId: target,
           allowLocalUpstreams: local,
+          healthChecks: checks,
         })
         saved()
         close()
@@ -82,6 +91,7 @@ function Create({
             value={source}
             onChange={(e) => {
               setSource(e.target.value)
+              setChecks({})
               if (e.target.value === target) setTarget('')
             }}
           >
@@ -120,6 +130,12 @@ function Create({
           )}
         </div>
       )}
+      {assigned.some((s) => s.enabled) && (
+        <details className="form-block">
+          <summary>健康检查设置</summary>
+          <CheckFields sites={assigned.filter((s) => s.enabled)} checks={checks} change={setChecks} />
+        </details>
+      )}
       <p className="hint">
         请在服务路由中预设目标 Worker 的静态目录，确认该节点在上游组的适用范围内，并核对其专用后端。
       </p>
@@ -136,6 +152,7 @@ export default function Migrations() {
       new URLSearchParams(location.hash.split('?')[1]).has('source'),
     ),
     [focus, setFocus] = useState(''),
+    [editChecks, setEditChecks] = useState<{ version: number; checks: MigrationChecks }>(),
     [action, setAction] = useState<'verify' | 'commit' | 'cancel' | 'retire'>()
   const { data, error, loading, reload } = useResource(
     async (s) => {
@@ -150,11 +167,16 @@ export default function Migrations() {
     8000,
   )
   const active = data?.rows.find((m) => m.id === focus),
+    movingSites = (data?.sites || []).filter((s) => s.enabled && active?.siteIds?.includes(s.id)),
     nodeName = (id: string) => data?.nodes.find((n) => n.id === id)?.name || id
   const done = (m: Migration) => ['committed', 'retired', 'canceled', 'cancelled'].includes(m.status)
   const state = (m: Migration) => (
-    <Chip tone={done(m) || m.status === 'verified' ? 'good' : m.lastError ? 'bad' : 'warn'}>
-      {phases[m.status] || m.status}
+    <Chip tone={done(m) || currentProof(m) ? 'good' : m.lastError ? 'bad' : 'warn'}>
+      {m.status === 'verified' && !currentProof(m)
+        ? '验证已过期'
+        : m.status === 'staged' && m.lastError
+          ? '验证失败'
+          : phases[m.status] || m.status}
     </Chip>
   )
   return (
@@ -213,6 +235,63 @@ export default function Migrations() {
               ]}
             />
           </Panel>
+          <Panel
+            title="健康检查"
+            tools={
+              !done(active) && (
+                <Button
+                  onClick={() =>
+                    setEditChecks({
+                      version: active.probeVersion || 0,
+                      checks: active.healthChecks || {},
+                    })
+                  }
+                >
+                  编辑检查规则
+                </Button>
+              )
+            }
+          >
+            <Details
+              items={(active.siteIds || []).map((id) => {
+                const rule = active.healthChecks?.[id],
+                  site = data?.sites.find((s) => s.id === id)
+                return [
+                  site?.name || id,
+                  rule
+                    ? rule.method + ' ' + rule.path + ' · HTTP ' + rule.expectedStatus
+                    : site && !site.enabled
+                      ? '已停用，未发布'
+                      : '逐路由 HEAD · HTTP 200–399',
+                ]
+              })}
+            />
+          </Panel>
+          {editChecks && (
+            <FormDialog
+              title="编辑迁移健康检查"
+              ok="保存并重新等待验证"
+              close={() => setEditChecks(undefined)}
+              submit={async () => {
+                try {
+                  await request('/migrations/' + ident(active.id) + '/health-checks', 'PUT', {
+                    healthChecks: editChecks.checks,
+                    probeVersion: editChecks.version,
+                  })
+                  setEditChecks(undefined)
+                } finally {
+                  reload()
+                }
+              }}
+            >
+              <p className="note">保存后需重新验证目标节点，才能切换服务分配。</p>
+              <CheckFields
+                sites={movingSites}
+                checks={editChecks.checks}
+                change={(checks) => setEditChecks({ ...editChecks, checks })}
+              />
+            </FormDialog>
+          )}
           {active.probes?.length ? (
             <Panel title="目标验证记录">
               <pre>{active.probes.join('\n')}</pre>
@@ -234,7 +313,7 @@ export default function Migrations() {
                 <Button type="primary" onClick={() => setAction('verify')}>
                   验证新节点
                 </Button>
-                <Button disabled={active.status !== 'verified'} onClick={() => setAction('commit')}>
+                <Button disabled={!currentProof(active)} onClick={() => setAction('commit')}>
                   确认切换
                 </Button>
                 <Button onClick={() => setAction('cancel')}>取消迁移</Button>
@@ -254,9 +333,12 @@ export default function Migrations() {
               close={() => setAction(undefined)}
               ok="确认执行"
               submit={async () => {
-                await request('/migrations/' + ident(active.id) + '/' + action, 'POST', {})
-                setAction(undefined)
-                reload()
+                try {
+                  await request('/migrations/' + ident(active.id) + '/' + action, 'POST', {})
+                  setAction(undefined)
+                } finally {
+                  reload()
+                }
               }}
             >
               <p>

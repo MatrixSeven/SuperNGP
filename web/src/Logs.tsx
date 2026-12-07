@@ -27,18 +27,44 @@ function LogPolicy({
   close: () => void
   saved: () => void
 }) {
-  const [draft, set] = useState(initial)
+  const [draft, set] = useState(() => ({
+    ...initial,
+    workerProcesses: initial.workerProcesses || '1',
+    workerConnections: initial.workerConnections || 1024,
+  }))
   return (
     <FormDialog
-      title="节点日志策略"
+      title="节点运行与日志策略"
       close={close}
       submit={async () => {
+        if (draft.workerProcesses !== 'auto' && Number(draft.workerProcesses) > 256)
+          throw Error('工作进程数应为 auto 或 1–256。')
         await request('/log-policy', 'PUT', draft)
         saved()
         close()
       }}
     >
       <p className="hint">策略随下一次配置发布下发到所选 Worker。</p>
+      <div className="form-grid">
+        <Field label="Nginx 工作进程数" hint="Linux 可填 auto 或 1–256；Windows 固定为 1。">
+          <input
+            required
+            pattern="auto|[1-9][0-9]{0,2}"
+            value={draft.workerProcesses}
+            onChange={(e) => set({ ...draft, workerProcesses: e.target.value })}
+          />
+        </Field>
+        <Field label="每进程连接数" hint="64–65535，含上游连接；实际容量受系统文件描述符上限约束。">
+          <input
+            required
+            type="number"
+            min={64}
+            max={65535}
+            value={draft.workerConnections || ''}
+            onChange={(e) => set({ ...draft, workerConnections: Number(e.target.value) })}
+          />
+        </Field>
+      </div>
       <label className="check">
         <input
           type="checkbox"
@@ -139,7 +165,7 @@ export default function Logs() {
       <Heading title="日志查询" description="从目标 Worker 读取近期日志，筛选请求并查看完整事件。">
         <Refresh click={refresh} loading={logs.loading} />
         <Button icon={<IconSettings />} disabled={!base.data} onClick={() => setPolicy(true)}>
-          日志策略
+          运行与日志策略
         </Button>
       </Heading>
       <ErrorBox error={base.error || logs.error} />

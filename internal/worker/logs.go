@@ -19,7 +19,12 @@ import (
 
 const tailBytes int64 = 512 << 10
 
-func (r *Runtime) logPath(kind string) string { return filepath.Join(r.Dir, "logs", kind+".log") }
+func (r *Runtime) logPath(kind string) string {
+	if r.state.LogsDir != "" {
+		return filepath.Join(r.state.LogsDir, kind+".log")
+	}
+	return filepath.Join(r.Dir, "logs", kind+".log")
+}
 func (r *Runtime) note(level, message string) {
 	f, err := os.OpenFile(r.logPath("worker"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {

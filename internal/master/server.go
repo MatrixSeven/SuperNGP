@@ -1,6 +1,7 @@
 package master
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"database/sql"
@@ -21,6 +22,7 @@ import (
 )
 
 type Options struct {
+	RestoreID    string
 	Wechat       WechatConfig
 	DataDir      string
 	ArtifactsDir string
@@ -92,6 +94,11 @@ func New(opts Options) (*Server, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := s.beginRestore(opts.RestoreID); err != nil {
+		cancel()
+		db.Close()
+		return nil, err
+	}
 	s.opts.Password = ""
 	s.routes()
 	s.startBackground()
@@ -140,6 +147,15 @@ func (s *Server) bootstrap() error {
 func (s *Server) routes() {
 	s.route("GET /healthz", false, func(http.ResponseWriter, *http.Request) (any, error) {
 		return map[string]any{"status": "ok", "version": s.opts.Version}, nil
+	})
+	s.route("GET /readyz", false, func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+		defer cancel()
+		var ready int
+		if err := s.db.QueryRowContext(ctx, "SELECT 1 FROM objects WHERE kind='system' AND id='admin'").Scan(&ready); err != nil {
+			return nil, problem(503, "Master 数据库暂未就绪")
+		}
+		return map[string]string{"status": "ready"}, nil
 	})
 	s.route("POST /api/login", false, s.login)
 	s.route("POST /api/logout", true, s.logout)
@@ -267,18 +283,27 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) (any, error) {
 	s.loginMu.Lock()
 	delete(s.attempts, host)
 	s.loginMu.Unlock()
-	if err := s.startSession(w, r); err != nil {
+	if err := s.startSession(w, r, admin.Hash); err != nil {
 		return nil, err
 	}
 	return map[string]any{"username": admin.Username, "version": s.opts.Version}, nil
 }
 
 // startSession is shared by password and allowlisted WeChat login.
-func (s *Server) startSession(w http.ResponseWriter, r *http.Request) error {
+func (s *Server) startSession(w http.ResponseWriter, r *http.Request, verifiedPasswordHash []byte) error {
 	now := time.Now()
 	token := secret(32)
 	exp := now.Add(12 * time.Hour)
 	if err := transaction(s.db, func(tx *sql.Tx) error {
+		if verifiedPasswordHash != nil {
+			admin, err := load[administrator](tx, "system", "admin")
+			if err != nil {
+				return err
+			}
+			if !bytes.Equal(admin.Hash, verifiedPasswordHash) {
+				return problem(401, "管理员密码已变更，请重新登录")
+			}
+		}
 		if _, err := tx.Exec("DELETE FROM sessions WHERE expires<=?", now.Unix()); err != nil {
 			return err
 		}

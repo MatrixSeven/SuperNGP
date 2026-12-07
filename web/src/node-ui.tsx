@@ -15,6 +15,7 @@ import {
   Sheet,
 } from './ui'
 import type { Join, NodeRow, Site } from './models'
+import { RecoveryPanel, type RecoveryNode } from './node-recovery'
 
 export const rev = (n?: number) => (n ? '#' + n : '—')
 export const stateNames: Record<string, string> = {
@@ -30,12 +31,15 @@ export function NodeStatus({ node }: { node: NodeRow }) {
     </Chip>
   )
 }
-export function Revisions({ node }: { node: NodeRow }) {
+export function Revisions({ node }: { node: RecoveryNode }) {
   return (
     <>
       <span className="mono">
         {rev(node.desiredRevision)} / {rev(node.appliedRevision)}
       </span>
+      {node.recovery && node.recovery.state !== 'complete' && (
+        <small className="subline">恢复对账中</small>
+      )}
       {node.applyError ? (
         <small className="subline danger-text">{node.applyError}</small>
       ) : node.desiredRevision !== node.appliedRevision ? (
@@ -75,7 +79,13 @@ export function NodeChecks({
     </div>
   )
 }
-export function JoinCommands({ info, close }: { info: Join; close: () => void }) {
+export function JoinCommands({
+  info,
+  close,
+}: {
+  info: Join & { linux_rejoin_command?: string; windows_rejoin_command?: string }
+  close: () => void
+}) {
   return (
     <Modal
       title={'接入 ' + info.name}
@@ -92,8 +102,26 @@ export function JoinCommands({ info, close }: { info: Join; close: () => void })
         <p className="hint">
           在目标机器运行对应命令。接入令牌仅可使用一次，有效期 {info.expiresInHours} 小时。
         </p>
-        <KVCode label="Linux · Bash" value={info.linux_command} />
-        <KVCode label="Windows · PowerShell" value={info.windows_command} />
+        {info.linux_rejoin_command && info.windows_rejoin_command ? (
+          <>
+            <p className="hint">
+              使用原数据目录。先停 Go Worker，保留 Nginx 运行，在原安装位置执行对应命令后启动原
+              Worker 服务。自定义安装路径请替换命令中的路径。
+            </p>
+            <KVCode label="Linux · 原目录重新接入" value={info.linux_rejoin_command} />
+            <KVCode label="Windows · 原目录重新接入" value={info.windows_rejoin_command} />
+            <details>
+              <summary>在新机器上安装 Worker</summary>
+              <KVCode label="Linux · Bash" value={info.linux_command} />
+              <KVCode label="Windows · PowerShell" value={info.windows_command} />
+            </details>
+          </>
+        ) : (
+          <>
+            <KVCode label="Linux · Bash" value={info.linux_command} />
+            <KVCode label="Windows · PowerShell" value={info.windows_command} />
+          </>
+        )}
       </div>
     </Modal>
   )
@@ -134,7 +162,11 @@ export function NodeForm({
         />
       </Field>
       <Field label="节点地址" hint="填写 Master 可访问的 IP 或主机名，供 TLS 探测与迁移验证使用。">
-        <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="IP 或主机名" />
+        <input
+          value={address}
+          onChange={(e) => setAddress(e.target.value)}
+          placeholder="IP 或主机名"
+        />
       </Field>
     </FormDialog>
   )
@@ -231,7 +263,7 @@ export function NodeSheet({
   close,
   saved,
 }: {
-  node: NodeRow
+  node: RecoveryNode
   sites: Site[]
   close: () => void
   saved: () => void
@@ -239,7 +271,9 @@ export function NodeSheet({
   const [preview, setPreview] = useState(false),
     [rollback, setRollback] = useState<number>(),
     [publish, setPublish] = useState(false)
-  const [retire, setRetire] = useState(false)
+  const [retire, setRetire] = useState(false),
+    [reapply, setReapply] = useState(false)
+  const recovering = !!node.recovery && node.recovery.state !== 'complete'
   const retired = node.status === 'retired'
   const [rejoin, setRejoin] = useState(false),
     [join, setJoin] = useState<Join>()
@@ -257,7 +291,12 @@ export function NodeSheet({
   const config = useResource(
     (signal) =>
       preview
-        ? request<{ config: string }>('/nodes/' + ident(node.id) + '/preview', 'GET', undefined, signal)
+        ? request<{ config: string }>(
+            '/nodes/' + ident(node.id) + '/preview',
+            'GET',
+            undefined,
+            signal,
+          )
         : Promise.resolve(null),
     [node.id, preview],
   )
@@ -275,7 +314,10 @@ export function NodeSheet({
             ['平台', [node.os, node.arch].filter(Boolean).join(' / ') || '—'],
             ['最近心跳', time(node.lastSeen)],
             ...(retired ? [['退役时间', time(node.retiredAt)] as [string, string]] : []),
-            ['Worker / Nginx', [node.version, node.nginxVersion].filter(Boolean).join(' / ') || '—'],
+            [
+              'Worker / Nginx',
+              [node.version, node.nginxVersion].filter(Boolean).join(' / ') || '—',
+            ],
             [
               'Worker 能力',
               node.capabilities?.length
@@ -287,6 +329,11 @@ export function NodeSheet({
                           sse: 'SSE',
                           http2: 'HTTP/2',
                           'acme-http01': 'HTTP-01 签发',
+                          'revision-high-water': '持久化修订水位',
+                          ipv6: 'IPv4/IPv6 双栈',
+                          'site-body-size': '站点请求体上限',
+                          'runtime-limits': 'Nginx 并发配置',
+                          'route-tuning': '路由匹配与上游 Host',
                         })[c] || c,
                     )
                     .join('、')
@@ -304,6 +351,7 @@ export function NodeSheet({
           ]}
         />
       </Panel>
+      <RecoveryPanel node={node} saved={reload} />
       <Panel title="最近指标">
         <Details
           items={[
@@ -311,7 +359,10 @@ export function NodeSheet({
             [
               'CPU / 内存',
               node.metrics
-                ? fmt(node.metrics.cpuPercent, 1) + '% / ' + fmt(node.metrics.memoryPercent, 1) + '%'
+                ? fmt(node.metrics.cpuPercent, 1) +
+                  '% / ' +
+                  fmt(node.metrics.memoryPercent, 1) +
+                  '%'
                 : '—',
             ],
             ['活跃连接', fmt(node.metrics?.connections)],
@@ -336,7 +387,7 @@ export function NodeSheet({
         <Panel
           title="配置发布"
           tools={
-            <Button type="primary" onClick={() => setPublish(true)}>
+            <Button type="primary" disabled={recovering} onClick={() => setPublish(true)}>
               发布到此节点
             </Button>
           }
@@ -344,6 +395,9 @@ export function NodeSheet({
           <div className="actions">
             <Button onClick={() => setPreview((v) => !v)}>
               {preview ? '收起配置预览' : '查看待发布配置'}
+            </Button>
+            <Button disabled={recovering || !node.desiredRevision} onClick={() => setReapply(true)}>
+              强制重应用已发布配置
             </Button>
             <Button onClick={() => setRejoin(true)}>重新生成接入命令</Button>
           </div>
@@ -377,7 +431,7 @@ export function NodeSheet({
             {
               title: '操作',
               cell: (r) =>
-                retired ? (
+                retired || recovering ? (
                   '—'
                 ) : (
                   <LinkButton onClick={() => setRollback(r.revision)}>回退至此版</LinkButton>
@@ -392,6 +446,28 @@ export function NodeSheet({
             检查退役条件
           </Button>
         </Panel>
+      )}
+      {reapply && (
+        <FormDialog
+          title="强制重应用已发布配置"
+          ok="下发重应用版本"
+          close={() => setReapply(false)}
+          submit={async () => {
+            const v = await request<{ revision: number }>(
+              '/nodes/' + ident(node.id) + '/reapply',
+              'POST',
+              { expectedRevision: node.desiredRevision },
+            )
+            setReapply(false)
+            reload()
+            Message.success('已下发重应用版本 ' + rev(v.revision))
+          }}
+        >
+          <p>
+            将已发布版本 {rev(node.desiredRevision)} 的内容重新下发到 {node.name}。Worker
+            会生成配置，运行 nginx -t 并重载。以生效回执确认结果。
+          </p>
+        </FormDialog>
       )}
       {retire && (
         <RetirementDialog

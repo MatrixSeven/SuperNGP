@@ -3,10 +3,12 @@ import { IconPlus } from '@arco-design/web-react/icon'
 import { useState } from 'react'
 import { request, time, useResource } from './api'
 import { ErrorBox, Grid, Heading, LinkButton, Panel, Refresh, Segments } from './ui'
+import { HistorySettings } from './node-recovery'
 import { JoinCommands, NodeForm, NodeSheet, NodeStatus, Revisions } from './node-ui'
 import type { Join, NodeRow, Site } from './models'
 
 export default function Nodes() {
+  const [history, setHistory] = useState(false)
   const [view, setView] = useState<'worker' | 'machine'>('worker'),
     [scope, setScope] = useState('active'),
     [search, setSearch] = useState(''),
@@ -41,7 +43,11 @@ export default function Nodes() {
     )
   return (
     <>
-      <Heading title="机器与 Worker" description="按主机查看受管实例、运行平台和实际生效的配置版本。">
+      <Heading
+        title="机器与 Worker"
+        description="按主机查看受管实例、运行平台和实际生效的配置版本。"
+      >
+        <Button onClick={() => setHistory(true)}>修订保留策略</Button>
         <Refresh click={reload} loading={loading} />
         <Button type="primary" icon={<IconPlus />} onClick={() => setEdit(null)}>
           登记 Worker
@@ -62,7 +68,11 @@ export default function Nodes() {
         }
       >
         <div className="toolbar">
-          <select aria-label="节点使用状态" value={scope} onChange={(e) => setScope(e.target.value)}>
+          <select
+            aria-label="节点使用状态"
+            value={scope}
+            onChange={(e) => setScope(e.target.value)}
+          >
             <option value="active">在用节点</option>
             <option value="retired">退役记录</option>
           </select>
@@ -98,7 +108,9 @@ export default function Nodes() {
                 cell: (n) => (
                   <div className="actions">
                     <LinkButton onClick={() => setFocus(n.id)}>详情</LinkButton>
-                    {n.status !== 'retired' && <LinkButton onClick={() => setEdit(n)}>编辑</LinkButton>}
+                    {n.status !== 'retired' && (
+                      <LinkButton onClick={() => setEdit(n)}>编辑</LinkButton>
+                    )}
                   </div>
                 ),
               },
@@ -113,7 +125,8 @@ export default function Nodes() {
               { title: '主机', cell: (g) => g[0].hostname || g[0].address || g[0].name },
               {
                 title: '地址',
-                cell: (g) => [...new Set(g.map((n) => n.address).filter(Boolean))].join('、') || '—',
+                cell: (g) =>
+                  [...new Set(g.map((n) => n.address).filter(Boolean))].join('、') || '—',
               },
               {
                 title: '在线 / 总数',
@@ -135,6 +148,7 @@ export default function Nodes() {
           />
         )}
       </Panel>
+      {history && <HistorySettings close={() => setHistory(false)} />}
       {edit !== undefined && (
         <NodeForm
           node={edit || undefined}
@@ -145,7 +159,12 @@ export default function Nodes() {
       )}
       {info && <JoinCommands info={info} close={() => setInfo(undefined)} />}
       {focused && (
-        <NodeSheet node={focused} sites={data?.sites || []} saved={reload} close={() => setFocus('')} />
+        <NodeSheet
+          node={focused}
+          sites={data?.sites || []}
+          saved={reload}
+          close={() => setFocus('')}
+        />
       )}
     </>
   )

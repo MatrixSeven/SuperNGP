@@ -103,6 +103,9 @@ func (r *Runtime) checkMounts(mounts []staticMount) error {
 		if p != real && !(runtime.GOOS == "windows" && strings.EqualFold(p, real)) {
 			return fmt.Errorf("use the real directory path instead of the symlink %s", p)
 		}
+		if r.state.LogsDir != "" && (within(r.state.LogsDir, real) || within(real, r.state.LogsDir)) {
+			return errors.New("a static directory cannot contain or be inside the Worker log directory")
+		}
 		if within(private, real) || within(real, private) {
 			return errors.New("a static directory cannot contain or be inside the private Worker data directory")
 		}

@@ -1,0 +1,20 @@
+[Unit]
+Description=Super NGP Master
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=super-ngp
+Group=super-ngp
+StateDirectory=super-ngp
+StateDirectoryMode=0700
+EnvironmentFile=/etc/super-ngp/master.env
+WorkingDirectory=/var/lib/super-ngp
+ExecStart=/opt/super-ngp/current/master --require-https --listen=${NGP_LISTEN} --public-url=${NGP_PUBLIC_URL} --tls-cert=${NGP_TLS_CERT} --tls-key=${NGP_TLS_KEY} --data-dir=/var/lib/super-ngp --artifacts-dir=/opt/super-ngp/current
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=45
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

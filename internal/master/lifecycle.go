@@ -101,6 +101,9 @@ func revisionsForNode(db queryer, n Node) (desired, applied protocol.Snapshot, e
 // until the Worker confirms a newer configuration. Never-enrolled nodes
 // could not have received R2.
 func outstandingRevision(db queryer, n Node, siteID string) (bool, error) {
+	if n.recovering() {
+		return true, nil
+	}
 	if n.OS == "" || n.DesiredRevision <= n.AppliedRevision {
 		return false, nil
 	}
@@ -331,6 +334,9 @@ func retirementStatus(db queryer, n Node) (retirement, error) {
 	if res.Retired {
 		res.CanRetire = true
 		return res, nil
+	}
+	if n.recovering() {
+		res.Blockers = append(res.Blockers, "Worker 正在恢复对账，实际运行配置尚未确认")
 	}
 	sites, e := list[protocol.Site](db, "site")
 	if e != nil {

@@ -44,6 +44,7 @@ var versionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$`)
 
 func (s *Server) releaseRoutes() {
 	s.route("GET /api/releases", true, func(http.ResponseWriter, *http.Request) (any, error) { return list[protocol.Release](s.db, "release") })
+	s.route("DELETE /api/releases/{id}", true, s.deleteRelease)
 	s.route("POST /api/releases", true, s.uploadRelease)
 	s.route("POST /api/nodes/{id}/update", true, s.targetRelease)
 	s.route("GET "+protocol.ReleasePath+"{id}", false, s.downloadRelease)
@@ -141,6 +142,9 @@ func (s *Server) targetRelease(_ http.ResponseWriter, r *http.Request) (any, err
 		if e != nil {
 			return e
 		}
+		if n.recovering() {
+			return problem(409, "Worker 正在恢复对账")
+		}
 		rel, e := load[protocol.Release](tx, "release", in.ReleaseID)
 		if e != nil {
 			return e
@@ -169,6 +173,9 @@ func (s *Server) downloadRelease(w http.ResponseWriter, r *http.Request) (any, e
 	n, err := load[Node](s.db, "node", node)
 	if err != nil {
 		return nil, err
+	}
+	if n.recovering() {
+		return nil, problem(409, "Worker 正在恢复对账")
 	}
 	if n.ReleaseID == "" || n.ReleaseID != r.PathValue("id") {
 		return nil, problem(403, "此版本未分配给节点")

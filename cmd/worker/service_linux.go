@@ -56,7 +56,8 @@ func installService(dir string) error {
 		return err
 	}
 	name := "super-ngp-worker.service"
-	body := fmt.Sprintf("[Unit]\nDescription=Super NGP Worker\nAfter=network.target\n\n[Service]\nExecStart=%s run --data-dir %s\nRestart=on-failure\nRestartSec=3\nKillMode=mixed\nUMask=0077\n\n[Install]\nWantedBy=%s\n", exe, dir, target)
+	// The supervisor stops its Go agent. Only stop-nginx owns the data-plane shutdown.
+	body := fmt.Sprintf("[Unit]\nDescription=Super NGP Worker\nAfter=network.target\n\n[Service]\nExecStart=%s run --data-dir %s\nRestart=on-failure\nRestartSec=3\nKillMode=process\nUMask=0077\n\n[Install]\nWantedBy=%s\n", exe, dir, target)
 	path := filepath.Join(units, name)
 	if b, e := os.ReadFile(path); e == nil && string(b) != body {
 		return fmt.Errorf("existing service %s uses different settings", path)

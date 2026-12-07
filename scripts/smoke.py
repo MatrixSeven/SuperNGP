@@ -117,7 +117,13 @@ def capture_console(base, password, directory):
 class Upstream(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         body = ("super-ngp upstream " + self.path).encode()
-        self.send_response(200 if self.path != "/broken" else 503)
+        status = 503 if self.path == "/broken" else 200
+        if getattr(self.server, "protected_health_test", False):
+            if self.path == "/":
+                status = 405  # The business root handles POST only.
+            elif self.path == "/private/health":
+                status = 401 if self.command == "GET" else 405
+        self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Smoke-Upstream", str(self.server.server_port))
         self.end_headers()
@@ -333,10 +339,24 @@ def smoke(args):
             assert cert_deployment()["state"] == "applied"
             print("PASS actual rollback exposes outdated certificate; certificate-only resync updates TLS", flush=True)
 
+        upstream.protected_health_test = args.migration_health
         transfer = request("/api/migrations", "POST", {"sourceId": first, "targetId": second, "allowLocalUpstreams": True})
         move_path = f"/api/migrations/{transfer['id']}"
         wait_for(lambda: applied(second, transfer["targetRevision"]), "apply migration on new Worker")
-        request(move_path + "/verify", "POST", {})
+        if args.migration_health:
+            request(move_path + "/verify", "POST", {}, want=409)
+            request(move_path + "/commit", "POST", {}, want=409)
+            previous = next(m for m in request("/api/migrations") if m["id"] == transfer["id"])
+            assert previous["status"] == "staged" and "405" in previous["lastError"], previous
+            request(move_path + "/health-checks", "PUT", {
+                "probeVersion": previous["probeVersion"],
+                "healthChecks": {site_id: {"method": "GET", "path": "/private/health", "expectedStatus": "200-299,401"}}
+            })
+        verified = request(move_path + "/verify", "POST", {})
+        if args.migration_health:
+            assert len(verified["probes"]) == 2, verified
+            assert all("GET " in p and "/private/health" in p and "HTTP 401" in p for p in verified["probes"]), verified
+            print("PASS protected migration: default HEAD rejected, edited GET verified on real HTTP and HTTPS Nginx listeners", flush=True)
         assert presented_cert("127.0.0.3", cert2["chainPem"]) == "0B"
         request(move_path + "/commit", "POST", {})
         actual = next(row for row in request("/api/services") if row["id"] == site_id)
@@ -432,6 +452,7 @@ if __name__ == "__main__":
     parser.add_argument("--nginx", required=True)
     parser.add_argument("--screenshots", help="capture desktop and mobile views with an installed Playwright Chromium")
     parser.add_argument("--routing-v11", action="store_true", help="exercise shared/scoped upstreams and per-worker static roots")
+    parser.add_argument("--migration-health", action="store_true", help="verify an authenticated health endpoint through both HTTP and HTTPS during migration")
     parser.add_argument("--lifecycle-v13", action="store_true", help="exercise certificate receipt and service/Worker retirement")
     config = parser.parse_args()
     if config.lifecycle_v13:

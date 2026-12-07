@@ -192,6 +192,9 @@ func validateUpstreamDraft(db queryer, u protocol.Upstream) error {
 	return nil
 }
 func checkCapabilities(n Node, snap protocol.Snapshot) error {
+	if err := checkRuntimeCapabilities(n, snap); err != nil {
+		return err
+	}
 	for _, site := range snap.Sites {
 		if !site.Enabled {
 			continue
@@ -206,6 +209,9 @@ func checkCapabilities(n Node, snap protocol.Snapshot) error {
 			return err
 		}
 		for _, r := range site.Routes {
+			if err := check(r.Match == "exact" || r.ProxyHost != "", protocol.RouteTuningCapability); err != nil {
+				return err
+			}
 			if err := check(r.SSE, "sse"); err != nil {
 				return err
 			}

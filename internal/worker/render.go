@@ -117,8 +117,14 @@ func routeBlock(b *strings.Builder, r protocol.Route, ups map[string]protocol.Up
 	if !pathPattern.MatchString(r.Path) || r.TimeoutSeconds < 0 || r.TimeoutSeconds > 86400 {
 		return errors.New("invalid route path or timeout")
 	}
+	if r.Match != "" && r.Match != "prefix" && r.Match != "exact" {
+		return errors.New("route match must be prefix or exact")
+	}
 	switch r.Type {
 	case "static":
+		if r.Match == "exact" || r.ProxyHost != "" {
+			return errors.New("static routes use a directory prefix and cannot set a proxy Host")
+		}
 		return staticBlock(b, r, routeIndex)
 	case "", "proxy":
 	default:
@@ -138,8 +144,26 @@ func routeBlock(b *strings.Builder, r protocol.Route, ups map[string]protocol.Up
 	if timeout == 0 {
 		timeout = 60
 	}
-	fmt.Fprintf(b, "    location %s {\n      proxy_pass %s;\n      proxy_http_version 1.1;\n", r.Path, target)
-	b.WriteString("      proxy_set_header Host $host;\n      proxy_set_header X-Real-IP $remote_addr;\n      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n      proxy_set_header X-Forwarded-Proto $scheme;\n")
+	host := "$host"
+	if r.ProxyHost != "" {
+		u, err := url.Parse("http://" + r.ProxyHost)
+		if err != nil || u.Host != r.ProxyHost || !safeHost(u.Hostname()) || strings.HasSuffix(r.ProxyHost, ":") {
+			return errors.New("invalid upstream Host")
+		}
+		if u.Port() != "" {
+			port, err := strconv.Atoi(u.Port())
+			if err != nil || !checkPort(port) {
+				return errors.New("invalid upstream Host port")
+			}
+		}
+		host = r.ProxyHost
+	}
+	location := r.Path
+	if r.Match == "exact" {
+		location = "= " + location
+	}
+	fmt.Fprintf(b, "    location %s {\n      proxy_pass %s;\n      proxy_http_version 1.1;\n", location, target)
+	fmt.Fprintf(b, "      proxy_set_header Host %s;\n      proxy_set_header X-Real-IP $remote_addr;\n      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n      proxy_set_header X-Forwarded-Proto $scheme;\n", host)
 	if strings.HasPrefix(target, "https://") {
 		b.WriteString("      proxy_ssl_server_name on;\n")
 	}
@@ -162,17 +186,23 @@ func routeBlock(b *strings.Builder, r protocol.Route, ups map[string]protocol.Up
 // Render returns the exact file used by nginx -t, without including private key contents.
 // revisionDir is the target directory that holds the PEM files referenced in the preview.
 func Render(s protocol.Snapshot, revisionDir string, port int, instance string, stub bool) (string, error) {
-	return render(s, revisionDir, port, instance, stub, "")
+	return render(s, revisionDir, port, instance, stub, localConfig{})
 }
-func render(s protocol.Snapshot, revisionDir string, port int, instance string, stub bool, bindIP string) (string, error) {
-	if bindIP != "" && (net.ParseIP(bindIP).To4() == nil || strings.Contains(bindIP, ":")) {
-		return "", errors.New("invalid IPv4 listener address")
+func render(s protocol.Snapshot, revisionDir string, port int, instance string, stub bool, local localConfig) (string, error) {
+	if err := local.validate(); err != nil {
+		return "", err
 	}
-	listen := func(port int) string {
-		if bindIP == "" {
-			return strconv.Itoa(port)
-		}
-		return net.JoinHostPort(bindIP, strconv.Itoa(port))
+	processes, connections, err := RuntimeLimits(s.LogPolicy, local.OS)
+	if err != nil {
+		return "", err
+	}
+	errFile, err := local.logFile("error.log")
+	if err != nil {
+		return "", err
+	}
+	accessFile, err := local.logFile("access.log")
+	if err != nil {
+		return "", err
 	}
 	if s.Revision <= 0 || !checkPort(port) || !identifier.MatchString(instance) {
 		return "", errors.New("invalid revision, probe port or instance")
@@ -190,7 +220,7 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 		return "", errors.New("invalid error log level")
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "worker_processes 1;\npid nginx.pid;\nlock_file nginx.lock;\nerror_log logs/error.log %s;\nevents { worker_connections 1024; }\nhttp {\n", level)
+	fmt.Fprintf(&b, "worker_processes %s;\npid nginx.pid;\nlock_file nginx.lock;\nerror_log %s %s;\nevents { worker_connections %d; }\nhttp {\n", processes, errFile, level, connections)
 	b.WriteString("  client_body_temp_path temp/client;\n  proxy_temp_path temp/proxy;\n  fastcgi_temp_path temp/fastcgi;\n  uwsgi_temp_path temp/uwsgi;\n  scgi_temp_path temp/scgi;\n")
 	b.WriteString("  map $http_upgrade $ngp_connection { default upgrade; '' close; }\n")
 	fmt.Fprintf(&b, `  log_format ngp escape=json '{"time":"$time_iso8601","kind":"access","siteId":"$ngp_site","host":"$host","method":"$request_method","path":"$uri","client":"$remote_addr","requestId":"$request_id","status":$status,"upstream":"$upstream_addr","seconds":$request_time,"bytes":$bytes_sent,"revision":%d}';`+"\n", s.Revision)
@@ -238,6 +268,19 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 	endpoint := map[string]bool{}
 	ports := map[int]bool{}
 	covered := map[string]bool{}
+	coveredV6 := map[string]bool{}
+	dualDomains := map[string]bool{}
+	for domain, tokens := range challenges {
+		for _, ch := range tokens {
+			if ch.IPv6 {
+				if local.ipv6() == "" {
+					return "", errors.New("this Worker needs a local IPv6 address for HTTP-01")
+				}
+				dualDomains[domain] = true
+			}
+		}
+	}
+	dualPorts := map[int]bool{}
 	siteIDs := map[string]bool{}
 	for _, site := range s.Sites {
 		if !site.Enabled {
@@ -247,6 +290,12 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 			return "", errors.New("invalid site identity or domains")
 		}
 		siteIDs[site.ID] = true
+		if site.MaxBodyMiB < 0 || site.MaxBodyMiB > 1024 {
+			return "", errors.New("site upload limit must be between 1 and 1024 MiB (0 selects the 1 MiB default)")
+		}
+		if site.IPv6 && local.ipv6() == "" {
+			return "", errors.New("this Worker needs a local IPv6 address for dual-stack sites")
+		}
 		if site.HTTPPort == 0 && site.HTTPSPort == 0 {
 			return "", fmt.Errorf("site %s needs a listener", site.ID)
 		}
@@ -259,6 +308,9 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 		for _, d := range site.Domains {
 			if !validDomain(d) {
 				return "", fmt.Errorf("invalid domain %q", d)
+			}
+			if site.IPv6 {
+				dualDomains[strings.ToLower(d)] = true
 			}
 		}
 		for _, tlsPort := range []bool{false, true} {
@@ -276,6 +328,7 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 				return "", fmt.Errorf("HTTP and HTTPS share port %d", p)
 			}
 			ports[p] = tlsPort
+			dualPorts[p] = dualPorts[p] || site.IPv6
 			for _, d := range site.Domains {
 				k := fmt.Sprintf("%d/%s", p, strings.ToLower(d))
 				if endpoint[k] {
@@ -284,18 +337,22 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 				endpoint[k] = true
 				if p == 80 && !tlsPort {
 					covered[strings.ToLower(d)] = true
+					coveredV6[strings.ToLower(d)] = site.IPv6
 				}
 			}
-			fmt.Fprintf(&b, "  server {\n    listen %s", listen(p))
+			options := ""
 			if tlsPort {
 				if !certs[site.CertificateID] {
 					return "", fmt.Errorf("site %s has no certificate", site.ID)
 				}
-				b.WriteString(" ssl")
+				options = " ssl"
 			}
-			fmt.Fprintf(&b, ";\n    server_name %s;\n    set $ngp_site '%s';\n", strings.Join(site.Domains, " "), site.ID)
+			fmt.Fprintf(&b, "  server {\n    %s\n    server_name %s;\n    set $ngp_site '%s';\n", local.listeners(p, true, site.IPv6, options), strings.Join(site.Domains, " "), site.ID)
+			if site.MaxBodyMiB > 0 {
+				fmt.Fprintf(&b, "    client_max_body_size %dm;\n", site.MaxBodyMiB)
+			}
 			if s.LogPolicy.Enabled {
-				b.WriteString("    access_log logs/access.log ngp;\n")
+				fmt.Fprintf(&b, "    access_log %s ngp;\n", accessFile)
 			}
 			if tlsPort {
 				if site.HTTP2 {
@@ -317,13 +374,18 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 				fmt.Fprintf(&b, "    location / { return 308 https://$host%s$request_uri; }\n", suffix)
 			} else {
 				root := false
-				paths := map[string]bool{}
+				paths := map[[2]string]bool{}
 				for routeIndex, r := range site.Routes {
-					if paths[r.Path] {
+					match := r.Match
+					if match == "" {
+						match = "prefix"
+					}
+					key := [2]string{match, r.Path}
+					if paths[key] {
 						return "", fmt.Errorf("duplicate path %s", r.Path)
 					}
-					paths[r.Path] = true
-					if r.Path == "/" {
+					paths[key] = true
+					if r.Path == "/" && match == "prefix" {
 						root = true
 					}
 					if err := routeBlock(&b, r, up, routeIndex); err != nil {
@@ -339,17 +401,24 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 	}
 	names := make([]string, 0, len(challenges))
 	for d := range challenges {
-		if !covered[d] {
-			names = append(names, d)
-		}
+		names = append(names, d)
 	}
 	sort.Strings(names)
 	for _, d := range names {
+		v4 := !covered[d]
+		v6 := dualDomains[d] || local.IPv6 != ""
+		// An IPv4-only vhost may already answer the challenge on port 80.
+		// Add a separate challenge-only IPv6 vhost without exposing its routes.
+		v6 = v6 && !coveredV6[d]
+		if !v4 && !v6 {
+			continue
+		}
 		if ports[80] || port == 80 {
 			return "", errors.New("HTTP-01 needs cleartext port 80")
 		}
 		ports[80] = false
-		fmt.Fprintf(&b, "  server { listen %s; server_name %s; set $ngp_site '';\n", listen(80), d)
+		dualPorts[80] = dualPorts[80] || v6
+		fmt.Fprintf(&b, "  server { %sserver_name %s; set $ngp_site '';\n", local.listeners(80, v4, v6, ""), d)
 		writeChallenges([]string{d})
 		b.WriteString("    location / { return 404; }\n  }\n")
 	}
@@ -360,16 +429,16 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 	sort.Ints(ps)
 	for _, p := range ps {
 		if ports[p] {
-			fmt.Fprintf(&b, "  server { listen %s ssl default_server; ssl_reject_handshake on; set $ngp_site ''; return 404; }\n", listen(p))
+			fmt.Fprintf(&b, "  server { %sssl_reject_handshake on; set $ngp_site ''; return 404; }\n", local.listeners(p, true, dualPorts[p], " ssl default_server"))
 		} else {
-			fmt.Fprintf(&b, "  server { listen %s default_server; set $ngp_site ''; return 404; }\n", listen(p))
+			fmt.Fprintf(&b, "  server { %sset $ngp_site ''; return 404; }\n", local.listeners(p, true, dualPorts[p], " default_server"))
 		}
 	}
 	b.WriteString("}\n")
 	return b.String(), nil
 }
-func writeSnapshot(s protocol.Snapshot, dir string, port int, instance string, stub bool, bindIP string) error {
-	conf, err := render(s, dir, port, instance, stub, bindIP)
+func writeSnapshot(s protocol.Snapshot, dir string, port int, instance string, stub bool, local localConfig) error {
+	conf, err := render(s, dir, port, instance, stub, local)
 	if err != nil {
 		return err
 	}

@@ -123,7 +123,7 @@ func TestTLSProbeWaitsForReloadedCertificate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := probeTLS(checks, ""); err != nil {
+	if err := probeTLS(checks, localConfig{}); err != nil {
 		t.Fatal(err)
 	}
 	if handshakes.Load() < 2 {
@@ -194,7 +194,7 @@ func TestRealRuntimePublishRollbackAndColdRecovery(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e := probeTLS(wrong, ""); e == nil {
+	if e := probeTLS(wrong, localConfig{}); e == nil {
 		t.Fatal("bad cert was served")
 	}
 	blocker, e := net.Listen("tcp4", "127.0.0.1:0")
@@ -249,7 +249,7 @@ func TestSignedUpgradeRefusesBadKeyOrAlteredPayload(t *testing.T) {
 
 func TestBindIPAppliesToHTTPHTTPSAndChallenges(t *testing.T) {
 	s := protocol.Snapshot{Revision: 8, Certificates: []protocol.Certificate{{ID: "cert"}}, Sites: []protocol.Site{{ID: "s", Enabled: true, Domains: []string{"site.test"}, HTTPPort: 8080, HTTPSPort: 8443, CertificateID: "cert"}}, Challenges: []protocol.Challenge{{Domain: "pending.test", Token: "token", KeyAuthorization: "token.key"}}}
-	conf, err := render(s, t.TempDir(), 48888, "instance", true, "127.0.0.2")
+	conf, err := render(s, t.TempDir(), 48888, "instance", true, localConfig{IPv4: "127.0.0.2"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +258,7 @@ func TestBindIPAppliesToHTTPHTTPSAndChallenges(t *testing.T) {
 			t.Error("missing " + fragment)
 		}
 	}
-	if _, e := render(s, t.TempDir(), 48888, "instance", true, "127.0.0.2;"); e == nil {
+	if _, e := render(s, t.TempDir(), 48888, "instance", true, localConfig{IPv4: "127.0.0.2;"}); e == nil {
 		t.Fatal("invalid bind address was accepted")
 	}
 }
