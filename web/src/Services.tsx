@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Button, Message } from '@arco-design/web-react'
 import { IconPlus } from '@arco-design/web-react/icon'
-import { ident, request, time, useResource } from './api'
+import { ident, request, useResource } from './api'
 import { Chip, ErrorBox, Field, FormDialog, Grid, Heading, LinkButton, Panel, Refresh, Segments } from './ui'
 import { blankSite } from './models'
 import type { Cert, NodeRow, Site, Upstream } from './models'
@@ -10,7 +10,8 @@ import { usable } from './upstream-editor'
 import { RouteEditor } from './route-editor'
 import { canReissue, certificateBusy, ReissueCertificate, ServiceCertificate } from './acme-form'
 import { CertSheet } from './Certificates'
-import ServiceDeployments from './ServiceDeployments'
+import ServiceDeployments, { useServiceDeployments } from './ServiceDeployments'
+import ServiceWorkspace from './ServiceWorkspace'
 import { ServiceIPAccess } from './service-ip-access'
 import Upstreams from './Upstreams'
 
@@ -357,6 +358,7 @@ export default function Services() {
     [certFocus, setCertFocus] = useState(''),
     [renewId, setRenewId] = useState(''),
     [deployed, setDeployed] = useState(''),
+    [selection, setSelection] = useState(() => new URLSearchParams(location.hash.split('?')[1]).get('site') || ''),
     [workerFilter, setWorkerFilter] = useState(''),
     [siteFilter, setSiteFilter] = useState<SiteFilter>('all'),
     [upstreamFilter, setUpstreamFilter] = useState(
@@ -370,8 +372,9 @@ export default function Services() {
     const sync = () => {
       setTab(resolveServiceTab())
       const qs = new URLSearchParams(location.hash.split('?')[1])
-      if (qs.has('upstream')) setUpstreamFilter(qs.get('upstream') || '')
-      if (qs.has('q')) setSearch(qs.get('q') || '')
+      setUpstreamFilter(qs.get('upstream') || '')
+      setSearch(qs.get('q') || '')
+      setSelection(qs.get('site') || '')
     }
     window.addEventListener('hashchange', sync)
     return () => window.removeEventListener('hashchange', sync)
@@ -424,14 +427,34 @@ export default function Services() {
     }
     return true
   })
+  const current = visibleServices.find((s) => s.id === selection) || visibleServices[0]
+  const attached = certById.get(current?.certificateId || '')
+  const plan = plans.get(current?.id || '')
+  const deployment = useServiceDeployments(selectedService?.id || (tab === 'sites' ? current?.id : undefined) || '', 8000)
+  const refresh = () => {
+    reload()
+    deployment.reload()
+  }
+
+  function selectService(id: string) {
+    setSelection(id)
+    const query = new URLSearchParams(location.hash.split('?')[1])
+    query.delete('tab')
+    query.set('site', id)
+    history.replaceState(null, '', '#services?' + query)
+  }
+
+  function openCertificateAction() {
+    if (!current) return
+    if (attached && certificateBusy(attached)) setCertFocus(attached.id)
+    else if (attached && canReissue(attached)) setRenewId(attached.id)
+    else setIssue(current)
+  }
 
   return (
     <>
-      <Heading
-        title="服务与路由"
-        description="管理反向代理站点、静态目录、上游服务组，并向目标 Worker 预览与发布配置。"
-      >
-        {tab !== 'upstreams' && <Refresh click={reload} loading={loading} />}
+      <Heading title="服务与路由">
+        {tab !== 'upstreams' && <Refresh click={refresh} loading={loading} />}
         <Button onClick={() => setPublish(true)}>批量发布</Button>
         {tab === 'sites' && (
           <Button type="primary" icon={<IconPlus />} onClick={() => setSite(blankSite())}>
@@ -505,174 +528,80 @@ export default function Services() {
           ]} />
         </Panel>
       ) : tab === 'sites' ? (
-        <Panel title="服务清单" flush>
-          <div className="panel-toolbar">
-            <div className="filter-pills" role="group" aria-label="服务状态筛选">
-              {(
-                [
-                  ['all', `全部 ${counts.all}`],
-                  ['enabled', `已启用 ${counts.enabled}`],
-                  ['disabled', `已停用 ${counts.disabled}`],
-                  ['unassigned', `未分配节点 ${counts.unassigned}`],
-                ] as const
-              ).map(([k, label]) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={'pill' + (siteFilter === k ? ' active' : '')}
-                  onClick={() => setSiteFilter(k)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <div className="actions push-right">
-              <select
-                className="compact-select"
-                aria-label="筛选 Worker"
-                value={workerFilter}
-                onChange={(e) => setWorkerFilter(e.target.value)}
-              >
-                <option value="">全部 Worker</option>
-                {nodes.map((n) => (
-                  <option key={n.id} value={n.id}>
-                    {n.name}
-                  </option>
-                ))}
-              </select>
+        <div className="service-workbench">
+          <aside className="panel service-list" aria-label="服务清单">
+            <header className="service-list-header">
+              <h2>服务清单 <span>{visibleServices.length} / {services.length}</span></h2>
               <input
                 type="search"
-                className="compact-select"
                 aria-label="搜索服务"
                 placeholder="搜索服务名或域名"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
+              <div className="service-list-filters">
+                <select aria-label="服务状态筛选" value={siteFilter} onChange={(e) => setSiteFilter(e.target.value as SiteFilter)}>
+                  <option value="all">全部状态 ({counts.all})</option>
+                  <option value="enabled">已启用 ({counts.enabled})</option>
+                  <option value="disabled">已停用 ({counts.disabled})</option>
+                  <option value="unassigned">未分配 ({counts.unassigned})</option>
+                </select>
+                <select aria-label="筛选 Worker" value={workerFilter} onChange={(e) => setWorkerFilter(e.target.value)}>
+                  <option value="">全部 Worker</option>
+                  {nodes.map((n) => <option key={n.id} value={n.id}>{n.name}</option>)}
+                </select>
+              </div>
               {upstreamFilter && (
-                <LinkButton
-                  onClick={() => {
-                    setUpstreamFilter('')
-                    history.replaceState(null, '', '#services')
-                  }}
-                >
+                <LinkButton onClick={() => {
+                  setUpstreamFilter('')
+                  const query = new URLSearchParams(location.hash.split('?')[1])
+                  query.delete('upstream')
+                  history.replaceState(null, '', '#services' + (query.size ? '?' + query : ''))
+                }}>
                   引用 {filteredGroup?.name || '上游组'} · 清除
                 </LinkButton>
               )}
-            </div>
-          </div>
-          <Grid
-            rows={visibleServices}
-            empty="暂无匹配的服务"
-            rowKey={(s) => s.id}
-            columns={[
-              {
-                title: '服务 / 域名',
-                cell: (s) => (
-                  <>
-                    <LinkButton onClick={() => setSite(s)}>{s.name}</LinkButton>
-                    <small className="subline mono">{s.domains.join('、')}</small>
-                  </>
-                ),
-              },
-              {
-                title: '运行与同步态',
-                cell: (s) => {
-                  const boundNodes = nodes.filter((n) => s.nodeIds?.includes(n.id))
-                  const hasErr = boundNodes.some((n) => n.applyError)
-                  const pending = boundNodes.some((n) => !n.applyError && n.desiredRevision !== n.appliedRevision)
-                  return (
-                    <>
-                      <Chip tone={s.enabled ? (hasErr ? 'bad' : pending ? 'warn' : 'good') : 'neutral'}>
-                        {!s.enabled ? '已停用' : hasErr ? '节点发布异常' : pending ? '等待生效' : '已启用'}
-                      </Chip>
-                      {s.enabled && !boundNodes.length && <small className="subline">未分配 Worker</small>}
-                    </>
-                  )
-                },
-              },
-              {
-                title: '监听端口',
-                cell: (s) => (
-                  <span className="mono">
-                    {[
-                      s.httpPort ? 'HTTP ' + s.httpPort : '',
-                      s.httpsPort ? 'HTTPS ' + s.httpsPort + (s.http2 ? ' · H2' : '') : '',
-                      s.ipv6 ? '双栈' : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ') || '—'}
-                  </span>
-                ),
-              },
-              {
-                title: '证书',
-                cell: (s) => {
-                  const attached = certById.get(s.certificateId || ''),
-                    plan = plans.get(s.id)
-                  return (
-                    <>
-                      {attached ? (
-                        <>
-                          <Chip tone="good">已关联</Chip>{' '}
-                          <LinkButton onClick={() => setCertFocus(attached.id)}>{attached.name}</LinkButton>
-                          <small className="subline">签发 {time(attached.issuedAt)}</small>
-                          <small className="subline">到期 {time(attached.expiresAt)}</small>
-                        </>
-                      ) : (
-                        <Chip tone="neutral">未关联</Chip>
-                      )}
-                      {plan && plan.id !== attached?.id &&
-                        (plan.autoPublish === 'pending' || plan.autoPublish === 'failed') && (
-                        <div className="subline">
-                          <LinkButton onClick={() => setCertFocus(plan.id)}>
-                            {plan.status === 'failed'
-                              ? '签发失败 · 重试'
-                              : plan.autoPublish === 'failed'
-                                ? '自动发布失败 · 查看'
-                                : '查看签发进度'}
-                          </LinkButton>
-                        </div>
-                      )}
-                    </>
-                  )
-                },
-              },
-              {
-                title: '目标 Worker',
-                cell: (s) =>
-                  nodes
-                    .filter((n) => s.nodeIds?.includes(n.id))
-                    .map((n) => n.name)
-                    .join('、') || <span className="hint">未分配</span>,
-              },
-              {
-                title: '操作',
-                cell: (s) => {
-                  const attached = certById.get(s.certificateId || '')
-                  const plan = plans.get(s.id)
-                  return (
-                    <div className="actions">
-                      <LinkButton onClick={() => setSite(s)}>编辑</LinkButton>
-                      {plan?.autoPublish !== 'pending' && (
-                        attached && certificateBusy(attached) ? (
-                          <LinkButton onClick={() => setCertFocus(attached.id)}>查看签发进度</LinkButton>
-                        ) : (
-                          <LinkButton onClick={() => attached && canReissue(attached) ? setRenewId(attached.id) : setIssue(s)}>
-                            {attached ? '重新申请' : '申请证书'}
-                          </LinkButton>
-                        )
-                      )}
-                      <LinkButton onClick={() => setAccess(s)}>
-                        {s.ipAccess?.mode === 'deny' ? 'IP 黑名单' : s.ipAccess?.mode === 'allow' ? 'IP 白名单' : 'IP 访问控制'}
-                      </LinkButton>
-                      <LinkButton onClick={() => setDeployed(s.id)}>部署与下线</LinkButton>
-                    </div>
-                  )
-                },
-              },
-            ]}
-          />
-        </Panel>
+            </header>
+            {visibleServices.length > 0 && (
+              <>
+                <div className="service-list-items">
+                  {visibleServices.map((item) => (
+                    <button key={item.id} type="button" aria-pressed={current?.id === item.id} onClick={() => selectService(item.id)}>
+                      <span><strong>{item.name}</strong><small>{item.domains.join(' · ')}</small></span>
+                      <span className={'service-marker ' + (!item.enabled ? 'inactive' : !item.nodeIds?.length ? 'unassigned' : 'enabled')} aria-label={!item.enabled ? '已停用' : !item.nodeIds?.length ? '未分配' : '已启用'} />
+                    </button>
+                  ))}
+                </div>
+                <select className="service-list-mobile" aria-label="选择服务" value={current?.id || ''} onChange={(e) => selectService(e.target.value)}>
+                  {visibleServices.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                </select>
+              </>
+            )}
+          </aside>
+          {current ? (
+            <ServiceWorkspace
+              key={current.id}
+              site={current}
+              nodes={nodes}
+              groups={upstreams}
+              certificates={certById}
+              plan={plan}
+              edit={() => setSite(current)}
+              manage={() => setDeployed(current.id)}
+              access={() => setAccess(current)}
+              issue={plan?.autoPublish === 'pending' ? undefined : openCertificateAction}
+              issueLabel={attached && certificateBusy(attached) ? '查看签发进度' : attached ? '重新申请' : '申请证书'}
+              inspectCert={setCertFocus}
+              inspectNode={setFocus}
+              resource={deployment}
+            />
+          ) : (
+            <section className="panel workspace-empty service-empty">
+              <h2>{!data && loading ? '正在读取服务…' : error && !data ? '服务清单暂不可用' : services.length ? '没有匹配的服务' : '暂无受管服务'}</h2>
+              {data && !services.length && <Button type="primary" onClick={() => setSite(blankSite())}>新建服务</Button>}
+            </section>
+          )}
+        </div>
       ) : (
         <Panel
           title="逐节点配置发布与同步状态"
@@ -717,11 +646,12 @@ export default function Services() {
           nodes={nodes}
           close={() => setDeployed('')}
           saved={reload}
+          resource={deployment}
         />
       )}
       {access && (
         <ServiceIPAccess site={access} close={() => setAccess(undefined)} saved={(published) => {
-          reload()
+          refresh()
           if (published) setDeployed(access.id)
         }} />
       )}
@@ -732,7 +662,7 @@ export default function Services() {
           upstreams={upstreams}
           certs={data?.certs || []}
           close={() => setSite(undefined)}
-          saved={reload}
+          saved={refresh}
         />
       )}
       {issue && (
@@ -770,7 +700,7 @@ export default function Services() {
         />
       )}
       {publish && (
-        <PublishDialog nodes={nodes} preselected={[]} close={() => setPublish(false)} saved={reload} />
+        <PublishDialog nodes={nodes} preselected={[]} close={() => setPublish(false)} saved={refresh} />
       )}
       {focused && <NodeSheet node={focused} sites={services} saved={reload} close={() => setFocus('')} />}
     </>

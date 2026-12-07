@@ -107,3 +107,10 @@ export function useLogRows(
   const current = view.key === key ? view : { key, loading: true, error: '' }
   return { ...current, reload: () => setRefresh((value) => value + 1) }
 }
+export function serviceLogsLink(siteId: string, nodeId?: string, errorsOnly = false, minutes?: number) {
+  const query = new URLSearchParams({ service: siteId })
+  if (nodeId) query.set('node', nodeId)
+  if (errorsOnly) query.set('preset', '5xx')
+  if (minutes) query.set('minutes', String(minutes))
+  return '#logs?' + query
+}

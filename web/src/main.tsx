@@ -8,6 +8,7 @@ import '@arco-design/web-react/es/Message/style/css.js'
 import '@arco-design/web-react/es/Alert/style/css.js'
 import App from './App'
 import './style.css'
+import './operations.css'
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <ConfigProvider locale={zhCN} componentConfig={{ Button: { size: 'small' } }}>

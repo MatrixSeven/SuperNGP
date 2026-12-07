@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react'
 import { IconBranch, IconDashboard, IconDesktop, IconThunderbolt } from '@arco-design/web-react/icon'
-import { fmt, request, useResource } from './api'
+import { fmt, ident, request, useResource } from './api'
 import { bytes } from './models'
 import type { Cert, NodeRow, Report, Site } from './models'
-import { Chip, ErrorBox, Grid, Heading, LinkButton, Panel, Refresh, Segments } from './ui'
-import { NodeSheet, NodeStatus, Revisions } from './node-ui'
+import { Chip, ErrorBox, Grid, Heading, Panel, Refresh, Segments } from './ui'
+import { NodeSheet } from './node-ui'
 import Trends from './Trends'
+import OverviewAttention from './OverviewAttention'
 
 const windows = [
   ['1h', '近 1 小时'],
@@ -15,6 +16,7 @@ const windows = [
   ['90d', '近 90 天'],
 ] as const
 type Range = (typeof windows)[number][0]
+const rangeMinutes: Record<Range, number> = { '1h': 60, '24h': 1440, '7d': 10080, '30d': 43200, '90d': 129600 }
 type SortKey = 'requests' | 'qps' | 'errorRate' | 'bytes' | 'latency'
 
 function errorRate(r: Report) {
@@ -41,36 +43,32 @@ export default function Overview() {
     [],
     8000,
   )
-  const reports = useResource(
-    (s) => request<Report[]>('/reports?range=' + range + '&group=' + group, 'GET', undefined, s),
-    [range, group],
+  const serviceReports = useResource(
+    (signal) => request<Report[]>('/reports?range=' + range + '&group=service', 'GET', undefined, signal),
+    [range],
     10000,
   )
+  const groupedReports = useResource<Report[]>(
+    (signal) => group === 'service' ? Promise.resolve([]) : request('/reports?range=' + range + '&group=' + group, 'GET', undefined, signal),
+    [range, group],
+    group === 'service' ? 0 : 10000,
+  )
+  const reports = group === 'service' ? serviceReports : groupedReports
 
   const nodes = inventory.data?.nodes.filter((n) => n.status !== 'retired') || [],
     online = nodes.filter((n) => n.status === 'online'),
     offline = nodes.filter((n) => n.status === 'offline'),
+    pending = nodes.length - online.length - offline.length,
     sampled = online.filter((n) => n.metrics && Date.now() - Date.parse(n.metrics.time) < 120000),
     focused = nodes.find((n) => n.id === focus)
   const rates = sampled.map((n) => n.requestsPerSecond).filter((v): v is number => v != null)
 
   const refresh = () => {
     inventory.reload()
-    reports.reload()
+    serviceReports.reload()
+    if (group !== 'service') groupedReports.reload()
     setEpoch((v) => v + 1)
   }
-
-  const certIssues =
-    inventory.data?.certs.filter(
-      (c) =>
-        c.status === 'failed' ||
-        (c.expiresAt &&
-          !c.expiresAt.startsWith('0001-') &&
-          Date.parse(c.expiresAt) < Date.now() + 30 * 86400000),
-    ).length || 0
-  const failed = nodes.filter((n) => n.applyError).length
-  const syncing = nodes.filter((n) => !n.applyError && n.desiredRevision !== n.appliedRevision).length
-  const totalIssues = certIssues + failed + offline.length
 
   const sortedReports = useMemo(() => {
     const list = [...(reports.data || [])]
@@ -104,14 +102,16 @@ export default function Overview() {
     {
       title: '在线 Worker',
       value: inventory.data ? `${online.length} / ${nodes.length}` : '—',
-      sub: offline.length ? `${offline.length} 台离线` : '全部在用节点在线',
+      sub: !inventory.data ? '正在读取' : offline.length || pending ? [offline.length ? offline.length + ' 台离线' : '', pending ? pending + ' 台待接入' : ''].filter(Boolean).join(' · ') : nodes.length ? '全部在用节点在线' : '尚未接入节点',
       icon: IconDesktop,
+      href: '#nodes',
     },
     {
       title: '启用服务',
       value: inventory.data ? inventory.data.sites.filter((s) => s.enabled).length : '—',
-      sub: '共 ' + (inventory.data?.sites.length ?? '—') + ' 个受管服务',
+      sub: inventory.data ? (inventory.data.sites.filter((s) => !s.enabled).length + ' 个已停用') : '正在读取',
       icon: IconBranch,
+      href: '#services',
     },
     {
       title: '实时请求速率',
@@ -134,109 +134,34 @@ export default function Overview() {
 
   return (
     <>
-      <Heading
-        title="运行总览"
-        description="统一时间窗口下查看集群健康态势、黄金信号趋势与各维度访问统计。"
-      >
+      <Heading title="运行总览">
         <Segments value={range} onChange={setRange} items={windows} />
         <Refresh click={refresh} loading={inventory.loading} />
       </Heading>
-      <ErrorBox error={inventory.error || reports.error} />
+      <ErrorBox error={inventory.error || serviceReports.error || reports.error} />
 
-      <div
-        className={
-          'health-banner ' +
-          (failed > 0 || offline.length > 0 ? 'bad' : certIssues > 0 || syncing > 0 ? 'warn' : '')
-        }
-      >
-        <span className="health-banner-title">
-          <i className="pulse-dot" />
-          {totalIssues === 0 && syncing === 0
-            ? '集群运行健康'
-            : failed > 0 || offline.length > 0
-              ? '发现需立即处理的异常'
-              : '存在待关注事项'}
-        </span>
-        {totalIssues === 0 && syncing === 0 ? (
-          <span>所有在线 Worker 配置已同步，受管证书均在有效期内。</span>
-        ) : (
-          <>
-            {offline.length > 0 && (
-              <a href="#nodes">
-                离线节点 <b>{offline.length}</b>
-              </a>
-            )}
-            {failed > 0 && (
-              <a href="#services?tab=publish">
-                配置发布失败 <b>{failed}</b>
-              </a>
-            )}
-            {syncing > 0 && (
-              <a href="#services?tab=publish">
-                等待配置生效 <b>{syncing}</b>
-              </a>
-            )}
-            {certIssues > 0 && (
-              <a href="#certificates">
-                证书即将到期或签发失败 <b>{certIssues}</b>
-              </a>
-            )}
+      <section className="cluster-rollup" aria-label="当前集群状态">
+        {stats.map(({ title, sub, value, icon: Icon, href }) => {
+          const content = <>
+            <span className="cluster-stat-label"><Icon /> {title}</span>
+            <strong>{value}</strong>
+            <small>{sub}</small>
           </>
-        )}
-      </div>
+          return href ? <a key={title} href={href}>{content}</a> : <div key={title}>{content}</div>
+        })}
+      </section>
 
-      <div className="stats">
-        {stats.map((s) => (
-          <div key={s.title} className="stat">
-            <div className="stat-title">
-              {s.title}
-              <s.icon />
-            </div>
-            <b className="stat-value">{s.value}</b>
-            <small>{s.sub}</small>
-          </div>
-        ))}
-      </div>
-
-      <div className="split">
-        <Trends
-          nodes={inventory.data?.nodes || []}
+      <div className="operations-overview">
+        <OverviewAttention
+          nodes={nodes}
           sites={inventory.data?.sites || []}
-          range={range}
-          epoch={epoch}
+          certificates={inventory.data?.certs || []}
+          reports={serviceReports.data || []}
+          minutes={rangeMinutes[range]}
+          ready={!!inventory.data && !!serviceReports.data && !inventory.error && !serviceReports.error}
+          inspectNode={setFocus}
         />
-        <Panel
-          title="节点状态"
-          tools={
-            <a className="link-button" href="#nodes">
-              全部节点 ({nodes.length}) →
-            </a>
-          }
-          flush
-        >
-          <Grid
-            rows={nodes.slice(0, 8)}
-            empty="登记并接入 Worker 后显示运行状态"
-            rowKey={(n) => n.id}
-            columns={[
-              {
-                title: 'Worker',
-                cell: (n) => (
-                  <>
-                    <LinkButton onClick={() => setFocus(n.id)}>{n.name}</LinkButton>
-                    {n.metrics && (
-                      <small className="subline num-cell">
-                        CPU {fmt(n.metrics.cpuPercent, 0)}% · 内存 {fmt(n.metrics.memoryPercent, 0)}%
-                      </small>
-                    )}
-                  </>
-                ),
-              },
-              { title: '状态', cell: (n) => <NodeStatus node={n} /> },
-              { title: '目标 / 生效', cell: (n) => <Revisions node={n} /> },
-            ]}
-          />
-        </Panel>
+        <Trends nodes={nodes} sites={inventory.data?.sites || []} range={range} epoch={epoch} />
       </div>
 
       <Panel
@@ -256,7 +181,6 @@ export default function Overview() {
       >
         <div className="report-period">
           <Chip tone="blue">{windows.find(([id]) => id === range)?.[1]}</Chip>
-          <span>点击列标题可按请求量、错误率、流量或延时排序</span>
           <a
             className="link-button push-right"
             href={'/api/reports?format=csv&group=' + group + '&range=' + range}
@@ -272,7 +196,9 @@ export default function Overview() {
           columns={[
             {
               title: group === 'node' ? 'Worker' : group === 'machine' ? '机器' : '服务',
-              cell: (r) => <strong>{r.name || r.id}</strong>,
+              cell: (r) => group === 'service' && inventory.data?.sites.some((site) => site.id === r.id)
+                ? <a className="link-button" href={'#services?site=' + ident(r.id)}>{r.name || r.id}</a>
+                : <strong>{r.name || r.id}</strong>,
             },
             {
               title: (

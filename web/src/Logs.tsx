@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Button, Message } from '@arco-design/web-react'
 import { IconDownload, IconSettings } from '@arco-design/web-react/icon'
 import { fmt, ident, request, time, useResource } from './api'
@@ -20,6 +20,12 @@ import {
 } from './ui'
 
 type QuickPreset = 'all' | 'errors' | '5xx' | 'slow'
+const logWindows = [
+  [15, '近 15 分钟'], [60, '近 1 小时'], [1440, '近 24 小时'],
+  [10080, '近 7 天'], [43200, '近 30 天'], [129600, '近 90 天'],
+] as const
+const logLocation = () => new URLSearchParams(location.hash.split('?')[1])
+const logRange = (query: URLSearchParams) => logWindows.find(([n]) => n === Number(query.get('minutes')))?.[0] || 60
 
 function statusBucket(code?: number) {
   if (!code) return 'so'
@@ -42,20 +48,41 @@ function forwardedIP(row: LogRow) {
 
 export default function Logs() {
   const [nodeId, setNode] = useState(
-      () => new URLSearchParams(location.hash.split('?')[1]).get('node') || '',
+      () => logLocation().get('node') || '',
     ),
     [kind, setKind] = useState('access'),
-    [service, setService] = useState(''),
-    [range, setRange] = useState(60),
-    [limit, setLimit] = useState(100),
+    [service, setService] = useState(() => logLocation().get('service') || ''),
+    [range, setRange] = useState<number>(() => logRange(logLocation())),
+    [limit, setLimit] = useState(() => logLocation().get('preset') === '5xx' ? 500 : 100),
     [status, setStatus] = useState(''),
     [search, setSearch] = useState(''),
     [filter, setFilter] = useState(''),
-    [preset, setPreset] = useState<QuickPreset>('all'),
+    [preset, setPreset] = useState<QuickPreset>(() => logLocation().get('preset') === '5xx' ? '5xx' : 'all'),
     [viewMode, setViewMode] = useState<'table' | 'stream'>('table'),
     [tail, setTail] = useState(false),
     [active, setActive] = useState<LogRow>(),
     [machine, setMachine] = useState('')
+
+  useEffect(() => {
+    const sync = () => {
+      if (location.hash.split('?')[0] !== '#logs') return
+      const query = logLocation()
+      const errorsOnly = query.get('preset') === '5xx'
+      setNode(query.get('node') || '')
+      setService(query.get('service') || '')
+      setRange(logRange(query))
+      setPreset(errorsOnly ? '5xx' : 'all')
+      setLimit(errorsOnly ? 500 : 100)
+      setKind('access')
+      setMachine('')
+      setSearch('')
+      setFilter('')
+      setStatus('')
+      setActive(undefined)
+    }
+    window.addEventListener('hashchange', sync)
+    return () => window.removeEventListener('hashchange', sync)
+  }, [])
 
   const base = useResource(
     async (s) => {
@@ -70,8 +97,11 @@ export default function Logs() {
   )
   const nodes = base.data?.nodes.filter((n) => n.status !== 'retired') || [],
     machines = Array.from(new Set(nodes.map((n) => n.hostname || n.address || n.name)))
+  const targets = base.data?.sites.find((site) => site.id === service)?.nodeIds
   const filtered = nodes.filter((n) => !machine || (n.hostname || n.address || n.name) === machine),
-    node = filtered.find((n) => n.id === nodeId) || filtered.find((n) => n.status === 'online') || filtered[0]
+    node = filtered.find((n) => n.id === nodeId)
+      || filtered.find((n) => n.status === 'online' && targets?.includes(n.id))
+      || filtered.find((n) => n.status === 'online') || filtered[0]
   const supportsFollow = !!node?.capabilities?.includes('log-follow')
   const following = tail && supportsFollow
   const filters = new URLSearchParams({ kind })
@@ -172,7 +202,6 @@ export default function Logs() {
               onChange={(e) => {
                 setMachine(e.target.value)
                 setNode('')
-                setService('')
               }}
             >
               <option value="">全部机器</option>
@@ -186,7 +215,6 @@ export default function Logs() {
               value={node?.id || ''}
               onChange={(e) => {
                 setNode(e.target.value)
-                setService('')
               }}
             >
               {!filtered.length && <option value="">暂无 Worker</option>}
@@ -222,12 +250,7 @@ export default function Logs() {
           </Field>
           <Field label="时间范围">
             <select value={range} onChange={(e) => setRange(Number(e.target.value))}>
-              {[
-                [15, '近 15 分钟'],
-                [60, '近 1 小时'],
-                [1440, '近 24 小时'],
-                [10080, '近 7 天'],
-              ].map(([v, l]) => (
+              {logWindows.map(([v, l]) => (
                 <option value={v} key={v}>
                   {l}
                 </option>
@@ -325,6 +348,7 @@ export default function Logs() {
                   </button>
                 ))}
               </div>
+              {preset === '5xx' && <span className="hint">按 Worker 最近返回的日志筛选</span>}
               {filter && (
                 <LinkButton
                   onClick={() => {

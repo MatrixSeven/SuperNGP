@@ -19,13 +19,20 @@ interface Deployment {
   lastCheckOk?: boolean
   error?: string
 }
-const states: Record<string, string> = {
+export const certificateDeploymentNames: Record<string, string> = {
   draft: '仅草稿引用',
   pending: '等待节点生效',
   applied: '已重载 · 指纹匹配',
   outdated: '版本落后',
   removing: '正在移除',
   failed: '应用失败',
+}
+export function useCertificateDeployments(id: string, interval = 5000) {
+  return useResource(
+    (signal) => request<Deployment[]>('/certificates/' + ident(id) + '/deployments', 'GET', undefined, signal),
+    [id],
+    interval,
+  )
 }
 function Fingerprint({ value }: { value?: string }) {
   return value ? (
@@ -38,11 +45,7 @@ function Fingerprint({ value }: { value?: string }) {
 }
 export default function CertificateDeployments({ id }: { id: string }) {
   const path = '/certificates/' + ident(id)
-  const { data, error, loading, reload } = useResource(
-    (s) => request<Deployment[]>(path + '/deployments', 'GET', undefined, s),
-    [id],
-    5000,
-  )
+  const { data, error, loading, reload } = useCertificateDeployments(id)
   const [sync, setSync] = useState(false),
     [expanded, setExpanded] = useState('')
   const selected = data?.find((r) => r.nodeId === expanded)
@@ -93,7 +96,7 @@ export default function CertificateDeployments({ id }: { id: string }) {
                 >
                   {r.state === 'applied' && r.nodeStatus !== 'online'
                     ? '最近一次已生效'
-                    : states[r.state] || r.state}
+                    : certificateDeploymentNames[r.state] || r.state}
                 </Chip>
                 {r.error && <small className="subline danger-text">{r.error}</small>}
               </>

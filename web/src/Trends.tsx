@@ -1,11 +1,12 @@
-import { useState } from 'react'
-import { fmt, ident, request, time, useResource } from './api'
+import { useEffect, useRef, useState } from 'react'
+import { fmt, request, time, useResource } from './api'
 import { bytes } from './models'
 import type { NodeRow, Site } from './models'
 import { ErrorBox, Panel, Segments } from './ui'
 
 type Range = '1h' | '24h' | '7d' | '30d' | '90d'
 type Group = 'cluster' | 'node' | 'machine' | 'service'
+type TrendView = 'traffic' | 'errors' | 'latency' | 'resource'
 
 interface SeriesPoint {
   t: number
@@ -52,7 +53,16 @@ function InteractiveChart({
   height?: number
 }) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
-  const w = 640
+  const [w, setWidth] = useState(640)
+  const chart = useRef<SVGSVGElement>(null)
+  const needsPlot = points.length > 0
+  useEffect(() => {
+    const svg = chart.current
+    if (!svg) return
+    const observer = new ResizeObserver(([entry]) => setWidth(Math.max(220, Math.round(entry.contentRect.width))))
+    observer.observe(svg)
+    return () => observer.disconnect()
+  }, [needsPlot])
   const h = height
   const padL = 52
   const padR = 14
@@ -94,11 +104,20 @@ function InteractiveChart({
       </div>
       <div className="chart-wrap">
         <svg
+          ref={chart}
           className="chart"
           style={{ height }}
           viewBox={`0 0 ${w} ${h}`}
           role="img"
           aria-label={title}
+          tabIndex={0}
+          onBlur={() => setHoverIdx(null)}
+          onKeyDown={(event) => {
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+            event.preventDefault()
+            setHoverIdx((index) => Math.max(0, Math.min(points.length - 1,
+              index == null ? 0 : index + (event.key === 'ArrowRight' ? 1 : -1))))
+          }}
           onMouseLeave={() => setHoverIdx(null)}
           onMouseMove={(e) => {
             const rect = e.currentTarget.getBoundingClientRect()
@@ -159,6 +178,7 @@ function InteractiveChart({
                   vectorEffect="non-scaling-stroke"
                   points={coords}
                 />
+                {points.length === 1 && <circle cx={xOf(start)} cy={yOf(line.get(points[0]))} r="3" fill={line.color} />}
               </g>
             )
           })}
@@ -236,7 +256,7 @@ export default function Trends({
 }) {
   const [group, setGroup] = useState<Group>('cluster')
   const [id, setId] = useState('')
-  const [viewMode, setViewMode] = useState<'golden' | 'resource'>('golden')
+  const [viewMode, setViewMode] = useState<TrendView>('traffic')
 
   const choices: [string, string][] =
     group === 'service'
@@ -267,93 +287,77 @@ export default function Trends({
   const total5xx = points.reduce((s, p) => s + p.errors5xx, 0)
   const totalBytes = points.reduce((s, p) => s + p.bytes, 0)
   const peakQps = points.length ? Math.max(...points.map((p) => p.qps)) : 0
-  const avgLat = points.length
-    ? points.reduce((s, p) => s + p.avgLatencyMs, 0) / Math.max(1, points.filter((p) => p.avgLatencyMs > 0).length)
+  const latencyPoints = points.filter((p) => p.avgLatencyMs > 0 && p.requests > 0)
+  const latencyRequests = latencyPoints.reduce((sum, p) => sum + p.requests, 0)
+  const avgLat = latencyRequests
+    ? latencyPoints.reduce((sum, p) => sum + p.avgLatencyMs * p.requests, 0) / latencyRequests
     : 0
   const last = points[points.length - 1]
 
   return (
-    <Panel
-      title="黄金信号与负载趋势"
-      tools={
-        group !== 'service' ? (
-          <Segments
-            value={viewMode}
-            onChange={setViewMode}
-            items={[
-              ['golden', '流量与错误'],
-              ['resource', '系统资源'],
-            ]}
-          />
-        ) : undefined
-      }
-    >
-      <div className="toolbar">
-        <select
-          aria-label="趋势维度"
-          value={group}
-          onChange={(e) => {
+    <Panel title="流量与错误趋势">
+      <div className="trend-toolbar">
+        <div className="actions">
+          <select aria-label="趋势维度" value={group} onChange={(e) => {
             const next = e.target.value as Group
             setGroup(next)
             setId('')
-            if (next === 'service') setViewMode('golden')
-          }}
-        >
-          <option value="cluster">全集群汇总</option>
-          <option value="node">按 Worker</option>
-          <option value="machine">按机器</option>
-          <option value="service">按服务</option>
-        </select>
-        {group !== 'cluster' && (
-          <select aria-label="趋势对象" value={chosen} onChange={(e) => setId(e.target.value)}>
-            {!choices.length && <option value="">暂无对象</option>}
-            {choices.map(([k, name]) => (
-              <option key={k} value={k}>
-                {name}
-              </option>
-            ))}
+            if (next === 'service' && viewMode === 'resource') setViewMode('traffic')
+          }}>
+            <option value="cluster">全集群汇总</option>
+            <option value="node">按 Worker</option>
+            <option value="machine">按机器</option>
+            <option value="service">按服务</option>
           </select>
-        )}
-        <span className="hint push-right">
-          {points.length ? `累计 ${fmt(totalReqs)} 请求 · 峰值 ${fmt(peakQps, 2)} req/s` : '悬停图表可查看精确数值'}
-        </span>
+          {group !== 'cluster' && (
+            <select aria-label="趋势对象" value={chosen} onChange={(e) => setId(e.target.value)}>
+              {!choices.length && <option value="">暂无对象</option>}
+              {choices.map(([k, name]) => <option key={k} value={k}>{name}</option>)}
+            </select>
+          )}
+        </div>
+        <Segments<TrendView>
+          value={viewMode}
+          onChange={setViewMode}
+          items={[
+            ['traffic', '请求与 5xx'],
+            ['errors', '错误明细'],
+            ['latency', '延时与流量'],
+            ...(group !== 'service' ? [['resource', '系统资源'] as const] : []),
+          ]}
+        />
       </div>
       <ErrorBox error={query.error} />
-
-      {viewMode === 'golden' || group === 'service' ? (
+      <dl className="traffic-totals">
+        <div><dt>请求</dt><dd>{points.length ? fmt(totalReqs) : '—'}</dd></div>
+        <div><dt>5xx 错误</dt><dd className={total5xx > 0 ? 'danger-text' : ''}>{points.length ? fmt(total5xx) : '—'}</dd></div>
+        <div><dt>峰值 QPS</dt><dd>{points.length ? fmt(peakQps, 2) : '—'}</dd></div>
+        <div><dt>响应流量</dt><dd>{points.length ? bytes(totalBytes) : '—'}</dd></div>
+      </dl>
+      {viewMode === 'traffic' ? (
+        <InteractiveChart
+          title="请求与 5xx"
+          summary={points.length ? '按采样区间计数' : '—'}
+          points={points}
+          height={230}
+          lines={[
+            { label: '请求', color: '#176c63', get: (p) => p.requests, format: (v) => fmt(v) + ' 次' },
+            { label: '5xx 错误', color: '#c54637', get: (p) => p.errors5xx, format: (v) => fmt(v) + ' 次' },
+          ]}
+        />
+      ) : viewMode === 'errors' ? (
+        <InteractiveChart
+          title="错误分布（4xx / 5xx）"
+          summary={points.length ? fmt(total4xx) + ' / ' + fmt(total5xx) : '—'}
+          points={points}
+          height={230}
+          lines={[
+            { label: '5xx 服务端错误', color: '#c54637', get: (p) => p.errors5xx, format: (v) => fmt(v) + ' 次' },
+            { label: '4xx 客户端错误', color: '#bb771b', get: (p) => p.errors4xx, format: (v) => fmt(v) + ' 次' },
+          ]}
+        />
+      ) : viewMode === 'latency' ? (
         <div className="trends-grid">
-          <InteractiveChart
-            title="请求速率（QPS）"
-            summary={points.length ? `峰值 ${fmt(peakQps, 2)} /s` : '—'}
-            points={points}
-            lines={[
-              {
-                label: 'QPS',
-                color: '#1b7f72',
-                get: (p) => p.qps,
-                format: (v) => fmt(v, 2) + ' req/s',
-              },
-            ]}
-          />
-          <InteractiveChart
-            title="错误分布（4xx / 5xx）"
-            summary={points.length ? `${fmt(total4xx)} / ${fmt(total5xx)}` : '—'}
-            points={points}
-            lines={[
-              {
-                label: '5xx 服务端错误',
-                color: '#d64e3d',
-                get: (p) => p.errors5xx,
-                format: (v) => fmt(v) + ' 次',
-              },
-              {
-                label: '4xx 客户端错误',
-                color: '#e09a2b',
-                get: (p) => p.errors4xx,
-                format: (v) => fmt(v) + ' 次',
-              },
-            ]}
-          />
           <InteractiveChart
             title="平均响应延时"
             summary={avgLat > 0 ? `${fmt(avgLat, 1)} ms` : '—'}

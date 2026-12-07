@@ -5,7 +5,7 @@ import type { NodeRow, Site } from './models'
 import { Chip, Details, ErrorBox, FormDialog, Grid, LinkButton, Panel, Refresh, Sheet } from './ui'
 import { PublishDialog, rev, stateNames } from './node-ui'
 
-interface Deployment {
+export interface Deployment {
   nodeId: string
   nodeName: string
   nodeStatus: string
@@ -31,12 +31,25 @@ interface ServiceState {
   blockers?: string[]
   deployments: Deployment[]
 }
-const names: Record<string, string> = {
+export const serviceDeploymentNames: Record<string, string> = {
   draft: '草稿待发布',
   queued: '等待生效',
   applied: '已生效',
   removal_pending: '等待下线回报',
   'not-active': '未部署',
+}
+export function useServiceDeployments(id: string, interval = 5000) {
+  const resource = useResource(
+    (signal) => id
+      ? request<ServiceState>('/services/' + ident(id) + '/deployments', 'GET', undefined, signal)
+      : Promise.resolve(undefined),
+    [id],
+    id ? interval : 0,
+  )
+  return { ...resource, data: resource.data?.serviceId === id ? resource.data : undefined }
+}
+export function relevantDeployments(rows?: Deployment[]) {
+  return (rows || []).filter((r) => r.assigned || r.desiredPresent || r.appliedPresent || r.unconfirmed)
 }
 function revisionText(version: number, present: boolean) {
   if (!version) return '无版本'
@@ -86,23 +99,19 @@ export default function ServiceDeployments({
   nodes,
   close,
   saved,
+  resource,
 }: {
   site: Site
   nodes: NodeRow[]
   close: () => void
   saved: () => void
+  resource: ReturnType<typeof useServiceDeployments>
 }) {
   const path = '/services/' + ident(site.id)
-  const { data, error, loading, reload } = useResource(
-    (s) => request<ServiceState>(path + '/deployments', 'GET', undefined, s),
-    [site.id],
-    5000,
-  )
+  const { data, error, loading, reload } = resource
   const [action, setAction] = useState<'unpublish' | 'delete' | 'publish'>(),
     [expanded, setExpanded] = useState('')
-  const rows = (data?.deployments || []).filter(
-    (r) => r.assigned || r.desiredPresent || r.appliedPresent || r.unconfirmed,
-  )
+  const rows = relevantDeployments(data?.deployments)
   const selected = rows.find((r) => r.nodeId === expanded)
   const managed = nodes.filter((n) => n.status !== 'retired' && rows.some((r) => r.nodeId === n.id))
   const unpublishAvailable =
@@ -202,7 +211,7 @@ export default function ServiceDeployments({
                             : 'warn'
                     }
                   >
-                    {names[r.status] || r.status}
+                    {serviceDeploymentNames[r.status] || r.status}
                   </Chip>
                   {(r.applyError || r.draftError) && (
                     <small className="subline danger-text">{r.applyError || r.draftError}</small>
