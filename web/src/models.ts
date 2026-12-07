@@ -35,6 +35,12 @@ export interface NodeRow {
   upgradeAttempt?: string
   upgradeStatus?: string
   upgradeError?: string
+  upgradeTransfer?: {
+    mode: 'full' | 'delta'
+    deltaBytes?: number
+    fullBytes: number
+    fallback?: boolean
+  }
   requestsPerSecond?: number | null
   metrics?: Metric
 }

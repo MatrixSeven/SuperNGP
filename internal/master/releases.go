@@ -155,6 +155,7 @@ func (s *Server) targetRelease(_ http.ResponseWriter, r *http.Request) (any, err
 			return problem(409, "Worker 平台不匹配")
 		}
 		n.ReleaseID, n.ExpectedVersion, n.UpgradeStatus, n.UpgradeError = rel.ID, rel.Version, "pending", ""
+		n.UpgradeTransfer = nil
 		n.UpgradeAttempt = id()
 		if n.Version == rel.Version {
 			n.UpgradeStatus = "current"
@@ -186,14 +187,20 @@ func (s *Server) downloadRelease(w http.ResponseWriter, r *http.Request) (any, e
 	if err != nil {
 		return nil, err
 	}
+	if rel.OS != n.OS || rel.Arch != n.Arch {
+		return nil, problem(409, "Worker 平台不匹配")
+	}
 	f, err := os.Open(filepath.Join(s.opts.DataDir, "releases", rel.ID))
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Cache-Control", "private, no-store")
-	w.Header().Add("Vary", "Accept-Encoding")
+	w.Header().Set("Cache-Control", "private, no-store, no-transform")
+	w.Header().Add("Vary", "Accept-Encoding, "+protocol.ReleaseBaseHeader)
+	if s.releaseDelta(w, r, n, rel) {
+		return nil, nil
+	}
 	if r.Method == http.MethodGet && r.Header.Get("Range") == "" && acceptsReleaseGzip(r.Header.Get("Accept-Encoding")) {
 		// Go Workers decompress this transport encoding before checking the signed size and SHA-256.
 		w.Header().Set("Content-Encoding", "gzip")

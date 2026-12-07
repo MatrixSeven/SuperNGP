@@ -14,30 +14,31 @@ import (
 )
 
 type Node struct {
-	Recovery          *nodeRecovery     `json:"recovery,omitempty"`
-	RetiredAt         *time.Time        `json:"retiredAt,omitempty"`
-	ID                string            `json:"id"`
-	Name              string            `json:"name"`
-	Address           string            `json:"address"`
-	Status            string            `json:"status"`
-	Hostname          string            `json:"hostname"`
-	OS                string            `json:"os"`
-	Arch              string            `json:"arch"`
-	Version           string            `json:"version"`
-	Capabilities      []string          `json:"capabilities"`
-	NginxVersion      string            `json:"nginxVersion"`
-	DesiredRevision   int64             `json:"desiredRevision"`
-	AppliedRevision   int64             `json:"appliedRevision"`
-	AttemptedRevision int64             `json:"attemptedRevision"`
-	ApplyError        string            `json:"applyError"`
-	LastSeen          time.Time         `json:"lastSeen,omitempty"`
-	ReleaseID         string            `json:"releaseId,omitempty"`
-	ExpectedVersion   string            `json:"expectedVersion,omitempty"`
-	UpgradeAttempt    string            `json:"upgradeAttempt,omitempty"`
-	UpgradeStatus     string            `json:"upgradeStatus,omitempty"`
-	UpgradeError      string            `json:"upgradeError,omitempty"`
-	RequestsPerSecond *float64          `json:"requestsPerSecond"`
-	Metrics           *protocol.Metrics `json:"metrics,omitempty"`
+	Recovery          *nodeRecovery             `json:"recovery,omitempty"`
+	RetiredAt         *time.Time                `json:"retiredAt,omitempty"`
+	ID                string                    `json:"id"`
+	Name              string                    `json:"name"`
+	Address           string                    `json:"address"`
+	Status            string                    `json:"status"`
+	Hostname          string                    `json:"hostname"`
+	OS                string                    `json:"os"`
+	Arch              string                    `json:"arch"`
+	Version           string                    `json:"version"`
+	Capabilities      []string                  `json:"capabilities"`
+	NginxVersion      string                    `json:"nginxVersion"`
+	DesiredRevision   int64                     `json:"desiredRevision"`
+	AppliedRevision   int64                     `json:"appliedRevision"`
+	AttemptedRevision int64                     `json:"attemptedRevision"`
+	ApplyError        string                    `json:"applyError"`
+	LastSeen          time.Time                 `json:"lastSeen,omitempty"`
+	ReleaseID         string                    `json:"releaseId,omitempty"`
+	ExpectedVersion   string                    `json:"expectedVersion,omitempty"`
+	UpgradeAttempt    string                    `json:"upgradeAttempt,omitempty"`
+	UpgradeStatus     string                    `json:"upgradeStatus,omitempty"`
+	UpgradeError      string                    `json:"upgradeError,omitempty"`
+	UpgradeTransfer   *protocol.ReleaseTransfer `json:"upgradeTransfer,omitempty"`
+	RequestsPerSecond *float64                  `json:"requestsPerSecond"`
+	Metrics           *protocol.Metrics         `json:"metrics,omitempty"`
 }
 
 func nodeStatus(n Node) Node {
@@ -304,11 +305,15 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 		n.LastSeen = time.Now().UTC()
 		n.Version, n.NginxVersion = in.Version, in.NginxVersion
 		if u := in.Upgrade; u != nil && u.ReleaseID != "" && u.ReleaseID == n.ReleaseID {
+			transfer := u.Transfer
+			if !transfer.Valid() {
+				transfer = nil
+			}
 			switch {
 			case u.Status == "applied" && n.Version == n.ExpectedVersion && (u.Attempt == n.UpgradeAttempt || u.Attempt == ""):
-				n.UpgradeStatus, n.UpgradeError = "applied", ""
+				n.UpgradeStatus, n.UpgradeError, n.UpgradeTransfer = "applied", "", transfer
 			case u.Attempt == n.UpgradeAttempt && (u.Status == "failed" || u.Status == "staged"):
-				n.UpgradeStatus, n.UpgradeError = u.Status, u.Error
+				n.UpgradeStatus, n.UpgradeError, n.UpgradeTransfer = u.Status, u.Error, transfer
 			case u.Attempt == n.UpgradeAttempt && u.Status == protocol.UpgradeDownloading &&
 				(n.UpgradeStatus == "pending" || n.UpgradeStatus == protocol.UpgradeDownloading):
 				n.UpgradeStatus = protocol.UpgradeDownloading

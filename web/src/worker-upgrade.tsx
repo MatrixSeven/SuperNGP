@@ -53,12 +53,19 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
   const release = options.find((option) => option.id === chosen)
 
   if (tracking) {
+    const transfer = current.upgradeTransfer
     return (
       <Sheet title={'升级回报 · ' + node.name} close={close}>
         <Panel title="任务状态" tools={<><UpgradeStatus node={current} /><Refresh click={saved} /></>}>
           <Details items={[
             ['最近运行版本', current.version || '尚未上报'],
             ['任务目标版本', current.expectedVersion || '—'],
+            ...(transfer ? [[
+              '升级包',
+              transfer.mode === 'delta'
+                ? '差分包 ' + bytes(transfer.deltaBytes) + ' · 还原为 ' + bytes(transfer.fullBytes)
+                : transfer.fallback ? '差分回退到完整包' : '完整包',
+            ] as [string, string]] : []),
             ['Nginx', current.nginxVersion || '尚未上报'],
             ['最近心跳', time(current.lastSeen)],
           ]} />
@@ -124,6 +131,7 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
           </div>
         </fieldset>
       )}
+      <p className="hint">匹配到基线时优先下载差分包，其他情况使用完整包。</p>
       {!options.length && releases.loading && <p className="hint">正在读取版本包…</p>}
       {node.status !== 'online' && <p className="hint">Worker 当前离线，重连后开始处理此任务。</p>}
       {!options.length && !releases.loading && (

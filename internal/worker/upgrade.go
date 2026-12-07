@@ -3,7 +3,9 @@ package worker
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"super-ngp/internal/protocol"
+	"super-ngp/internal/releasepatch"
 )
 
 type upgradeState struct {
@@ -66,36 +69,75 @@ func (r releaseReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+type upgradeDownloadResult struct {
+	transfer *protocol.ReleaseTransfer
+	err      error
+}
+
 type upgradeDownload struct {
 	release protocol.Release
 	attempt string
 	cancel  context.CancelFunc
-	done    chan error
+	done    chan upgradeDownloadResult
 }
 
 func startUpgradeDownload(ctx context.Context, dir string, api *api, release protocol.Release, attempt string) *upgradeDownload {
 	ctx, cancel := context.WithCancel(ctx)
-	d := &upgradeDownload{release: release, attempt: attempt, cancel: cancel, done: make(chan error, 1)}
+	d := &upgradeDownload{release: release, attempt: attempt, cancel: cancel, done: make(chan upgradeDownloadResult, 1)}
 	go func() {
-		d.done <- downloadUpgrade(ctx, dir, api, release)
+		transfer, err := downloadUpgrade(ctx, dir, api, release)
+		d.done <- upgradeDownloadResult{transfer: transfer, err: err}
 	}()
 	return d
 }
 
-func downloadUpgrade(ctx context.Context, dir string, api *api, r protocol.Release) error {
+func downloadUpgrade(ctx context.Context, dir string, api *api, r protocol.Release) (*protocol.ReleaseTransfer, error) {
 	if err := r.Verify(api.id.ReleasePublicKey); err != nil {
-		return err
+		return nil, err
 	}
 	if r.OS != runtime.GOOS || r.Arch != runtime.GOARCH || !identifier.MatchString(r.ID) || r.Version == "" || r.Size <= 0 || r.Size > 128<<20 {
-		return errors.New("signed release has invalid platform, ID or size")
+		return nil, errors.New("signed release has invalid platform, ID or size")
 	}
 	path, err := upgradeBinary(dir, r.SHA256)
 	if err != nil || r.SHA256 == "" {
-		return errors.New("invalid signed digest")
+		return nil, errors.New("invalid signed digest")
 	}
 	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
+		return nil, err
 	}
+	var base []byte
+	if current, err := os.Executable(); err == nil && r.Size <= releasepatch.MaxBinary {
+		base, _ = releasepatch.ReadBinary(current)
+	}
+	transfer, err := downloadReleaseFile(ctx, api, r, path, base)
+	if err != nil {
+		return transfer, err
+	}
+	testCtx, stopVersionCheck := context.WithTimeout(ctx, 8*time.Second)
+	defer stopVersionCheck()
+	out, err := exec.CommandContext(testCtx, path, "version").Output()
+	if err != nil {
+		return transfer, fmt.Errorf("release version check: %w", err)
+	}
+	if strings.TrimSpace(string(out)) != r.Version {
+		return transfer, errors.New("release binary version differs from signed version")
+	}
+	return transfer, nil
+}
+
+func downloadReleaseFile(ctx context.Context, api *api, release protocol.Release, path string, base []byte) (*protocol.ReleaseTransfer, error) {
+	transfer, delta, err := fetchRelease(ctx, api, release, path, base)
+	if err != nil && delta && ctx.Err() == nil {
+		// An invalid patch leaves the active agent untouched. Retry once without negotiation.
+		transfer, _, err = fetchRelease(ctx, api, release, path, nil)
+		if transfer != nil {
+			transfer.Fallback = true
+		}
+	}
+	return transfer, err
+}
+
+func fetchRelease(ctx context.Context, api *api, r protocol.Release, path string, base []byte) (*protocol.ReleaseTransfer, bool, error) {
 	requestCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	idle := time.AfterFunc(releaseReadIdle, func() {
@@ -104,35 +146,49 @@ func downloadUpgrade(ctx context.Context, dir string, api *api, r protocol.Relea
 	defer idle.Stop()
 	req, err := http.NewRequestWithContext(requestCtx, http.MethodGet, api.id.Master+protocol.ReleasePath+r.ID, nil)
 	if err != nil {
-		return err
+		return nil, false, err
 	}
 	req.Header.Set("Authorization", "Bearer "+api.id.Token)
+	var baseHash string
+	if len(base) != 0 {
+		baseHash = releasepatch.SHA256(base)
+		req.Header.Set(protocol.ReleaseBaseHeader, baseHash)
+	}
 	dl := &http.Client{Timeout: 2 * time.Hour, CheckRedirect: noRedirect, Transport: api.client.Transport}
 	res, err := dl.Do(req)
 	if err != nil {
 		if cause := context.Cause(requestCtx); cause != nil {
-			return cause
+			return nil, false, cause
 		}
-		return err
+		return nil, false, err
 	}
 	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		return fmt.Errorf("release download HTTP %d", res.StatusCode)
+	if res.StatusCode != http.StatusOK {
+		return nil, false, fmt.Errorf("release download HTTP %d", res.StatusCode)
 	}
+	metadata := res.Header.Get(protocol.ReleaseDeltaHeader)
+	isDelta := metadata != ""
 	f, err := os.CreateTemp(filepath.Dir(path), ".release-*")
 	if err != nil {
-		return err
+		return nil, false, err
 	}
 	defer os.Remove(f.Name())
-	h := sha256.New()
+	transfer := &protocol.ReleaseTransfer{Mode: "full", FullBytes: r.Size}
 	reader := releaseReader{Reader: res.Body, idle: idle}
-	n, err := io.Copy(io.MultiWriter(h, f), io.LimitReader(reader, r.Size+1))
+	if isDelta {
+		transfer.Mode = "delta"
+		transfer.DeltaBytes, err = unpackReleaseDelta(f, reader, base, baseHash, metadata, r, api.id.ReleasePublicKey)
+	} else {
+		h := sha256.New()
+		var n int64
+		n, err = io.Copy(io.MultiWriter(h, f), io.LimitReader(reader, r.Size+1))
+		if err == nil && (n != r.Size || hex.EncodeToString(h.Sum(nil)) != r.SHA256) {
+			err = errors.New("release size or SHA256 mismatch")
+		}
+	}
 	idle.Stop()
 	if err != nil && requestCtx.Err() != nil {
 		err = context.Cause(requestCtx)
-	}
-	if err == nil && (n != r.Size || hex.EncodeToString(h.Sum(nil)) != r.SHA256) {
-		err = errors.New("release size or SHA256 mismatch")
 	}
 	if err == nil {
 		err = f.Chmod(0700)
@@ -144,35 +200,60 @@ func downloadUpgrade(ctx context.Context, dir string, api *api, r protocol.Relea
 		err = e
 	}
 	if err != nil {
-		return err
+		return nil, isDelta, err
 	}
-	if e := ctx.Err(); e != nil {
-		return e
+	if err := ctx.Err(); err != nil {
+		return nil, isDelta, err
 	}
 	if err = os.Rename(f.Name(), path); err != nil {
-		return err
+		return nil, false, err
 	}
 	syncDir(filepath.Dir(path))
-	testCtx, stopVersionCheck := context.WithTimeout(ctx, 8*time.Second)
-	defer stopVersionCheck()
-	out, err := exec.CommandContext(testCtx, path, "version").Output()
-	if err != nil {
-		return fmt.Errorf("release version check: %w", err)
-	}
-	if strings.TrimSpace(string(out)) != r.Version {
-		return errors.New("release binary version differs from signed version")
-	}
-	return nil
+	return transfer, isDelta, nil
 }
 
-func stageUpgrade(dir string, state upgradeState, r protocol.Release, attempt string) error {
+func unpackReleaseDelta(dest io.Writer, reader releaseReader, base []byte, baseHash, encoded string, release protocol.Release, key string) (int64, error) {
+	if baseHash == "" || len(encoded) > 2048 {
+		return 0, errors.New("unexpected release delta")
+	}
+	data, err := base64.RawURLEncoding.DecodeString(encoded)
+	var delta protocol.ReleaseDelta
+	if err != nil || json.Unmarshal(data, &delta) != nil ||
+		delta.Format != protocol.ReleaseDeltaFormat || delta.BaseSHA256 != baseHash ||
+		delta.TargetSHA256 != release.SHA256 || delta.Size <= 0 || delta.Size >= release.Size ||
+		release.Size > releasepatch.MaxBinary {
+		return 0, errors.New("invalid release delta metadata")
+	}
+	if err := delta.Verify(key); err != nil {
+		return 0, err
+	}
+	patch, err := io.ReadAll(io.LimitReader(reader, delta.Size+1))
+	if err != nil {
+		return 0, err
+	}
+	reader.idle.Stop()
+	if int64(len(patch)) != delta.Size || releasepatch.SHA256(patch) != delta.SHA256 {
+		return 0, errors.New("release delta size or SHA256 mismatch")
+	}
+	full, err := releasepatch.Decode(base, patch, release.Size)
+	if err != nil {
+		return 0, err
+	}
+	if int64(len(full)) != release.Size || releasepatch.SHA256(full) != release.SHA256 {
+		return 0, errors.New("reconstructed release size or SHA256 mismatch")
+	}
+	_, err = dest.Write(full)
+	return delta.Size, err
+}
+
+func stageUpgrade(dir string, state upgradeState, r protocol.Release, attempt string, transfer *protocol.ReleaseTransfer) error {
 	if state.Active == r.SHA256 {
 		return errors.New("worker already runs this release binary")
 	}
 	state.Attempt = attempt
 	state.Pending = r.SHA256
 	state.Release = &r
-	state.Result = &protocol.UpgradeResult{ReleaseID: r.ID, Attempt: attempt, Status: "staged"}
+	state.Result = &protocol.UpgradeResult{ReleaseID: r.ID, Attempt: attempt, Status: "staged", Transfer: transfer}
 	return saveUpgrade(dir, state)
 }
 func confirmUpgrade(dir, version string) error {
@@ -186,7 +267,11 @@ func confirmUpgrade(dir, version string) error {
 	s.Previous = s.Active
 	s.Active = s.Pending
 	s.Pending = ""
-	s.Result = &protocol.UpgradeResult{ReleaseID: s.Release.ID, Attempt: s.Attempt, Status: "applied"}
+	var transfer *protocol.ReleaseTransfer
+	if s.Result != nil {
+		transfer = s.Result.Transfer
+	}
+	s.Result = &protocol.UpgradeResult{ReleaseID: s.Release.ID, Attempt: s.Attempt, Status: "applied", Transfer: transfer}
 	return saveUpgrade(dir, s)
 }
 func fallback(dir string, s upgradeState, cause string) error {
@@ -198,7 +283,11 @@ func fallback(dir string, s upgradeState, cause string) error {
 		s.Previous = ""
 	}
 	s.Pending = ""
-	s.Result = &protocol.UpgradeResult{ReleaseID: s.Release.ID, Attempt: s.Attempt, Status: "failed", Error: cause}
+	var transfer *protocol.ReleaseTransfer
+	if s.Result != nil {
+		transfer = s.Result.Transfer
+	}
+	s.Result = &protocol.UpgradeResult{ReleaseID: s.Release.ID, Attempt: s.Attempt, Status: "failed", Error: cause, Transfer: transfer}
 	return saveUpgrade(dir, s)
 }
 

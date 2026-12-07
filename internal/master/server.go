@@ -50,6 +50,7 @@ type Server struct {
 	issueMu      sync.Mutex
 	issuing      map[string]bool
 	deliveryWake chan struct{}
+	deltas       releaseDeltaCache
 }
 type attempt struct {
 	count int

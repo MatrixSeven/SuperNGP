@@ -25,6 +25,14 @@ func (s *Server) authorizeBootstrap(r *http.Request) error {
 	return err
 }
 
+func workerArtifactName(platform, arch string) string {
+	name := "worker-" + platform + "-" + arch
+	if platform == "windows" {
+		name += ".exe"
+	}
+	return name
+}
+
 func (s *Server) bootstrapWorker(w http.ResponseWriter, r *http.Request) (any, error) {
 	if err := s.authorizeBootstrap(r); err != nil {
 		return nil, err
@@ -33,10 +41,7 @@ func (s *Server) bootstrapWorker(w http.ResponseWriter, r *http.Request) (any, e
 	if (platform != "linux" && platform != "windows") || (arch != "amd64" && arch != "arm64") {
 		return nil, problem(404, "未知平台")
 	}
-	name := "worker-" + platform + "-" + arch
-	if platform == "windows" {
-		name += ".exe"
-	}
+	name := workerArtifactName(platform, arch)
 	path := filepath.Join(s.opts.ArtifactsDir, name)
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {

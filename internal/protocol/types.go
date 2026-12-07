@@ -214,10 +214,11 @@ type Release struct {
 }
 
 type UpgradeResult struct {
-	Attempt   string `json:"attempt,omitempty"`
-	ReleaseID string `json:"releaseId"`
-	Status    string `json:"status"`
-	Error     string `json:"error,omitempty"`
+	Attempt   string           `json:"attempt,omitempty"`
+	ReleaseID string           `json:"releaseId"`
+	Status    string           `json:"status"`
+	Error     string           `json:"error,omitempty"`
+	Transfer  *ReleaseTransfer `json:"transfer,omitempty"`
 }
 
 const UpgradeDownloading = "downloading"
@@ -287,12 +288,16 @@ func (release *Release) Sign(key ed25519.PrivateKey) {
 }
 
 func (release Release) Verify(publicKey string) error {
+	return verifyReleaseSignature(publicKey, release.Signature, release.signatureMessage())
+}
+
+func verifyReleaseSignature(publicKey, encodedSignature string, message []byte) error {
 	key, err := base64.StdEncoding.DecodeString(publicKey)
 	if err != nil || len(key) != ed25519.PublicKeySize {
 		return errors.New("invalid release public key")
 	}
-	signature, err := base64.StdEncoding.DecodeString(release.Signature)
-	if err != nil || !ed25519.Verify(ed25519.PublicKey(key), release.signatureMessage(), signature) {
+	signature, err := base64.StdEncoding.DecodeString(encodedSignature)
+	if err != nil || !ed25519.Verify(ed25519.PublicKey(key), message, signature) {
 		return errors.New("invalid release signature")
 	}
 	return nil

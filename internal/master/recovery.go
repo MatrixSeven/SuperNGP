@@ -100,6 +100,7 @@ func armRecovery(db queryer, n *Node, label string) error {
 	if n.ReleaseID != "" && (n.UpgradeStatus == "pending" || n.UpgradeStatus == "staged" || n.UpgradeStatus == "" || n.UpgradeStatus == protocol.UpgradeDownloading) {
 		n.UpgradeStatus, n.UpgradeError = "failed", "已取消备份中未确认的升级任务，请核对运行版本后重新指定"
 		n.UpgradeAttempt = ""
+		n.UpgradeTransfer = nil
 	}
 	return nil
 }

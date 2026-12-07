@@ -155,6 +155,7 @@ func (s *Server) deleteRelease(_ http.ResponseWriter, r *http.Request) (any, err
 			if n.ReleaseID == id {
 				// A failed assignment no longer downloads. Drop its stale reference with the package.
 				n.ReleaseID, n.ExpectedVersion, n.UpgradeAttempt, n.UpgradeStatus, n.UpgradeError = "", "", "", "", ""
+				n.UpgradeTransfer = nil
 				if e = put(tx, "node", n.ID, n); e != nil {
 					return e
 				}

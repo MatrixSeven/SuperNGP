@@ -351,14 +351,15 @@ func Agent(ctx context.Context, dataDir, version string) error {
 			}
 			if download != nil {
 				select {
-				case err := <-download.done:
+				case result := <-download.done:
+					err := result.err
 					if err == nil {
-						err = stageUpgrade(dataDir, upgrade, download.release, download.attempt)
+						err = stageUpgrade(dataDir, upgrade, download.release, download.attempt, result.transfer)
 					}
 					if err == nil {
 						return ErrUpgrade
 					}
-					upgrade.Result = &protocol.UpgradeResult{ReleaseID: download.release.ID, Attempt: download.attempt, Status: "failed", Error: err.Error()}
+					upgrade.Result = &protocol.UpgradeResult{ReleaseID: download.release.ID, Attempt: download.attempt, Status: "failed", Error: err.Error(), Transfer: result.transfer}
 					if err := saveUpgrade(dataDir, upgrade); err != nil {
 						return err
 					}
