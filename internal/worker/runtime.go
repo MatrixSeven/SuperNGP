@@ -97,13 +97,19 @@ func (r *Runtime) capabilities() []string {
 	if r.http2 {
 		features = append(features, "http2")
 	}
+	if runtime.GOOS == "linux" {
+		features = append(features, protocol.LocalIngressCapability)
+	}
 	if r.local().checkIPv6() == nil {
 		features = append(features, protocol.IPv6Capability)
 	}
 	return features
 }
 func (r *Runtime) local() localConfig {
-	return localConfig{IPv4: r.state.BindIP, IPv6: r.state.BindIPv6, LogsDir: r.state.LogsDir, OS: runtime.GOOS}
+	return localConfig{
+		IPv4: r.state.BindIP, IPv6: r.state.BindIPv6, LogsDir: r.state.LogsDir,
+		OS: runtime.GOOS, IngressDir: filepath.Join(r.Dir, "ingress"),
+	}
 }
 func (r *Runtime) recordRevision(rev int64) error {
 	if rev <= max(r.state.Revision, r.state.RevisionHighWater) {

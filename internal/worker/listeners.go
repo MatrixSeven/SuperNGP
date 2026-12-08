@@ -39,7 +39,7 @@ func RuntimeLimits(p protocol.LogPolicy, targetOS string) (string, int, error) {
 }
 
 type localConfig struct {
-	IPv4, IPv6, LogsDir, OS string
+	IPv4, IPv6, LogsDir, OS, IngressDir string
 }
 
 func (local localConfig) ipv6() string {

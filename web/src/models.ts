@@ -93,6 +93,8 @@ export interface Site {
   routes: Route[]
   nodeIds?: string[]
   ipAccess?: IPAccess
+  localIngress?: string
+  defaultHttp?: boolean
 }
 export interface Backend {
   address: string

@@ -304,6 +304,9 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
     '"CF-Connecting-IP":"$http_cf_connecting_ip","X-Forwarded-For":"$http_x_forwarded_for","X-Real-IP":"$http_x_real_ip","X-Forwarded-Proto":"$http_x_forwarded_proto"}}';
 `, peer, s.Revision)
 	b.WriteString("  access_log off;\n")
+	if err := renderIngressBundles(&b, s.Sites, local); err != nil {
+		return "", err
+	}
 	up := map[string]protocol.Upstream{}
 	for _, u := range s.Upstreams {
 		if _, ok := up[u.ID]; ok {
@@ -351,6 +354,7 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 	b.WriteString("    location / { return 404; }\n  }\n")
 	endpoint := map[string]bool{}
 	ports := map[int]bool{}
+	defaultHTTP := map[int]bool{}
 	covered := map[string]bool{}
 	coveredV6 := map[string]bool{}
 	dualDomains := map[string]bool{}
@@ -382,6 +386,15 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 		}
 		if site.HTTPPort == 0 && site.HTTPSPort == 0 {
 			return "", fmt.Errorf("site %s needs a listener", site.ID)
+		}
+		if site.DefaultHTTP && (site.LocalIngress == "" || site.HTTPPort == 0 || defaultHTTP[site.HTTPPort]) {
+			return "", errors.New("each HTTP port can have one local ingress default")
+		}
+		if site.DefaultHTTP {
+			defaultHTTP[site.HTTPPort] = true
+		}
+		if site.LocalIngress != "" && (site.RedirectHTTPS || site.HSTS) {
+			return "", errors.New("local ingress manages its own redirect and HSTS policy")
 		}
 		if site.HSTS && site.HTTPSPort == 0 {
 			return "", errors.New("HSTS requires a TLS listener")
@@ -465,6 +478,8 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 					return "", fmt.Errorf("site %s has no certificate", site.ID)
 				}
 				options = " ssl"
+			} else if site.DefaultHTTP {
+				options = " default_server"
 			}
 			fmt.Fprintf(&b, "  server {\n    %s\n    server_name %s;\n    set $ngp_site '%s';\n", local.listeners(p, true, site.IPv6, options), strings.Join(site.Domains, " "), site.ID)
 			if ipAccess != nil {
@@ -501,6 +516,19 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 			}
 			if !tlsPort {
 				writeChallenges(site.Domains)
+			}
+			if site.LocalIngress != "" {
+				bundle, name, _ := ingressProfile(site.LocalIngress)
+				suffix := "-http"
+				if tlsPort {
+					suffix = "-https"
+				}
+				path, err := local.ingressFile(bundle, name+suffix)
+				if err != nil {
+					return "", err
+				}
+				fmt.Fprintf(&b, "    include %s;\n  }\n", path)
+				continue
 			}
 			if !tlsPort && site.RedirectHTTPS {
 				suffix := ""
@@ -578,7 +606,7 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 	for _, p := range ps {
 		if ports[p] {
 			fmt.Fprintf(&b, "  server { %sssl_reject_handshake on; set $ngp_site ''; return 404; }\n", local.listeners(p, true, dualPorts[p], " ssl default_server"))
-		} else {
+		} else if !defaultHTTP[p] {
 			fmt.Fprintf(&b, "  server { %sset $ngp_site ''; return 404; }\n", local.listeners(p, true, dualPorts[p], " default_server"))
 		}
 	}

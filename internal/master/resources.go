@@ -230,6 +230,9 @@ func checkCapabilities(n Node, snap protocol.Snapshot) error {
 		if err := check(site.HTTP2, "http2"); err != nil {
 			return err
 		}
+		if err := check(site.LocalIngress != "", protocol.LocalIngressCapability); err != nil {
+			return err
+		}
 		for _, r := range site.Routes {
 			if err := check(r.CacheStatic, protocol.HTTPPolicyCapability); err != nil {
 				return err

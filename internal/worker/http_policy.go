@@ -18,17 +18,17 @@ type routePolicy struct {
 }
 
 func writeHTTPStorage(b *strings.Builder, s protocol.Snapshot, local localConfig, instance string) {
-	cache, unlimited := false, false
+	cache, externalTemp := false, false
 	for _, site := range s.Sites {
 		if site.Enabled {
-			unlimited = unlimited || site.MaxBodyMiB == -1
+			externalTemp = externalTemp || site.MaxBodyMiB == -1 || site.LocalIngress != ""
 			cache = cache || slices.ContainsFunc(site.Routes, func(r protocol.Route) bool { return r.CacheStatic })
 		}
 	}
 	// A root-launched Nginx drops privileges for its workers. It creates and
 	// chowns these directories itself, outside the 0700 enrollment/PEM tree.
 	prefix := "temp/"
-	if local.OS == "linux" && os.Geteuid() == 0 && (cache || unlimited) {
+	if local.OS == "linux" && os.Geteuid() == 0 && (cache || externalTemp) {
 		prefix = "/var/cache/super-ngp-" + instance + "-"
 	}
 	fmt.Fprintf(b, "  client_body_temp_path %sclient;\n  proxy_temp_path %sproxy;\n", prefix, prefix)

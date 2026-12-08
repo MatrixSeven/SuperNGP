@@ -26,6 +26,7 @@ const (
 	IPRealCapability            = "site-ip-realip"
 	AccessControlCapability     = "access-control"
 	HostMetricsCapability       = "host-metrics"
+	LocalIngressCapability      = "local-ingress-profile"
 )
 
 type JoinRequest struct {
@@ -85,6 +86,8 @@ type Upstream struct {
 }
 
 type Site struct {
+	LocalIngress        string    `json:"localIngress,omitempty"`
+	DefaultHTTP         bool      `json:"defaultHttp,omitempty"`
 	HSTS                bool      `json:"hsts,omitempty"`
 	RedirectHTTPSStatus int       `json:"redirectHttpsStatus,omitempty"`
 	ID                  string    `json:"id"`

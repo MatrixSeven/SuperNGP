@@ -47,7 +47,7 @@ function SiteForm({
   close: () => void
   saved: () => void
 }) {
-  const [site, setSite] = useState(() => ({ ...initial, maxBodyMiB: initial.maxBodyMiB || 1 })),
+  const [site, setSite] = useState(() => ({ ...initial, maxBodyMiB: initial.maxBodyMiB || (initial.localIngress ? 0 : 1) })),
     [domains, setDomains] = useState(initial.domains.join('\n')),
     [publishNow, setPublishNow] = useState(false)
   function field<K extends keyof Site>(key: K, v: Site[K]) {
@@ -55,6 +55,7 @@ function SiteForm({
   }
   const targets = site.nodeIds || []
   const needs = [
+    ...(site.localIngress ? ['local-ingress-profile'] : []),
     ...(site.http2 ? ['http2'] : []),
     ...(site.accessPolicyId || site.routes.some((route) => route.accessPolicyId) ? ['access-control'] : []),
     ...(site.ipv6 ? ['ipv6'] : []),
@@ -153,7 +154,7 @@ function SiteForm({
       <section className="form-section">
         <div className="form-section-head">
           <h3>3. 路由规则</h3>
-          <Button
+          {!site.localIngress && <Button
             size="small"
             icon={<IconPlus />}
             onClick={() =>
@@ -161,11 +162,11 @@ function SiteForm({
             }
           >
             添加路由
-          </Button>
+          </Button>}
         </div>
-        {site.ipAccess && site.ipAccess.mode !== 'off' ? (
+        {!site.localIngress && (site.ipAccess && site.ipAccess.mode !== 'off' ? (
           <p className="hint">此站点启用了独立 IP 规则。关闭后可改用共享站点策略，单条路径仍可选择覆盖策略。</p>
-        ) : <PolicySelect value={site.accessPolicyId} policies={policies} onChange={(id) => field('accessPolicyId', id || undefined)} />}
+        ) : <PolicySelect value={site.accessPolicyId} policies={policies} onChange={(id) => field('accessPolicyId', id || undefined)} />)}
         {missing.length > 0 && (
           <p className="note">
             {missing
@@ -177,7 +178,10 @@ function SiteForm({
             。可先保存草稿，发布前请升级或接入支持这些功能的 Worker。
           </p>
         )}
-        {site.routes.map((r, i) => (
+        {site.localIngress && <p className="note">
+          路由由目标 Worker 上的 {site.localIngress} 配置管理。这里可更新域名、端口和证书。
+        </p>}
+        {!site.localIngress && site.routes.map((r, i) => (
           <RouteEditor
             key={i}
             route={r}
@@ -263,7 +267,7 @@ function SiteForm({
         </Field>
       </section>
 
-      <details className="form-section-collapse" open={hasAdvanced || undefined}>
+      {!site.localIngress && <details className="form-section-collapse" open={hasAdvanced || undefined}>
         <summary>5. 高级 HTTP 与安全策略（请求体上限、IPv6、跳转、HSTS、HTTP/2）</summary>
         <div className="stack">
           <div className="form-grid">
@@ -339,7 +343,7 @@ function SiteForm({
             </Field>
           )}
         </div>
-      </details>
+      </details>}
 
       {targets.length > 0 && (
         <section className="form-section">
