@@ -167,21 +167,20 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
         <LinkButton onClick={() => setAdded(undefined)}>关闭</LinkButton>
       </div>}
       <Grid className="domain-inventory" paginate={false} rows={rows} rowKey={(row) => row.id} empty="暂无匹配的域名入口" columns={[
-        { title: '域名 / 服务', width: '26%', cell: ({ id, site, domain }) => {
+        { title: '域名 / 服务', width: '24%', cell: ({ site, domain }) => {
           const enabled = domainEnabled(site, domain)
           const changed = data?.get(site.id)?.filter((row) => row.desiredSite?.domains.includes(domain) &&
             (!row.appliedSite?.domains.includes(domain) || domainEnabled(row.appliedSite, domain) !== enabled))
           const failure = changed?.find((row) => row.applyError && row.attemptedRevision === row.desiredRevision)
           return <div className="entry-cell entry-domain">
-            <div className="entry-domain-head">
-              <strong className="mono" title={domain}><DomainActions domain={domain} href={domainURL(site, domain)} /></strong>
-              <Switch size="small" aria-label={domain + ' 入口'} checked={enabled} loading={changing === id}
-                disabled={!site.enabled || !!changing} onChange={(value) => void toggleDomain(site, domain, value)} />
-            </div>
+            <strong className="mono" title={domain}><DomainActions domain={domain} href={domainURL(site, domain)} /></strong>
             <button type="button" className="link-button entry-clip" title={site.name} onClick={() => details(site)}>{site.name}</button>
             {site.enabled && !!changed?.length && <i className={'status-pin ' + (failure ? 'bad' : 'warn')} title={failure?.applyError || '等待机器生效'} />}
           </div>
         } },
+        { title: '启用', width: 64, cell: ({ id, site, domain }) =>
+          <Switch size="small" aria-label={domain + ' 入口'} checked={domainEnabled(site, domain)} loading={changing === id}
+            disabled={!site.enabled || !!changing} onChange={(value) => void toggleDomain(site, domain, value)} /> },
         { title: '协议与端口', width: '14%', cell: ({ site }) => {
           const ports = [
             site.httpsPort && site.httpPort ? (site.redirectHttps ? `${site.httpPort} → ${site.httpsPort}` : `HTTP ${site.httpPort}`) : '',

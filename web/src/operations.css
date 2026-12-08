@@ -492,9 +492,6 @@
   .topology-entry-line button { font-size: 11px; }
 }
 
-.entry-domain-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.entry-domain-head > strong { min-width: 0; }
-.entry-domain-head > button { flex: none; }
 .cert-list-name { text-align: left; justify-self: start; max-width: 100%; padding: 0; }
 .cert-list-usage { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .cert-list-usage > button { flex: none; }
