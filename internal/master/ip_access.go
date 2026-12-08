@@ -27,6 +27,9 @@ func (s *Server) saveIPAccess(_ http.ResponseWriter, r *http.Request) (any, erro
 		if err != nil {
 			return err
 		}
+		if policy != nil && site.AccessPolicyID != "" {
+			return problem(409, "请先解除站点的访问控制策略组再启用独立 IP 规则")
+		}
 		site.IPAccess = policy
 		if in.Publish {
 			nodes, err := list[Node](tx, "node")
@@ -50,6 +53,9 @@ func (s *Server) saveIPAccess(_ http.ResponseWriter, r *http.Request) (any, erro
 					}
 					// Patch only the policy in each published snapshot. Unrelated
 					// drafts, ingress challenges and node-local settings stay as published.
+					if policy != nil && snap.Sites[i].AccessPolicyID != "" {
+						return problem(409, "请先发布移除站点策略组的版本，再下发独立 IP 规则")
+					}
 					snap.Sites[i].IPAccess = policy
 					if err := checkCapabilities(node, snap); err != nil {
 						return err

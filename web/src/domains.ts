@@ -1,0 +1,24 @@
+import { getDomain } from 'tldts'
+import type { Site } from './models'
+
+export function rootDomain(domain: string) {
+  const host = domain.replace(/^\*\./, '')
+  return getDomain(host, { allowPrivateDomains: true }) || host
+}
+
+export function domainEntries(sites: Site[]) {
+  return sites.flatMap((site) => [...new Set(site.domains)].map((domain) => ({
+    id: site.id + '|' + domain,
+    site,
+    domain,
+    root: rootDomain(domain),
+  })))
+}
+
+export function domainURL(site: Site, domain: string) {
+  if (!/^[a-z\d.-]+$/i.test(domain)) return
+  const port = site.httpsPort || site.httpPort
+  if (!port) return
+  const secure = !!site.httpsPort
+  return (secure ? 'https://' : 'http://') + domain + (port === (secure ? 443 : 80) ? '' : ':' + port) + '/'
+}

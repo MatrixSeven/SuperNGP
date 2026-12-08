@@ -68,6 +68,8 @@ func sameConfig(a, b protocol.Snapshot) bool {
 		s.Revision, s.Challenges = 0, nil
 		s.Sites = append([]protocol.Site(nil), s.Sites...)
 		s.Upstreams = append([]protocol.Upstream(nil), s.Upstreams...)
+		s.AccessPolicies = slices.Clone(s.AccessPolicies)
+		slices.SortFunc(s.AccessPolicies, func(a, b protocol.AccessPolicy) int { return strings.Compare(a.ID, b.ID) })
 		s.Certificates = append([]protocol.Certificate(nil), s.Certificates...)
 		slices.SortFunc(s.Sites, func(a, b protocol.Site) int { return strings.Compare(a.ID, b.ID) })
 		slices.SortFunc(s.Upstreams, func(a, b protocol.Upstream) int { return strings.Compare(a.ID, b.ID) })

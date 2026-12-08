@@ -44,6 +44,7 @@ type Runtime struct {
 	http2                bool
 	realIP               bool
 	ipAccess             bool
+	accessControl        bool
 	upstreamKeepalive    bool
 	client               *http.Client
 	probeRequests        *atomic.Int64
@@ -86,6 +87,9 @@ func (r *Runtime) capabilities() []string {
 	}
 	if r.ipAccess {
 		features = append(features, protocol.IPAccessCapability)
+	}
+	if r.accessControl {
+		features = append(features, protocol.AccessControlCapability)
 	}
 	if r.realIP {
 		features = append(features, protocol.IPRealCapability)
@@ -143,6 +147,7 @@ func openRuntime(dataDir, binary string) (*Runtime, error) {
 	flags := strings.Fields(string(out))
 	rt.realIP = slices.Contains(flags, "--with-http_realip_module")
 	rt.ipAccess = !slices.Contains(flags, "--without-http_geo_module")
+	rt.accessControl = rt.ipAccess && !slices.Contains(flags, "--without-http_access_module")
 	rt.upstreamKeepalive = nginxVersionAtLeast(rt.Version, 1, 15, 3) && !strings.Contains(string(out), "--without-http_upstream_keepalive_module")
 	file := filepath.Join(dir, "state.json")
 	if err := readJSON(file, &rt.state); err != nil {

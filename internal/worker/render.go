@@ -166,7 +166,7 @@ func routeBlock(b *strings.Builder, r protocol.Route, ups map[string]protocol.Up
 		if r.Match == "exact" || r.ProxyHost != "" {
 			return errors.New("static routes use a directory prefix and cannot set a proxy Host")
 		}
-		return staticBlock(b, r, routeIndex)
+		return staticBlock(b, r, routeIndex, policy.access)
 	case "", "proxy":
 	default:
 		return fmt.Errorf("unknown route type %q", r.Type)
@@ -204,6 +204,7 @@ func routeBlock(b *strings.Builder, r protocol.Route, ups map[string]protocol.Up
 		location = "= " + location
 	}
 	fmt.Fprintf(b, "    location %s {\n      proxy_pass %s;\n      proxy_http_version 1.1;\n", location, target)
+	writeAccessRules(b, policy.access, "      ")
 	fmt.Fprintf(b, "      proxy_set_header Host %s;\n      proxy_set_header X-Real-IP $remote_addr;\n      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n      proxy_set_header X-Forwarded-Proto $scheme;\n", host)
 	if policy.hsts {
 		b.WriteString("      proxy_hide_header Strict-Transport-Security;\n")
@@ -328,10 +329,18 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 		ch.Domain = strings.ToLower(ch.Domain)
 		challenges[ch.Domain] = append(challenges[ch.Domain], ch)
 	}
+	policies, err := snapshotAccess(s.AccessPolicies)
+	if err != nil {
+		return "", err
+	}
+	challengeAccess := ""
+	if len(policies) != 0 {
+		challengeAccess = "allow all; "
+	}
 	var writeChallenges = func(names []string) {
 		for _, name := range names {
 			for _, ch := range challenges[strings.ToLower(name)] {
-				fmt.Fprintf(&b, "    location = /.well-known/acme-challenge/%s { default_type text/plain; return 200 '%s'; }\n", ch.Token, ch.KeyAuthorization)
+				fmt.Fprintf(&b, "    location = /.well-known/acme-challenge/%s { %sdefault_type text/plain; return 200 '%s'; }\n", ch.Token, challengeAccess, ch.KeyAuthorization)
 			}
 		}
 	}
@@ -398,10 +407,30 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 		if err != nil {
 			return "", err
 		}
-		var httpGuard, tlsGuard string
-		if ipAccess != nil {
+		policy := policies[site.AccessPolicyID]
+		if policy != nil && ipAccess != nil {
+			return "", fmt.Errorf("site %s has both independent and reusable IP rules", site.ID)
+		}
+		for _, id := range site.AccessPolicyIDs() {
+			if policies[id] == nil {
+				return "", fmt.Errorf("unknown access policy %q in site %s", id, site.ID)
+			}
+		}
+		var httpGuard, tlsGuard, returnGuard string
+		legacyGuard := ipAccess != nil && len(site.AccessPolicyIDs()) == 0
+		if legacyGuard {
 			httpGuard = renderIPAccess(&b, ipAccess, i, site.Domains, challenges)
 			tlsGuard = fmt.Sprintf("$ngp_ip_blocked_%d", i)
+		} else {
+			if ipAccess != nil {
+				policy = ipAccess
+			}
+			// Redirects and synthetic 404s run in the rewrite phase, before access checks.
+			if policy != nil && (site.RedirectHTTPS || !slices.ContainsFunc(site.Routes, func(r protocol.Route) bool {
+				return r.Path == "/" && r.Match != "exact"
+			})) {
+				returnGuard = renderIPAccess(&b, policy, i, nil, nil)
+			}
 		}
 		for _, tlsPort := range []bool{false, true} {
 			p := site.HTTPPort
@@ -439,11 +468,16 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 			}
 			fmt.Fprintf(&b, "  server {\n    %s\n    server_name %s;\n    set $ngp_site '%s';\n", local.listeners(p, true, site.IPv6, options), strings.Join(site.Domains, " "), site.ID)
 			if ipAccess != nil {
+				renderRealIP(&b, ipAccess)
+			}
+			if legacyGuard {
 				guard := httpGuard
 				if tlsPort {
 					guard = tlsGuard
 				}
-				renderServerIPAccess(&b, ipAccess, guard)
+				fmt.Fprintf(&b, "    if (%s) { return 403; }\n", guard)
+			} else {
+				writeAccessRules(&b, policy, "    ")
 			}
 			if site.MaxBodyMiB == -1 {
 				b.WriteString("    client_max_body_size 0;\n")
@@ -477,7 +511,11 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 				if status == 0 {
 					status = 308
 				}
-				fmt.Fprintf(&b, "    location / { return %d https://$host%s$request_uri; }\n", status, suffix)
+				b.WriteString("    location / { ")
+				if returnGuard != "" {
+					fmt.Fprintf(&b, "if (%s) { return 403; } ", returnGuard)
+				}
+				fmt.Fprintf(&b, "return %d https://$host%s$request_uri; }\n", status, suffix)
 			} else {
 				root := false
 				paths := map[[2]string]bool{}
@@ -494,12 +532,16 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 					if r.Path == "/" && match == "prefix" {
 						root = true
 					}
-					if err := routeBlock(&b, r, up, routeIndex, routePolicy{site.HSTS, tlsPort, s.Revision}); err != nil {
+					if err := routeBlock(&b, r, up, routeIndex, routePolicy{hsts: site.HSTS, tls: tlsPort, revision: s.Revision, access: policies[r.AccessPolicyID]}); err != nil {
 						return "", fmt.Errorf("site %s: %w", site.ID, err)
 					}
 				}
 				if !root {
-					b.WriteString("    location / { return 404; }\n")
+					b.WriteString("    location / { ")
+					if returnGuard != "" {
+						fmt.Fprintf(&b, "if (%s) { return 403; } ", returnGuard)
+					}
+					b.WriteString("return 404; }\n")
 				}
 			}
 			b.WriteString("  }\n")

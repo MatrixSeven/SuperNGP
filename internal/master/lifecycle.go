@@ -138,6 +138,7 @@ func filterSites(snap protocol.Snapshot, include func(protocol.Site) bool) proto
 	snap.Sites = sites
 	snap.Certificates = slices.DeleteFunc(slices.Clone(snap.Certificates), func(c protocol.Certificate) bool { return !certs[c.ID] })
 	snap.Upstreams = slices.DeleteFunc(slices.Clone(snap.Upstreams), func(u protocol.Upstream) bool { return !ups[u.ID] })
+	pruneAccessPolicies(&snap)
 	return snap
 }
 func siteProjection(snap protocol.Snapshot, id string) protocol.Snapshot {

@@ -91,6 +91,7 @@ export function Grid<T extends object>({
   empty = '暂无记录',
   loading,
   rowSelection,
+  paginate = true,
   className,
 }: {
   rows?: T[] | null
@@ -99,6 +100,7 @@ export function Grid<T extends object>({
   empty?: string
   loading?: boolean
   rowSelection?: TableProps<T>['rowSelection']
+  paginate?: boolean
   className?: string
 }) {
   return (
@@ -115,7 +117,7 @@ export function Grid<T extends object>({
         data={rows || []}
         loading={loading}
         rowSelection={rowSelection}
-        pagination={rows && rows.length > 15 ? { pageSize: 15, showTotal: true } : false}
+        pagination={paginate && rows && rows.length > 15 ? { pageSize: 15, showTotal: true } : false}
         noDataElement={<Empty description={empty} />}
       />
     </div>

@@ -24,6 +24,7 @@ const (
 	LogFollowCapability         = "log-follow"
 	IPAccessCapability          = "site-ip-access"
 	IPRealCapability            = "site-ip-realip"
+	AccessControlCapability     = "access-control"
 )
 
 type JoinRequest struct {
@@ -50,6 +51,7 @@ type Route struct {
 	Target         string            `json:"target,omitempty"`
 	ProxyHost      string            `json:"proxyHost,omitempty"`
 	UpstreamID     string            `json:"upstreamId,omitempty"`
+	AccessPolicyID string            `json:"accessPolicyId,omitempty"`
 	WebSocket      bool              `json:"webSocket"`
 	SSE            bool              `json:"sse,omitempty"`
 	TimeoutSeconds int               `json:"timeoutSeconds,omitempty"`
@@ -98,6 +100,33 @@ type Site struct {
 	Routes              []Route   `json:"routes"`
 	NodeIDs             []string  `json:"nodeIds,omitempty"`
 	IPAccess            *IPAccess `json:"ipAccess,omitempty"`
+	AccessPolicyID      string    `json:"accessPolicyId,omitempty"`
+}
+
+type AccessEntry struct {
+	CIDR string `json:"cidr"`
+	Note string `json:"note,omitempty"`
+}
+
+type AccessPolicy struct {
+	ID        string        `json:"id"`
+	Name      string        `json:"name"`
+	Mode      string        `json:"mode"`
+	Entries   []AccessEntry `json:"entries"`
+	UpdatedAt string        `json:"updatedAt,omitempty"`
+}
+
+func (s Site) AccessPolicyIDs() []string {
+	var ids []string
+	if s.AccessPolicyID != "" {
+		ids = append(ids, s.AccessPolicyID)
+	}
+	for _, route := range s.Routes {
+		if route.AccessPolicyID != "" {
+			ids = append(ids, route.AccessPolicyID)
+		}
+	}
+	return ids
 }
 
 type IPAccess struct {
@@ -130,12 +159,13 @@ type LogPolicy struct {
 }
 
 type Snapshot struct {
-	Revision     int64         `json:"revision"`
-	Sites        []Site        `json:"sites"`
-	Upstreams    []Upstream    `json:"upstreams"`
-	Certificates []Certificate `json:"certificates"`
-	Challenges   []Challenge   `json:"challenges,omitempty"`
-	LogPolicy    LogPolicy     `json:"logPolicy"`
+	Revision       int64          `json:"revision"`
+	Sites          []Site         `json:"sites"`
+	Upstreams      []Upstream     `json:"upstreams"`
+	Certificates   []Certificate  `json:"certificates"`
+	AccessPolicies []AccessPolicy `json:"accessPolicies,omitempty"`
+	Challenges     []Challenge    `json:"challenges,omitempty"`
+	LogPolicy      LogPolicy      `json:"logPolicy"`
 }
 
 type Metrics struct {

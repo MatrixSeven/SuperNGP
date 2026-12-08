@@ -273,6 +273,21 @@ func mergePublishedSite(snap *protocol.Snapshot, added protocol.Snapshot) error 
 			snap.Upstreams[idx] = upstream
 		}
 	}
+	for _, policy := range added.AccessPolicies {
+		index := slices.IndexFunc(snap.AccessPolicies, func(old protocol.AccessPolicy) bool { return old.ID == policy.ID })
+		if index < 0 {
+			snap.AccessPolicies = append(snap.AccessPolicies, policy)
+			continue
+		}
+		if !reflect.DeepEqual(snap.AccessPolicies[index], policy) {
+			for _, other := range snap.Sites {
+				if other.ID != site.ID && slices.Contains(other.AccessPolicyIDs(), policy.ID) {
+					return errors.New("访问控制策略组有未发布的变更，且正在供其他站点使用，请先手动发布")
+				}
+			}
+			snap.AccessPolicies[index] = policy
+		}
+	}
 	idx := slices.IndexFunc(snap.Sites, func(s protocol.Site) bool { return s.ID == site.ID })
 	if idx < 0 {
 		snap.Sites = append(snap.Sites, site)
@@ -291,6 +306,7 @@ func mergePublishedSite(snap *protocol.Snapshot, added protocol.Snapshot) error 
 	snap.Upstreams = slices.DeleteFunc(snap.Upstreams, func(u protocol.Upstream) bool { return !usedUpstreams[u.ID] })
 	snap.Certificates = append(snap.Certificates, added.Certificates...)
 	snap.Certificates = slices.DeleteFunc(snap.Certificates, func(c protocol.Certificate) bool { return !usedCertificates[c.ID] })
+	pruneAccessPolicies(snap)
 	_, err := validateRendered(*snap)
 	return err
 }

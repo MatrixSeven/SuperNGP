@@ -1,12 +1,14 @@
-import type { NodeRow, Route, Upstream } from './models'
+import type { AccessPolicy, NodeRow, Route, Upstream } from './models'
 import { nodeName, scopeLabel, usable } from './upstream-editor'
 import { Field, LinkButton } from './ui'
+import { PolicySelect } from './AccessPolicies'
 
 export function RouteEditor({
   route: r,
   nodes,
   targetIds,
   upstreams,
+  policies,
   change,
   remove,
 }: {
@@ -14,6 +16,7 @@ export function RouteEditor({
   nodes: NodeRow[]
   targetIds: string[]
   upstreams: Upstream[]
+  policies?: AccessPolicy[]
   change: (v: Route) => void
   remove?: () => void
 }) {
@@ -29,6 +32,7 @@ export function RouteEditor({
     if (type === 'static') {
       change({
         path: r.path,
+        accessPolicyId: r.accessPolicyId,
         type: 'static',
         webSocket: false,
         staticPaths: {},
@@ -39,6 +43,7 @@ export function RouteEditor({
     }
     change({
       path: r.path,
+      accessPolicyId: r.accessPolicyId,
       type: 'proxy',
       match: r.match,
       proxyHost: r.proxyHost,
@@ -67,6 +72,9 @@ export function RouteEditor({
           </select>
         </Field>
       </div>
+      {policies && (
+        <PolicySelect route value={r.accessPolicyId} policies={policies} onChange={(id) => patch({ accessPolicyId: id || undefined })} />
+      )}
       {isStatic ? (
         <>
           <p className="hint">

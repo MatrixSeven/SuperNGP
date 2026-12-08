@@ -171,7 +171,7 @@ const staticTypes = `      default_type application/octet-stream;
       }
 `
 
-func staticBlock(b *strings.Builder, r protocol.Route, routeIndex int) error {
+func staticBlock(b *strings.Builder, r protocol.Route, routeIndex int, access *protocol.IPAccess) error {
 	if r.Target != "" || r.UpstreamID != "" || r.WebSocket || r.SSE || r.TimeoutSeconds != 0 || r.StripPrefix {
 		return errors.New("static routes do not accept proxy fields")
 	}
@@ -187,6 +187,7 @@ func staticBlock(b *strings.Builder, r protocol.Route, routeIndex int) error {
 	}
 	directory := strings.TrimSuffix(strings.ReplaceAll(r.StaticPath, `\`, "/"), "/")
 	fmt.Fprintf(b, "    location %s {\n", r.Path)
+	writeAccessRules(b, access, "      ")
 	if r.Path == "/" {
 		fmt.Fprintf(b, "      root \"%s\";\n", directory)
 	} else {
@@ -212,6 +213,7 @@ func staticBlock(b *strings.Builder, r protocol.Route, routeIndex int) error {
 		// A named location serves the explicit local entrypoint without rematching
 		// a neighbouring proxy route. Missing index files fail cleanly with 404.
 		fmt.Fprintf(b, "    location @ngp_spa_%d {\n      root \"%s\";\n", routeIndex, directory)
+		writeAccessRules(b, access, "      ")
 		b.WriteString(symlinks)
 		b.WriteString(staticTypes)
 		fmt.Fprintf(b, "      try_files /%s =404;\n    }\n", index)

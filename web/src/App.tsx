@@ -32,7 +32,7 @@ import CommandPalette from './CommandPalette'
 const pages = [
   { id: 'overview', name: '运行总览', icon: IconDashboard, view: Overview, group: '总览与观测' },
   { id: 'logs', name: '日志中心', icon: IconCodeBlock, view: Logs, group: '总览与观测' },
-  { id: 'services', name: '服务与路由', icon: IconBranch, view: Services, group: '流量与证书' },
+  { id: 'services', name: '流量与入口', icon: IconBranch, view: Services, group: '流量与证书' },
   { id: 'certificates', name: '证书与安全', icon: IconSafe, view: Certificates, group: '流量与证书' },
   { id: 'nodes', name: '机器与 Worker', icon: IconDesktop, view: Nodes, group: '节点与运维' },
   { id: 'alerts', name: '告警中心', icon: IconNotification, view: Settings, group: '告警与系统' },

@@ -188,6 +188,9 @@ func (r *Runtime) logFilter(q protocol.LogQuery) func(*protocol.LogEntry) bool {
 		if needle == "" {
 			return true
 		}
+		if strings.HasPrefix(needle, "*.") && validDomain(needle) {
+			return strings.HasSuffix(strings.ToLower(e.Host), needle[1:])
+		}
 		b, _ := json.Marshal(e)
 		return strings.Contains(strings.ToLower(string(b)), needle)
 	}

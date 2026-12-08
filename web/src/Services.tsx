@@ -4,7 +4,7 @@ import { IconPlus } from '@arco-design/web-react/icon'
 import { ident, request, useResource } from './api'
 import { Chip, ErrorBox, Field, FormDialog, Grid, Heading, LinkButton, Panel, Refresh, Segments } from './ui'
 import { blankSite } from './models'
-import type { Cert, NodeRow, Report, Site, Upstream } from './models'
+import type { AccessPolicy, Cert, NodeRow, Report, Site, Upstream } from './models'
 import { NodeChecks, NodeSheet, PublishDialog, Revisions } from './node-ui'
 import { usable } from './upstream-editor'
 import { RouteEditor } from './route-editor'
@@ -15,16 +15,19 @@ import ServiceWorkspace from './ServiceWorkspace'
 import ServiceInventory from './ServiceInventory'
 import { ServiceIPAccess } from './service-ip-access'
 import Upstreams from './Upstreams'
+import DomainEntries from './DomainEntries'
+import AccessPolicies, { PolicySelect, referencesPolicy } from './AccessPolicies'
 
-type ServiceTab = 'sites' | 'upstreams' | 'access' | 'publish'
+type ServiceTab = 'domains' | 'sites' | 'upstreams' | 'access' | 'publish'
 type SiteFilter = 'all' | 'enabled' | 'disabled' | 'unassigned'
 
 function resolveServiceTab(): ServiceTab {
   const [route, qs] = location.hash.slice(1).split('?')
   if (route === 'upstreams') return 'upstreams'
-  const t = new URLSearchParams(qs).get('tab')
-  if (t === 'upstreams' || t === 'access' || t === 'publish') return t
-  return 'sites'
+  const params = new URLSearchParams(qs)
+  const tab = params.get('tab')
+  if (tab === 'upstreams' || tab === 'access' || tab === 'publish' || tab === 'sites' || tab === 'domains') return tab
+  return ['q', 'site', 'upstream', 'worker', 'policy'].some((key) => params.has(key)) ? 'sites' : 'domains'
 }
 
 function SiteForm({
@@ -32,6 +35,7 @@ function SiteForm({
   nodes,
   upstreams,
   certs,
+  policies,
   close,
   saved,
 }: {
@@ -39,6 +43,7 @@ function SiteForm({
   nodes: NodeRow[]
   upstreams: Upstream[]
   certs: Cert[]
+  policies: AccessPolicy[]
   close: () => void
   saved: () => void
 }) {
@@ -51,6 +56,7 @@ function SiteForm({
   const targets = site.nodeIds || []
   const needs = [
     ...(site.http2 ? ['http2'] : []),
+    ...(site.accessPolicyId || site.routes.some((route) => route.accessPolicyId) ? ['access-control'] : []),
     ...(site.ipv6 ? ['ipv6'] : []),
     ...(site.hsts ||
     site.maxBodyMiB === -1 ||
@@ -157,6 +163,9 @@ function SiteForm({
             添加路由
           </Button>
         </div>
+        {site.ipAccess && site.ipAccess.mode !== 'off' ? (
+          <p className="hint">此站点启用了独立 IP 规则。关闭后可改用共享站点策略，单条路径仍可选择覆盖策略。</p>
+        ) : <PolicySelect value={site.accessPolicyId} policies={policies} onChange={(id) => field('accessPolicyId', id || undefined)} />}
         {missing.length > 0 && (
           <p className="note">
             {missing
@@ -175,6 +184,7 @@ function SiteForm({
             targetIds={targets}
             nodes={nodes}
             upstreams={upstreams}
+            policies={policies}
             change={(v) =>
               field(
                 'routes',
@@ -353,6 +363,7 @@ function SiteForm({
 
 export default function Services() {
   const [tab, setTab] = useState<ServiceTab>(resolveServiceTab),
+    [accessView, setAccessView] = useState<'shared' | 'separate'>(() => new URLSearchParams(location.hash.split('?')[1]).get('view') === 'legacy' ? 'separate' : 'shared'),
     [site, setSite] = useState<Site>(),
     [issue, setIssue] = useState<Site>(),
     [access, setAccess] = useState<Site>(),
@@ -362,6 +373,7 @@ export default function Services() {
     [selection, setSelection] = useState(() => new URLSearchParams(location.hash.split('?')[1]).get('site') || ''),
     [workerFilter, setWorkerFilter] = useState(() => new URLSearchParams(location.hash.split('?')[1]).get('worker') || ''),
     [siteFilter, setSiteFilter] = useState<SiteFilter>('all'),
+    [policyFilter, setPolicyFilter] = useState(() => new URLSearchParams(location.hash.split('?')[1]).get('policy') || ''),
     [upstreamFilter, setUpstreamFilter] = useState(
       () => new URLSearchParams(location.hash.split('?')[1]).get('upstream') || '',
     ),
@@ -376,6 +388,8 @@ export default function Services() {
       setUpstreamFilter(qs.get('upstream') || '')
       setSearch(qs.get('q') || '')
       setWorkerFilter(qs.get('worker') || '')
+      setPolicyFilter(qs.get('policy') || '')
+      if (qs.get('view') === 'legacy') setAccessView('separate')
       setSelection(qs.get('site') || '')
     }
     window.addEventListener('hashchange', sync)
@@ -384,21 +398,22 @@ export default function Services() {
 
   const { data, error, loading, reload } = useResource(
     async (s) => {
-      const [sites, groups, nodes, certs] = await Promise.all([
+      const [sites, groups, nodes, certs, policies] = await Promise.all([
         request<Site[]>('/services', 'GET', undefined, s),
         request<Upstream[]>('/upstreams', 'GET', undefined, s),
         request<NodeRow[]>('/nodes', 'GET', undefined, s),
         request<Cert[]>('/certificates', 'GET', undefined, s),
+        request<AccessPolicy[]>('/access-policies', 'GET', undefined, s),
       ])
-      return { sites, groups, nodes, certs }
+      return { sites, groups, nodes, certs, policies }
     },
     [],
     12000,
   )
   const reports = useResource<Report[]>(
-    (signal) => tab === 'sites' ? request('/reports?range=1h&group=service', 'GET', undefined, signal) : Promise.resolve([]),
+    (signal) => (tab === 'sites' || tab === 'domains') ? request('/reports?range=1h&group=service', 'GET', undefined, signal) : Promise.resolve([]),
     [tab],
-    tab === 'sites' ? 12000 : 0,
+    tab === 'sites' || tab === 'domains' ? 12000 : 0,
   )
   const nodes = (data?.nodes || []).filter((n) => n.status !== 'retired'),
     services = data?.sites || [],
@@ -427,6 +442,7 @@ export default function Services() {
     if (siteFilter === 'disabled' && s.enabled) return false
     if (siteFilter === 'unassigned' && s.nodeIds?.length) return false
     if (workerFilter && !s.nodeIds?.includes(workerFilter)) return false
+    if (policyFilter && !referencesPolicy(s, policyFilter)) return false
     if (upstreamFilter && !s.routes.some((r) => r.upstreamId === upstreamFilter)) return false
     if (search.trim()) {
       const q = search.trim().toLowerCase()
@@ -441,13 +457,13 @@ export default function Services() {
   const refresh = () => {
     reload()
     deployment.reload()
-    if (tab === 'sites') reports.reload()
+    if (tab === 'sites' || tab === 'domains') reports.reload()
   }
 
   function selectService(id: string) {
     setSelection(id)
     const query = new URLSearchParams(location.hash.split('?')[1])
-    query.delete('tab')
+    query.set('tab', 'sites')
     query.set('site', id)
     history.replaceState(null, '', '#services?' + query)
   }
@@ -463,7 +479,7 @@ export default function Services() {
 
   return (
     <>
-      <Heading title="服务与路由">
+      <Heading title="流量与入口">
         {tab !== 'upstreams' && <Refresh click={refresh} loading={loading} />}
         <Button onClick={() => setPublish(true)}>批量发布</Button>
         {tab === 'sites' && (
@@ -472,7 +488,7 @@ export default function Services() {
           </Button>
         )}
       </Heading>
-      <ErrorBox error={error || (tab === 'sites' ? reports.error : undefined)} />
+      <ErrorBox error={error || ((tab === 'sites' || tab === 'domains') ? reports.error : undefined)} />
 
       {(failedNodes.length > 0 || syncingNodes.length > 0) && (
         <div className={'health-banner ' + (failedNodes.length ? 'bad' : 'warn')}>
@@ -492,19 +508,29 @@ export default function Services() {
       <div className="tabs-line">
         <Segments
           value={tab}
-          onChange={setTab}
+          onChange={(next) => { location.hash = '#services?tab=' + next }}
           items={[
+            ['domains', '域名入口'],
             ['sites', `服务清单 (${services.length})`],
             ['upstreams', `上游服务 (${upstreams.length})`],
-            ['access', 'IP 黑白名单'],
+            ['access', '访问控制 / 白名单'],
             ['publish', '配置发布'],
           ]}
         />
       </div>
 
-      {tab === 'upstreams' ? (
+      {tab === 'domains' ? (
+        <DomainEntries sites={services} nodes={nodes} upstreams={upstreams} reports={reports.data || []}
+          certs={certById} edit={setSite} inspect={setCertFocus} saved={refresh}
+          create={(domain) => setSite({ ...blankSite(), name: domain, domains: [domain] })} />
+      ) : tab === 'upstreams' ? (
         <Upstreams embedded />
       ) : tab === 'access' ? (
+        <>
+          <div className="tabs-line">
+            <Segments value={accessView} onChange={setAccessView} items={[['shared', '策略组'], ['separate', '站点独立规则']]} />
+          </div>
+          {accessView === 'shared' ? <AccessPolicies policies={data?.policies || []} services={services} reload={refresh} /> : (
         <Panel title="Nginx IP 黑白名单" flush>
           <div className="panel-toolbar">
             <span className="hint">选择服务配置 IPv4、IPv6 或 CIDR，保存规则后可立即下发并查看 Worker 回报。</span>
@@ -537,6 +563,8 @@ export default function Services() {
             },
           ]} />
         </Panel>
+          )}
+        </>
       ) : tab === 'sites' ? (
         <>
           <Panel title="服务清单" flush>
@@ -555,6 +583,12 @@ export default function Services() {
                 <option value="">全部 Worker</option>
                 {nodes.map((node) => <option key={node.id} value={node.id}>{node.name}</option>)}
               </select>
+              {policyFilter && <LinkButton onClick={() => {
+                setPolicyFilter('')
+                const params = new URLSearchParams(location.hash.split('?')[1])
+                params.delete('policy')
+                history.replaceState(null, '', '#services?' + params)
+              }}>{data?.policies.find((p) => p.id === policyFilter)?.name || '策略组'} · 清除筛选</LinkButton>}
               {upstreamFilter && <LinkButton onClick={() => {
                 setUpstreamFilter('')
                 const query = new URLSearchParams(location.hash.split('?')[1])
@@ -654,6 +688,7 @@ export default function Services() {
           nodes={nodes}
           upstreams={upstreams}
           certs={data?.certs || []}
+          policies={data?.policies || []}
           close={() => setSite(undefined)}
           saved={refresh}
         />
@@ -693,7 +728,9 @@ export default function Services() {
         />
       )}
       {publish && (
-        <PublishDialog nodes={nodes} preselected={[]} close={() => setPublish(false)} saved={refresh} />
+        <PublishDialog nodes={nodes}
+          preselected={policyFilter ? [...new Set(visibleServices.flatMap((service) => service.nodeIds || []))] : []}
+          close={() => setPublish(false)} saved={refresh} />
       )}
       {focused && <NodeSheet node={focused} sites={services} saved={reload} close={() => setFocus('')} />}
     </>

@@ -55,8 +55,8 @@ export default function Logs() {
     [range, setRange] = useState<number>(() => logRange(logLocation())),
     [limit, setLimit] = useState(() => logLocation().get('preset') === '5xx' ? 500 : 100),
     [status, setStatus] = useState(''),
-    [search, setSearch] = useState(''),
-    [filter, setFilter] = useState(''),
+    [search, setSearch] = useState(() => logLocation().get('q') || ''),
+    [filter, setFilter] = useState(() => logLocation().get('q') || ''),
     [preset, setPreset] = useState<QuickPreset>(() => logLocation().get('preset') === '5xx' ? '5xx' : 'all'),
     [viewMode, setViewMode] = useState<'table' | 'stream'>('table'),
     [tail, setTail] = useState(false),
@@ -75,8 +75,8 @@ export default function Logs() {
       setLimit(errorsOnly ? 500 : 100)
       setKind('access')
       setMachine('')
-      setSearch('')
-      setFilter('')
+      setSearch(query.get('q') || '')
+      setFilter(query.get('q') || '')
       setStatus('')
       setActive(undefined)
     }

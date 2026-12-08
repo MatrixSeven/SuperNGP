@@ -44,7 +44,15 @@ export interface NodeRow {
   requestsPerSecond?: number | null
   metrics?: Metric
 }
+export interface AccessPolicy {
+  id: string
+  name: string
+  mode: 'allow_only' | 'deny_only'
+  entries: { cidr: string; note?: string }[]
+  updatedAt?: string
+}
 export interface Route {
+  accessPolicyId?: string
   type?: 'proxy' | 'static'
   match?: 'prefix' | 'exact'
   proxyHost?: string
@@ -68,6 +76,7 @@ export interface IPAccess {
   trustedProxies?: string[]
 }
 export interface Site {
+  accessPolicyId?: string
   id: string
   name: string
   domains: string[]

@@ -39,6 +39,7 @@ func (s *Server) configRoutes() {
 	s.lifecycleRoutes()
 	s.route("PUT /api/services/{id}/ip-access", true, s.saveIPAccess)
 	s.upstreamRoutes()
+	s.accessPolicyRoutes()
 	s.route("GET /api/log-policy", true, func(http.ResponseWriter, *http.Request) (any, error) { return logPolicy(s.db) })
 	s.route("PUT /api/log-policy", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		var p protocol.LogPolicy
@@ -252,12 +253,16 @@ func resolveSnapshot(db queryer, node string, include func(protocol.Site) bool) 
 	}
 	ups := map[string]bool{}
 	certs := map[string]bool{}
+	policies := map[string]bool{}
 	for _, site := range sites {
 		if !site.Enabled || !include(site) {
 			continue
 		}
 		resolved, upstreams, err := resolveSite(db, site, node)
 		if err != nil {
+			return snap, err
+		}
+		if err := collectAccessPolicies(db, &snap, resolved, policies); err != nil {
 			return snap, err
 		}
 		snap.Sites = append(snap.Sites, resolved)

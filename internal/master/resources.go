@@ -112,6 +112,9 @@ func validateSiteDraft(db queryer, site protocol.Site) error {
 		}
 		resolved.Enabled = true
 		snap := protocol.Snapshot{Sites: []protocol.Site{resolved}, Upstreams: ups}
+		if err := collectAccessPolicies(db, &snap, resolved, make(map[string]bool)); err != nil {
+			return err
+		}
 		// Site editing may precede issuance. Publication checks the real key pair.
 		if resolved.CertificateID != "" {
 			snap.Certificates = []protocol.Certificate{{ID: resolved.CertificateID}}
@@ -220,6 +223,9 @@ func checkCapabilities(n Node, snap protocol.Snapshot) error {
 			if err := check(site.IPAccess.SourceHeader != "", protocol.IPRealCapability); err != nil {
 				return err
 			}
+		}
+		if len(site.AccessPolicyIDs()) > 0 && !slices.Contains(n.Capabilities, protocol.AccessControlCapability) {
+			return problem(409, "Worker %s 未报告 %s 能力，请升级 Worker 后发布服务 %s", n.Name, protocol.AccessControlCapability, site.Name)
 		}
 		if err := check(site.HTTP2, "http2"); err != nil {
 			return err

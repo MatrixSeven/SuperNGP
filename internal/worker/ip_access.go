@@ -107,12 +107,11 @@ func renderIPAccess(b *strings.Builder, policy *protocol.IPAccess, i int, domain
 	return http
 }
 
-func renderServerIPAccess(b *strings.Builder, policy *protocol.IPAccess, guard string) {
+func renderRealIP(b *strings.Builder, policy *protocol.IPAccess) {
 	for _, proxy := range policy.TrustedProxies {
 		fmt.Fprintf(b, "    set_real_ip_from %s;\n", proxy)
 	}
 	if policy.SourceHeader != "" {
 		fmt.Fprintf(b, "    real_ip_header %s;\n    real_ip_recursive on;\n", policy.SourceHeader)
 	}
-	fmt.Fprintf(b, "    if (%s) { return 403; }\n", guard)
 }
