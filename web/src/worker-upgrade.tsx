@@ -1,19 +1,19 @@
-import { useState } from 'react'
-import { Button, Message } from '@arco-design/web-react'
+import { useEffect, useState } from 'react'
+import { Button, Message, Popconfirm } from '@arco-design/web-react'
 import { IconArrowRight } from '@arco-design/web-react/icon'
-import { ident, request, time, useResource } from './api'
+import { ident, message, request, time, useResource } from './api'
 import { bytes } from './models'
 import type { NodeRow, Release } from './models'
-import { Chip, Details, ErrorBox, FormDialog, Panel, Refresh, Sheet } from './ui'
+import { Chip, Details, ErrorBox, Panel, Refresh, Sheet } from './ui'
 
-export const matchesWorker = (release: Release, node: NodeRow) =>
-  release.os === node.os && release.arch === node.arch
+import { availableUpgrade, compareVersion, displayVersion, matchesWorker, nodeRecovering, normalizeVersion } from './release-version'
+export { matchesWorker } from './release-version'
 
 export const upgradeActive = (node: NodeRow) =>
   node.upgradeStatus === 'pending' || node.upgradeStatus === 'downloading' || node.upgradeStatus === 'staged'
 
 export const hasUpgradePlatform = (node: NodeRow) =>
-  node.status !== 'retired' && !!node.os && !!node.arch
+  node.status !== 'retired' && !nodeRecovering(node) && !!node.os && !!node.arch
 
 export const scheduleUpgrade = (node: NodeRow, release: Release) =>
   request<NodeRow>('/nodes/' + ident(node.id) + '/update', 'POST', { release_id: release.id })
@@ -25,13 +25,13 @@ export function UpgradeStatus({ node }: { node: NodeRow }) {
     case 'failed': return <Chip tone="bad">升级失败</Chip>
     case 'staged': return <Chip tone="blue">等待新版启动回报</Chip>
     case 'downloading': return <Chip tone="blue">{node.status === 'online' ? '正在下载与校验' : '连接中断 · 等待恢复'}</Chip>
-    case 'pending': return <Chip tone="warn">{node.status === 'online' ? '已下发 · 等待回报' : '等待 机器 上线'}</Chip>
+    case 'pending': return <Chip tone="warn">{node.status === 'online' ? '已下发 · 等待回报' : '等待机器上线'}</Chip>
     default: return <Chip>暂无任务</Chip>
   }
 }
 
 export function UpgradeImpact() {
-  return <p className="note upgrade-impact">升级会切换 接入进程。健康的 Nginx 会继续用当前配置处理流量。日志、指标和配置操作要等 机器 恢复连接。</p>
+  return <p className="note upgrade-impact">升级会切换接入进程。健康的 Nginx 会继续用当前配置处理流量。日志、指标和配置操作要等机器恢复连接。</p>
 }
 
 export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
@@ -42,20 +42,46 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
   manage: () => void
 }) {
   const [tracking, setTracking] = useState(track || upgradeActive(node))
-  const [chosen, setChosen] = useState(node.upgradeStatus === 'failed' ? node.releaseId || '' : '')
-  const [pending, setPending] = useState<{ before?: string; result: NodeRow }>()
+  const [chosen, setChosen] = useState<string>()
+  const [result, setResult] = useState<NodeRow>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [settled, setSettled] = useState(false)
+  const live = useResource((signal) => tracking ? request<NodeRow>('/nodes/' + ident(node.id), 'GET', undefined, signal)
+    : Promise.resolve(undefined), [node.id, tracking, result?.upgradeAttempt], tracking && !settled ? 2000 : 0)
   const releases = useResource((signal) => tracking
-    ? Promise.resolve([])
+    ? Promise.resolve(undefined)
     : request<Release[]>('/releases', 'GET', undefined, signal), [tracking])
-  const current = pending && node.upgradeAttempt === pending.before ? pending.result : node
-  const options = (releases.data || []).filter((release) => matchesWorker(release, current) && release.version !== current.version)
-  const release = options.find((option) => option.id === chosen)
-
-  if (tracking) {
-    const transfer = current.upgradeTransfer
-    return (
-      <Sheet title={'升级回报 · ' + node.name} close={close}>
-        <Panel title="任务状态" tools={<><UpgradeStatus node={current} /><Refresh click={saved} /></>}>
+  const current = (live.data && (!result || live.data.upgradeAttempt === result.upgradeAttempt) ? live.data : result) || node
+  const transfer = current.upgradeTransfer
+  useEffect(() => {
+    if (!tracking || !live.data || (result && live.data.upgradeAttempt !== result.upgradeAttempt)) return
+    if (!upgradeActive(live.data)) setSettled(true)
+  }, [tracking, live.data, result])
+  const options = (releases.data || []).filter((release) => matchesWorker(release, current) &&
+    normalizeVersion(release.version) !== normalizeVersion(current.version))
+    .sort((a, b) => compareVersion(b.version, a.version) ?? 0)
+  const recommended = availableUpgrade(options, current)
+  const release = chosen !== undefined ? options.find((option) => option.id === chosen) : recommended
+  const direction = release ? compareVersion(release.version, current.version) : undefined
+  const disabled = !release || busy || upgradeActive(current) || !hasUpgradePlatform(current)
+  async function submit() {
+    if (disabled || !release) return
+    setBusy(true)
+    setError('')
+    try {
+      setResult(await scheduleUpgrade(current, release))
+      setSettled(false)
+      saved()
+      setTracking(true)
+      Message.success('任务已下发，等待机器回报')
+    } catch (err) { setError(message(err)) }
+    finally { setBusy(false) }
+  }
+  return <Sheet title={'程序版本 · ' + node.name} close={close}>
+  {tracking ? (
+      <>
+        <Panel title="任务状态" tools={<><UpgradeStatus node={current} /><Refresh click={() => { live.reload(); saved() }} /></>}>
           <Details items={[
             ['最近运行版本', current.version || '尚未上报'],
             ['任务目标版本', current.expectedVersion || '—'],
@@ -68,15 +94,15 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
             ['Nginx', current.nginxVersion || '尚未上报'],
             ['最近心跳', time(current.lastSeen)],
           ]} />
-          <ErrorBox error={current.upgradeError} />
+          <ErrorBox error={current.upgradeError || live.error} />
           {upgradeActive(current) && (
             <p className="hint">{current.status === 'offline'
-              ? '任务已保存，机器 重连后会继续。不必重复下发。'
-              : '下载期间 机器 继续发心跳。完成校验和正在执行的 HTTP-01 签发后切换，收到新版回报后标记为已升级。'}</p>
+              ? '任务已保存，机器重连后会继续。不必重复下发。'
+              : '下载期间机器继续发心跳。完成校验和正在执行的 HTTP-01 签发后切换，收到新版回报后标记为已升级。'}</p>
           )}
           {!upgradeActive(current) && hasUpgradePlatform(current) && (
             <Button onClick={() => {
-              setChosen(current.upgradeStatus === 'failed' ? current.releaseId || '' : '')
+              setChosen(current.upgradeStatus === 'failed' ? current.releaseId : undefined)
               setTracking(false)
             }}>
               {current.upgradeStatus === 'failed' ? '重试或改选版本' : '选择其他版本'}
@@ -84,25 +110,10 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
           )}
         </Panel>
         <UpgradeImpact />
-      </Sheet>
-    )
-  }
-
-  return (
-    <FormDialog
-      title={'升级 机器 · ' + node.name}
-      close={close}
-      ok={node.status === 'online' ? '确认下发' : '确认排队'}
-      disabled={!release || upgradeActive(node) || !hasUpgradePlatform(node)}
-      submit={async () => {
-        if (!release) return
-        const result = await scheduleUpgrade(node, release)
-        setPending({ before: node.upgradeAttempt, result })
-        saved()
-        setTracking(true)
-        Message.success('升级任务已保存，等待 机器 回报')
-      }}
-    >
+      </>
+  ) : (
+    <Panel>
+      <ErrorBox error={error} />
       <div className="upgrade-version-pair">
         <div>
           <small>当前版本</small>
@@ -111,7 +122,7 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
         <IconArrowRight aria-hidden="true" />
         <div>
           <small>目标版本</small>
-          <strong>{release?.version || '待选择'}</strong>
+          <strong>{release ? displayVersion(release.version) : '待选择'}</strong>
         </div>
       </div>
       <ErrorBox error={releases.error} />
@@ -120,10 +131,13 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
           <legend>可选版本 <span>{node.os} / {node.arch}</span></legend>
           <div className="upgrade-choice-list">
             {options.map((option) => (
-              <label key={option.id} className={'upgrade-choice' + (chosen === option.id ? ' selected' : '')}>
-                <input type="radio" name="worker-target-release" checked={chosen === option.id}
+              <label key={option.id} className={'upgrade-choice' + (release?.id === option.id ? ' selected' : '')}>
+                <input type="radio" name="worker-target-release" checked={release?.id === option.id}
                   onChange={() => setChosen(option.id)} />
-                <b>{option.version}</b>
+                <b>{displayVersion(option.version)}</b>
+                <Chip tone={(compareVersion(option.version, current.version) ?? 0) < 0 ? 'warn' : 'blue'}>
+                  {compareVersion(option.version, current.version) === 1 ? '升级 ↑' : compareVersion(option.version, current.version) === -1 ? '回退 ↓' : '切换版本'}
+                </Chip>
                 <small>{bytes(option.size)}</small>
               </label>
             ))}
@@ -132,7 +146,7 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
       )}
       <p className="hint">匹配到基线时优先下载差分包，其他情况使用完整包。</p>
       {!options.length && releases.loading && <p className="hint">正在读取版本包…</p>}
-      {node.status !== 'online' && <p className="hint">机器 当前离线，重连后开始处理此任务。</p>}
+      {node.status !== 'online' && <p className="hint">机器当前离线，重连后开始处理此任务。</p>}
       {!options.length && !releases.loading && (
         <div className="actions">
           <span className="hint">没有可切换的兼容版本。</span>
@@ -140,6 +154,16 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
         </div>
       )}
       <UpgradeImpact />
-    </FormDialog>
-  )
+      <div className="actions">
+        {direction === -1
+          ? <Popconfirm title={'确认回退到 ' + displayVersion(release!.version) + '？'} onOk={submit}>
+              <Button status="warning" disabled={disabled} loading={busy}>确认回退</Button>
+            </Popconfirm>
+          : <Button type="primary" disabled={disabled} loading={busy} onClick={submit}>
+              {node.status === 'online' ? '确认下发' : '确认排队'}
+            </Button>}
+      </div>
+    </Panel>
+  )}
+  </Sheet>
 }

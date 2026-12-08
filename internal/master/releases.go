@@ -46,6 +46,14 @@ func releaseKey(tx *sql.Tx) (signingKey, error) {
 
 var versionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$`)
 
+func normalizeVersion(version string) string {
+	version = strings.TrimSpace(version)
+	if len(version) > 0 && (version[0] == 'v' || version[0] == 'V') {
+		return version[1:]
+	}
+	return version
+}
+
 func (s *Server) releaseRoutes() {
 	s.conditionalRoute("GET /api/releases", func(http.ResponseWriter, *http.Request) (any, error) {
 		releases, err := list[protocol.Release](s.db, "release")
@@ -63,8 +71,8 @@ func (s *Server) uploadRelease(w http.ResponseWriter, r *http.Request) (any, err
 		return nil, problem(400, "无效上传或超过 128 MiB")
 	}
 	defer r.MultipartForm.RemoveAll()
-	rel := protocol.Release{ID: id(), Version: r.FormValue("version"), OS: r.FormValue("os"), Arch: r.FormValue("arch")}
-	if !versionPattern.MatchString(rel.Version) || (rel.OS != "linux" && rel.OS != "windows") || (rel.Arch != "amd64" && rel.Arch != "arm64") {
+	rel := protocol.Release{ID: id(), Version: strings.TrimSpace(r.FormValue("version"))}
+	if !versionPattern.MatchString(rel.Version) || normalizeVersion(rel.Version) == "" {
 		return nil, problem(400, "版本或目标平台无效")
 	}
 	src, _, err := r.FormFile("file")
@@ -105,7 +113,11 @@ func (s *Server) uploadRelease(w http.ResponseWriter, r *http.Request) (any, err
 	for _, kv := range info.Settings {
 		settings[kv.Key] = kv.Value
 	}
-	if settings["GOOS"] != rel.OS || settings["GOARCH"] != rel.Arch {
+	rel.OS, rel.Arch = settings["GOOS"], settings["GOARCH"]
+	if (rel.OS != "linux" && rel.OS != "windows") || (rel.Arch != "amd64" && rel.Arch != "arm64") {
+		return nil, problem(400, "发布包的平台不受支持")
+	}
+	if (r.FormValue("os") != "" && r.FormValue("os") != rel.OS) || (r.FormValue("arch") != "" && r.FormValue("arch") != rel.Arch) {
 		return nil, problem(400, "二进制平台与发布目标不一致")
 	}
 	rel.SHA256 = hex.EncodeToString(digest.Sum(nil))
@@ -119,13 +131,14 @@ func (s *Server) uploadRelease(w http.ResponseWriter, r *http.Request) (any, err
 		if e != nil {
 			return e
 		}
+		version := normalizeVersion(rel.Version)
 		for _, old := range rs {
-			if rel.OS == old.OS && rel.Arch == old.Arch && rel.Version == old.Version {
+			if rel.OS == old.OS && rel.Arch == old.Arch && version == normalizeVersion(old.Version) {
 				return problem(409, "此平台与版本已经发布")
 			}
 		}
-		if slices.ContainsFunc(rs, func(old protocol.Release) bool { return old.Version == rel.Version }) &&
-			!slices.Contains(recentReleaseVersions(rs), rel.Version) {
+		if slices.ContainsFunc(rs, func(old protocol.Release) bool { return normalizeVersion(old.Version) == version }) &&
+			!slices.Contains(recentReleaseVersions(rs), version) {
 			return problem(409, "此版本已退出最近两个发布版本")
 		}
 		k, e := releaseKey(tx)
@@ -174,19 +187,20 @@ func (s *Server) targetRelease(_ http.ResponseWriter, r *http.Request) (any, err
 		if rel.OS != n.OS || rel.Arch != n.Arch {
 			return problem(409, "Worker 平台不匹配")
 		}
+		version := normalizeVersion(n.Version)
+		if version != "" && version == normalizeVersion(rel.Version) {
+			return problem(409, "节点已运行版本 %s，无需重复升级", strings.TrimSpace(n.Version))
+		}
 		releases, e := list[protocol.Release](tx, "release")
 		if e != nil {
 			return e
 		}
-		if !slices.Contains(recentReleaseVersions(releases), rel.Version) {
+		if !slices.Contains(recentReleaseVersions(releases), normalizeVersion(rel.Version)) {
 			return problem(409, "请选择最近两个已发布的 Worker 版本")
 		}
 		n.ReleaseID, n.ExpectedVersion, n.UpgradeStatus, n.UpgradeError = rel.ID, rel.Version, "pending", ""
 		n.UpgradeTransfer = nil
 		n.UpgradeAttempt = id()
-		if n.Version == rel.Version {
-			n.UpgradeStatus = "current"
-		}
 		result = n
 		return put(tx, "node", node, n)
 	})

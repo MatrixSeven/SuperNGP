@@ -396,7 +396,7 @@ h3 {
   color: #637582;
   background: var(--surface-subtle);
 }
-.table-wrap .arco-table-th,
+.table-wrap .arco-table-th, .table-wrap .arco-table-th-item { white-space: nowrap; }
 .table-wrap .arco-table-td {
   white-space: normal;
   overflow-wrap: anywhere;
@@ -430,8 +430,11 @@ h3 {
   text-decoration: underline;
 }
 .chip {
-  display: inline-flex;
-  align-items: center;
+  display: inline-block;
+  max-width: min(170px, 100%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
   white-space: nowrap;
   padding: 2px 7px;
   border-radius: 4px;
@@ -447,9 +450,11 @@ h3 {
 .chip.blue { background: var(--info-bg); color: var(--info); }
 .chip:is(.good, .bad, .warn)::before {
   content: '';
+  display: inline-block;
   width: 6px;
   height: 6px;
-  flex: none;
+  margin-inline-end: 5px;
+  vertical-align: 1px;
   border-radius: 50%;
   background: currentColor;
 }

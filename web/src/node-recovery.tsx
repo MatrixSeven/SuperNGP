@@ -45,7 +45,7 @@ export function RecoveryPanel({ node, saved }: { node: RecoveryNode; saved: () =
           ['备份中的发布目标', version(info.backupDesired)],
           ['备份快照中的站点', info.backupServices?.join('、') || '空配置'],
           [
-            '机器 回报的运行 / 尝试版本',
+            '机器回报的运行 / 尝试版本',
             info.observedAt
               ? version(info.reportedApplied) + ' / ' + version(info.reportedAttempted)
               : '等待回报',
@@ -73,7 +73,7 @@ export function RecoveryPanel({ node, saved }: { node: RecoveryNode; saved: () =
           )}
           {info.state !== 'revoked' && (
             <Button status="danger" onClick={() => setAction('revoke')}>
-              撤销此 机器 凭据
+              撤销此机器凭据
             </Button>
           )}
         </div>
@@ -98,7 +98,7 @@ export function RecoveryPanel({ node, saved }: { node: RecoveryNode; saved: () =
             })
             setAction('')
             saved()
-            Message.success('已创建恢复版本，等待 机器 校验并重载')
+            Message.success('已创建恢复版本，等待机器校验并重载')
           }}
         >
           <p>
@@ -113,7 +113,7 @@ export function RecoveryPanel({ node, saved }: { node: RecoveryNode; saved: () =
           {!info.durableWatermark && (
             <Field
               label="本机核验过的最高修订号"
-              hint="旧 机器 未持久记录失败的尝试。请核对本地运行记录；无法确定上界时先升级 机器。"
+              hint="旧机器未持久记录失败的尝试。请核对本地运行记录；无法确定上界时先升级机器。"
             >
               <input
                 type="number"

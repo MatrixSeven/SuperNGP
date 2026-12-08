@@ -143,12 +143,15 @@ function Editor({ current, close, saved }: { current: Settings; close: () => voi
     </FormDialog>
   )
 }
+import { useHashRoute } from './router'
+
 export default function SettingsPage() {
   const [retry, setRetry] = useState<Delivery>(),
     [edit, setEdit] = useState(false),
     [testing, setTesting] = useState(''),
-    [testError, setTestError] = useState(''),
-    [tab, setTab] = useState<'events' | 'deliveries'>('events')
+    [testError, setTestError] = useState('')
+  const { params, setParams } = useHashRoute()
+  const tab = params.get('tab') === 'deliveries' ? 'deliveries' : 'events'
   const { data, error, loading, reload } = useResource(
     async (s) => {
       const [settings, events, deliveries] = await Promise.all([
@@ -173,7 +176,7 @@ export default function SettingsPage() {
       setTestError(message(e))
     } finally {
       setTesting('')
-      setTab('deliveries')
+      setParams({ tab: 'deliveries' })
       reload()
     }
   }
@@ -205,7 +208,7 @@ export default function SettingsPage() {
             ['通知状态', data ? (data.settings.enabled ? '启用' : '暂停') : '—'],
             ['Bark', channel(data?.settings.barkConfigured)],
             ['通用 Webhook', channel(data?.settings.webhookConfigured)],
-            ['告警事件', '证书到期、TLS 检查异常、签发或续期失败、配置部署失败、机器 离线'],
+            ['告警事件', '证书到期、TLS 检查异常、签发或续期失败、配置部署失败、机器离线'],
           ]}
         />
         <div className="actions gap-top">
@@ -230,7 +233,7 @@ export default function SettingsPage() {
         tools={
           <Segments
             value={tab}
-            onChange={setTab}
+            onChange={(tab) => setParams({ tab })}
             items={[
               ['events', '事件'],
               ['deliveries', '渠道投递'],

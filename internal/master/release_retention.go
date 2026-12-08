@@ -15,9 +15,10 @@ func recentReleaseVersions(releases []protocol.Release) []string {
 	seen := make(map[string]bool)
 	var versions []string
 	for _, release := range releases {
-		if !seen[release.Version] {
-			seen[release.Version] = true
-			versions = append(versions, release.Version)
+		version := normalizeVersion(release.Version)
+		if !seen[version] {
+			seen[version] = true
+			versions = append(versions, version)
 		}
 	}
 	return versions[max(0, len(versions)-releaseVersionLimit):]
@@ -28,7 +29,7 @@ func releaseCatalog(releases []protocol.Release) []protocol.Release {
 	out := make([]protocol.Release, 0)
 	for _, version := range slices.Backward(versions) {
 		for _, release := range releases {
-			if release.Version == version {
+			if normalizeVersion(release.Version) == version {
 				out = append(out, release)
 			}
 		}
@@ -41,7 +42,7 @@ func retireStaleReleases(tx *sql.Tx, releases []protocol.Release) ([]string, err
 	var removed []string
 	var nodes []Node
 	for _, release := range releases {
-		if slices.Contains(recent, release.Version) {
+		if slices.Contains(recent, normalizeVersion(release.Version)) {
 			continue
 		}
 		if nodes == nil {

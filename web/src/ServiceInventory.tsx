@@ -1,13 +1,12 @@
 import { useState } from 'react'
 import { Button } from '@arco-design/web-react'
 import { fmt } from './api'
-import type { Cert, NodeRow, Report, Site } from './models'
+import type { Cert, NodeRow, Report, Site, Upstream } from './models'
 import { useDeploymentSummaries } from './ServiceDeployments'
-import type { DeploymentSummary, useServiceDeployments } from './ServiceDeployments'
+import type { DeploymentSummary } from './ServiceDeployments'
 import { certificateDates, certificateHealth, routeFlags, siteStatus } from './service-health'
-import { Chip, DomainActions, Grid, LinkButton } from './ui'
-
-type DeploymentResource = ReturnType<typeof useServiceDeployments>
+import { Chip, DomainActions, Grid, LinkButton, RowMenu } from './ui'
+import { routeURL } from './router'
 
 function SyncCell({ site, nodes, deployments = [] }: { site: Site; nodes: NodeRow[]; deployments?: DeploymentSummary[] }) {
   const base = siteStatus(site, nodes)
@@ -32,39 +31,40 @@ function referenceURL(site: Site, domain: string) {
 }
 
 export default function ServiceInventory({
-  services, nodes, reports, certificates, plans, current, deployments, select, edit, manage, issue, inspect, switchCertificate,
+  services, nodes, reports, certificates, upstreams, plans, select, inspect, inspectNode,
 }: {
   services: Site[]; nodes: NodeRow[]; reports: Report[];
-  certificates: Map<string, Cert>; plans: Map<string, Cert>;
-  current?: string; deployments: DeploymentResource;
-  select: (id: string) => void; edit: (site: Site) => void; manage: (site: Site) => void;
-  issue: (site: Site) => void; inspect: (id: string) => void; switchCertificate: (site: Site) => void;
+  certificates: Map<string, Cert>; upstreams: Upstream[]; plans: Map<string, Cert>;
+  select: (site: Site, tab?: 'overview' | 'routes' | 'edit' | 'deploy', action?: 'issue' | 'switch') => void
+  inspect: (id: string) => void
+  inspectNode: (id: string) => void
 }) {
   const [page, setPage] = useState(0)
   const pageSize = 15
   const lastPage = Math.max(0, Math.ceil(services.length / pageSize) - 1)
   const active = Math.min(page, lastPage)
   const visible = services.slice(active * pageSize, (active + 1) * pageSize)
-  const summary = useDeploymentSummaries(visible.filter((site) => current !== site.id).map((site) => site.id))
+  const summary = useDeploymentSummaries(visible.map((site) => site.id))
   const reportMap = new Map(reports.map((item) => [item.id, item]))
   const targets = (site: Site) => nodes.filter((node) => site.nodeIds?.includes(node.id))
 
   return <>
   <Grid rows={visible} rowKey={(site) => site.id} className="service-inventory" empty="暂无匹配的服务" paginate={false} columns={[
-    { title: '服务 / 域名', cell: (site) => (
-      <div className={'inventory-site' + (site.id === current ? ' selected' : '')}>
-        <LinkButton onClick={() => select(site.id)}>{site.name}</LinkButton>
-        <div className="subline">
-          {site.domains.map((domain, index) => index === 0
-            ? <DomainActions key={domain} domain={domain} href={referenceURL(site, domain)} />
-            : <span key={domain} className="inventory-domain">{domain}</span>)}
+    { title: '服务 / 域名', width: '22%', cell: (site) => (
+      <div className="inventory-site">
+        <LinkButton onClick={() => select(site)}>{site.name}</LinkButton>
+        <div className="inventory-primary-domain" title={site.domains.join('、')}>
+          {site.domains[0] && <DomainActions domain={site.domains[0]} href={referenceURL(site, site.domains[0])} />}
+          {site.domains.length > 1 && <Chip>+{site.domains.length - 1}</Chip>}
         </div>
       </div>
     ) },
-    { title: '运行与同步态', cell: (site) => <SyncCell site={site} nodes={targets(site)}
-      deployments={site.id === current ? deployments.data?.deployments : summary.data?.get(site.id)} /> },
-    { title: '协议与路由', cell: (site) => (
-      <div className="inventory-protocol">
+    { title: '运行与同步态', width: '11%', cell: (site) => <SyncCell site={site} nodes={targets(site)}
+      deployments={summary.data?.get(site.id)} /> },
+    { title: '协议与路由', width: '19%', cell: (site) => {
+      const route = site.routes.find((r) => r.path === '/' && r.match !== 'exact') || site.routes[0]
+      const upstream = upstreams.find((entry) => entry.id === route?.upstreamId)
+      return <div className="inventory-protocol">
         <div className="inline-badges">
           {!!site.httpPort && <Chip>HTTP {site.httpPort}</Chip>}
           {!!site.httpsPort && <Chip tone="blue">HTTPS {site.httpsPort}</Chip>}
@@ -72,18 +72,22 @@ export default function ServiceInventory({
           {site.ipv6 && <Chip tone="blue">双栈</Chip>}
         </div>
         <div className="inline-badges">
-          {site.routes.slice(0, 2).map((route, i) => <Chip key={route.path + i}>{[route.path, ...routeFlags(route)].join(' · ')}</Chip>)}
-          {site.routes.length > 2 && <span className="hint">+{site.routes.length - 2} 条</span>}
+          {route && <span className="route-chip" title={[route.path, ...routeFlags(route)].join(' · ')}>
+            <Chip>{[route.path, ...routeFlags(route)].join(' · ')}</Chip>
+          </span>}
+          {upstream && <a className="entry-clip link-button" title={upstream.name}
+            href={routeURL('services', { tab: 'upstreams', q: upstream.name })}>{upstream.name}</a>}
+          {site.routes.length > 1 && <span className="hint" title={site.routes.map((r) => r.path).join('、')}>+{site.routes.length - 1}</span>}
         </div>
       </div>
-    ) },
-    { title: '证书健康', cell: (site) => {
+    } },
+    { title: '证书健康', width: '12%', cell: (site) => {
       const cert = certificates.get(site.certificateId || '') || plans.get(site.id)
       const health = certificateHealth(site, cert)
       const badge = <Chip tone={health.tone}>{health.label}</Chip>
       return cert ? <span title={certificateDates(cert)}><LinkButton onClick={() => inspect(cert.id)}>{badge}</LinkButton></span> : badge
     } },
-    { title: '近 1 小时流量', cell: (site) => {
+    { title: '近 1 小时流量', width: '13%', cell: (site) => {
       const report = reportMap.get(site.id)
       if (!report?.requests) return <span className="hint">暂无流量</span>
       const error = (report.errors4xx + report.errors5xx) * 100 / report.requests
@@ -94,23 +98,26 @@ export default function ServiceInventory({
         </Chip></div>
       </div>
     } },
-    { title: '目标 机器', cell: (site) => {
+    { title: '目标机器', width: '11%', cell: (site) => {
       const workers = targets(site)
-      return workers.length ? <div className="inventory-targets">
-        {workers.slice(0, 2).map((node) => <span key={node.id} className="target-worker" title={node.name}><i className={'status-pin ' + (node.status === 'online' ? 'good' : node.status === 'offline' ? 'bad' : 'warn')} />{node.name}</span>)}
-        {workers.length > 2 && <span title={workers.slice(2).map((node) => node.name).join('、')}>+{workers.length - 2}</span>}
+      const node = workers[0]
+      return node ? <div className="inventory-targets" title={workers.map((n) => n.name).join('、')}>
+        <button type="button" className="target-worker" onClick={() => inspectNode(node.id)}>
+          <i className={'status-pin ' + (node.status === 'online' ? 'good' : node.status === 'offline' ? 'bad' : 'warn')} />{node.name}
+        </button>
+        {workers.length > 1 && <RowMenu items={workers.slice(1).map((n) => ({ label: n.name, run: () => inspectNode(n.id) }))} />}
       </div> : <span className="hint">未分配</span>
     } },
-    { title: '操作', cell: (site) => {
+    { title: '操作', width: 140, cell: (site) => {
       const cert = certificates.get(site.certificateId || '')
       const plan = plans.get(site.id)
-      return <div className="actions inventory-actions">
-        <LinkButton onClick={() => edit(site)}>编辑</LinkButton>
-        {site.httpsPort > 0 && <LinkButton onClick={() => switchCertificate(site)}>切换证书</LinkButton>}
-        <LinkButton onClick={() => issue(site)}>
-          {plan?.autoPublish === 'pending' ? '签发进度' : cert ? '证书续签' : '申请证书'}
-        </LinkButton>
-        <LinkButton onClick={() => manage(site)}>部署与下线</LinkButton>
+      return <div className="row-actions">
+        <LinkButton onClick={() => select(site, 'edit')}>编辑</LinkButton>
+        <RowMenu items={[
+          { label: '部署与下线', run: () => select(site, 'deploy') },
+          ...(site.httpsPort ? [{ label: '切换证书', run: () => select(site, 'routes', 'switch') }] : []),
+          { label: plan?.autoPublish === 'pending' ? '签发进度' : cert ? '证书续签' : '申请证书', run: () => select(site, 'routes', 'issue') },
+        ]} />
       </div>
     } },
   ]} />

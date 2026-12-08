@@ -1,439 +1,50 @@
-import { useEffect, useState } from 'react'
-import { Button, Message } from '@arco-design/web-react'
+import { useState } from 'react'
+import { Button } from '@arco-design/web-react'
 import { IconPlus } from '@arco-design/web-react/icon'
-import { ident, message, request, useResource } from './api'
-import { Chip, ErrorBox, Field, FormDialog, Grid, Heading, LinkButton, Panel, Refresh, Segments } from './ui'
+import { request, useResource } from './api'
+import { Chip, ErrorBox, Grid, Heading, LinkButton, Panel, Refresh, Segments } from './ui'
 import { blankSite } from './models'
 import type { AccessPolicy, Cert, HostReport, NodeRow, Report, Site, Upstream } from './models'
-import { NodeChecks, NodeSheet, PublishDialog, Revisions } from './node-ui'
-import { usable } from './upstream-editor'
-import { RouteEditor } from './route-editor'
-import { canReissue, certificateBusy, ReissueCertificate, ServiceCertificate } from './acme-form'
+import { NodeSheet } from './NodeSheet'
+import { PublishDialog } from './node-dialogs'
+import SiteForm from './SiteForm'
+import ServiceDetail, { type ServiceDetailTab } from './ServiceDetail'
+import PublishCenter from './PublishCenter'
+import { routeURL, useHashRoute } from './router'
 import { CertSheet } from './Certificates'
-import CertificateSwitch from './CertificateSwitch'
-import ServiceDeployments, { useServiceDeployments } from './ServiceDeployments'
-import ServiceWorkspace from './ServiceWorkspace'
 import ServiceInventory from './ServiceInventory'
-import { ServiceIPAccess } from './service-ip-access'
 import Upstreams from './Upstreams'
 import DomainEntries from './DomainEntries'
 import { matchesRouteKind } from './domains'
 import type { RouteKindFilter } from './domains'
-import AccessPolicies, { PolicySelect, referencesPolicy } from './AccessPolicies'
+import AccessPolicies, { referencesPolicy } from './AccessPolicies'
 
 type ServiceTab = 'domains' | 'sites' | 'upstreams' | 'access' | 'publish'
 type SiteFilter = 'all' | 'enabled' | 'disabled' | 'unassigned'
 
-function resolveServiceTab(): ServiceTab {
-  const [route, qs] = location.hash.slice(1).split('?')
-  if (route === 'upstreams') return 'upstreams'
-  const params = new URLSearchParams(qs)
-  const tab = params.get('tab')
-  if (tab === 'upstreams' || tab === 'access' || tab === 'publish' || tab === 'sites' || tab === 'domains') return tab
-  return ['q', 'site', 'upstream', 'worker', 'policy'].some((key) => params.has(key)) ? 'sites' : 'domains'
-}
-
-function SiteForm({
-  initial,
-  nodes,
-  upstreams,
-  certs,
-  policies,
-  close,
-  saved,
-}: {
-  initial: Site
-  nodes: NodeRow[]
-  upstreams: Upstream[]
-  certs: Cert[]
-  policies: AccessPolicy[]
-  close: () => void
-  saved: () => void
-}) {
-  const [site, setSite] = useState(() => ({
-    ...initial, maxBodyMiB: initial.maxBodyMiB || (initial.localIngress || initial.managedIngress ? 0 : 1),
-  })),
-    [domains, setDomains] = useState(initial.domains.join('\n')),
-    [publishNow, setPublishNow] = useState(false),
-    [listener, setListener] = useState<'http' | 'https'>(initial.httpsPort ? 'https' : 'http')
-  function field<K extends keyof Site>(key: K, v: Site[K]) {
-    setSite((p) => ({ ...p, [key]: v }))
-  }
-  const targets = site.nodeIds || []
-  const custom = !!(site.localIngress || site.managedIngress)
-  const needs = [
-    ...(site.localIngress ? ['local-ingress-profile'] : []),
-    ...(site.managedIngress ? ['managed-ingress'] : []),
-    ...(site.http2 ? ['http2'] : []),
-    ...(site.accessPolicyId || site.routes.some((route) => route.accessPolicyId) ? ['access-control'] : []),
-    ...(site.ipv6 ? ['ipv6'] : []),
-    ...(site.hsts ||
-    site.maxBodyMiB === -1 ||
-    (site.redirectHttps && site.redirectHttpsStatus === 301) ||
-    site.routes.some((r) => r.cacheStatic)
-      ? ['site-http-policy']
-      : []),
-    ...((site.maxBodyMiB ?? 1) > 1 ? ['site-body-size'] : []),
-    ...(site.routes.some((r) => r.type === 'static') ? ['static'] : []),
-    ...(site.routes.some((r) => r.sse) ? ['sse'] : []),
-  ]
-  const missing = nodes.filter(
-    (n) => targets.includes(n.id) && needs.some((key) => !n.capabilities?.includes(key)),
-  )
-  const hasAdvanced = !!(
-    site.ipv6 ||
-    site.hsts ||
-    site.http2 ||
-    site.redirectHttps ||
-    (site.maxBodyMiB && site.maxBodyMiB !== 1)
-  )
-  return (
-    <FormDialog
-      drawer
-      title={site.id ? '编辑服务' : '新建服务'}
-      close={close}
-      ok={publishNow && targets.length ? '保存并立即发布' : '保存草稿'}
-      submit={async () => {
-        const payload = {
-          ...site,
-          domains: domains
-            .trim()
-            .split(/[\s,，]+/)
-            .filter(Boolean),
-        }
-        if (!payload.domains.length || !site.routes.length && !site.managedIngress) throw Error('请至少添加一个域名和一条路由')
-        if (site.managedIngress && (
-          site.httpPort > 0 && !site.managedIngress.http?.trim() ||
-          site.httpsPort > 0 && !site.managedIngress.https?.trim()
-        )) throw Error('请填写已启用的监听对应的 Nginx 配置')
-        for (const r of site.routes) {
-          if (r.upstreamId && !upstreams.some((u) => u.id === r.upstreamId && usable(u, targets)))
-            throw Error(r.path + ' 的上游组未覆盖所选 机器')
-          if (r.type === 'static' && !r.path.endsWith('/')) throw Error('静态目录路径前缀应以 / 结尾')
-        }
-        await request('/services' + (site.id ? '/' + ident(site.id) : ''), site.id ? 'PUT' : 'POST', payload)
-        if (publishNow && targets.length) {
-          await request('/publish', 'POST', { nodeIds: targets })
-          Message.success('服务已保存并下发发布版本，请查看节点生效状态')
-        } else {
-          Message.success('服务草稿已保存（需发布后在 机器 生效）')
-        }
-        saved()
-        close()
-      }}
-    >
-      <section className="form-section">
-        <div className="form-section-head">
-          <h3>1. 基础信息与域名</h3>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={site.enabled}
-              onChange={(e) => field('enabled', e.target.checked)}
-            />
-            启用服务
-          </label>
-        </div>
-        <div className="form-grid">
-          <Field label="服务名称">
-            <input
-              required
-              placeholder="例如 官网主站"
-              value={site.name}
-              onChange={(e) => field('name', e.target.value)}
-            />
-          </Field>
-          <Field label="绑定域名" hint="多个域名用空格、逗号或换行分开">
-            <textarea
-              required
-              rows={2}
-              value={domains}
-              onChange={(e) => setDomains(e.target.value)}
-              placeholder="app.example.com"
-            />
-          </Field>
-        </div>
-      </section>
-
-      <section className="form-section">
-        <div className="form-section-head">
-          <h3>2. 目标 机器（可多选）</h3>
-          <small className="hint">已选 {targets.length} 台</small>
-        </div>
-        <NodeChecks nodes={nodes} value={targets} change={(v) => field('nodeIds', v)} />
-      </section>
-
-      <section className="form-section">
-        <div className="form-section-head">
-          <h3>3. 路由规则</h3>
-          {!custom && <div className="actions"><Button size="small" onClick={() => setSite({
-            ...site, hsts: false, redirectHttps: false, maxBodyMiB: 0,
-            managedIngress: {
-              http: '', https: '',
-            },
-          })}>使用自定义配置</Button><Button
-            size="small"
-            icon={<IconPlus />}
-            onClick={() =>
-              field('routes', [...site.routes, { path: '/', target: '', webSocket: false, timeoutSeconds: 60 }])
-            }
-          >
-            添加路由
-          </Button></div>}
-        </div>
-        {!custom && (site.ipAccess && site.ipAccess.mode !== 'off' ? (
-          <p className="hint">此站点启用了独立 IP 规则。关闭后可改用共享站点策略，单条路径仍可选择覆盖策略。</p>
-        ) : <PolicySelect value={site.accessPolicyId} policies={policies} onChange={(id) => field('accessPolicyId', id || undefined)} />)}
-        {missing.length > 0 && (
-          <p className="note">
-            {missing
-              .map(
-                (n) =>
-                  n.name + '（缺少 ' + needs.filter((key) => !n.capabilities?.includes(key)).join('、') + '）',
-              )
-              .join('；')}
-            。可先保存草稿，发布前请升级或接入支持这些功能的 机器。
-          </p>
-        )}
-        {site.localIngress && <p className="note">
-          路由由目标 机器 上的 {site.localIngress} 配置管理。这里可更新域名、端口和证书。
-        </p>}
-        {site.managedIngress && <div className="form-block stack">
-          <div className="actions">
-            <Segments value={listener} onChange={setListener} items={[['http', 'HTTP 配置'], ['https', 'HTTPS 配置']]} />
-            {!initial.managedIngress && <LinkButton onClick={() => setSite({
-              ...site, managedIngress: undefined, hsts: initial.hsts, redirectHttps: initial.redirectHttps,
-              maxBodyMiB: initial.maxBodyMiB || 1,
-            })}>返回常规路由</LinkButton>}
-          </div>
-          <Field label={listener === 'https' ? 'HTTPS 自定义 Nginx 配置' : 'HTTP 自定义 Nginx 配置'}
-            hint="编辑 server 内部指令。location 配置路径，proxy_set_header 配置代理请求头，client_max_body_size 配置上传上限。">
-            <textarea className="nginx-config-field" rows={18} spellCheck={false}
-              value={site.managedIngress[listener] || ''}
-              onChange={(e) => field('managedIngress', { ...site.managedIngress, [listener]: e.target.value })} />
-          </Field>
-          <p className="hint">域名、监听和证书在服务表单中配置。发布后由 机器 检查配置，再热加载。</p>
-        </div>}
-        {!custom && site.routes.map((r, i) => (
-          <RouteEditor
-            key={i}
-            route={r}
-            targetIds={targets}
-            nodes={nodes}
-            upstreams={upstreams}
-            policies={policies}
-            change={(v) =>
-              field(
-                'routes',
-                site.routes.map((old, j) => (j === i ? v : old)),
-              )
-            }
-            remove={
-              site.routes.length > 1
-                ? () =>
-                    field(
-                      'routes',
-                      site.routes.filter((_, j) => j !== i),
-                    )
-                : undefined
-            }
-          />
-        ))}
-      </section>
-
-      <section className="form-section">
-        <div className="form-section-head">
-          <h3>4. 监听端口与 TLS 证书</h3>
-        </div>
-        <div className="form-grid">
-          <Field label="HTTP 监听端口">
-            <input
-              type="number"
-              required
-              min={0}
-              max={65535}
-              value={site.httpPort}
-              onChange={(e) => field('httpPort', Number(e.target.value))}
-            />
-          </Field>
-          <Field label="HTTPS 监听端口" hint="0 表示仅使用 HTTP">
-            <input
-              type="number"
-              min={0}
-              max={65535}
-              required
-              value={site.httpsPort}
-              onChange={(e) =>
-                setSite({
-                  ...site,
-                  httpsPort: Number(e.target.value),
-                  http2: Number(e.target.value) > 0 && site.http2,
-                  hsts: Number(e.target.value) > 0 && site.hsts,
-                })
-              }
-            />
-          </Field>
-        </div>
-        <Field
-          label="TLS 证书"
-          hint="如需自动申请 Let's Encrypt 证书，可先以 HTTP 80 保存服务，再在列表点击「申请证书」一键签发并启用 HTTPS。"
-        >
-          <select
-            value={site.certificateId || ''}
-            required={site.httpsPort > 0}
-            onChange={(e) =>
-              setSite({
-                ...site,
-                certificateId: e.target.value,
-                http2: !!e.target.value && site.http2,
-                hsts: !!e.target.value && site.hsts,
-              })
-            }
-          >
-            <option value="">不绑定证书</option>
-            {certs.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </Field>
-      </section>
-
-      {!custom && <details className="form-section-collapse" open={hasAdvanced || undefined}>
-        <summary>5. 高级 HTTP 与安全策略（请求体上限、IPv6、跳转、HSTS、HTTP/2）</summary>
-        <div className="stack">
-          <div className="form-grid">
-            <div className="stack">
-              <Field label="请求体上限（MiB）" hint="默认 1 MiB，超限返回 HTTP 413。">
-                <input
-                  required
-                  type="number"
-                  min={1}
-                  max={1024}
-                  value={site.maxBodyMiB === -1 ? '' : site.maxBodyMiB || ''}
-                  disabled={site.maxBodyMiB === -1}
-                  placeholder={site.maxBodyMiB === -1 ? '不限大小' : undefined}
-                  onChange={(e) => field('maxBodyMiB', Number(e.target.value))}
-                />
-              </Field>
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={site.maxBodyMiB === -1}
-                  onChange={(e) => field('maxBodyMiB', e.target.checked ? -1 : 1)}
-                />
-                不限请求体大小
-              </label>
-            </div>
-            <Field label="入口地址族">
-              <select
-                value={site.ipv6 ? 'dual' : 'v4'}
-                onChange={(e) => field('ipv6', e.target.value === 'dual')}
-              >
-                <option value="v4">仅 IPv4</option>
-                <option value="dual">IPv4 + IPv6 双栈</option>
-              </select>
-            </Field>
-          </div>
-          <div className="checks">
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={site.redirectHttps}
-                onChange={(e) => field('redirectHttps', e.target.checked)}
-              />
-              HTTP 跳转 HTTPS
-            </label>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={!!site.hsts}
-                disabled={!site.httpsPort || !site.certificateId}
-                onChange={(e) => field('hsts', e.target.checked)}
-              />
-              启用 HSTS（含子域名与 preload）
-            </label>
-            <label className="check">
-              <input
-                type="checkbox"
-                disabled={!site.httpsPort || !site.certificateId}
-                checked={!!site.http2}
-                onChange={(e) => field('http2', e.target.checked)}
-              />
-              启用入站 HTTP/2
-            </label>
-          </div>
-          {site.redirectHttps && (
-            <Field label="HTTPS 跳转状态码">
-              <select
-                value={site.redirectHttpsStatus || 308}
-                onChange={(e) => field('redirectHttpsStatus', Number(e.target.value))}
-              >
-                <option value={308}>308 · 永久重定向，保留请求方法</option>
-                <option value={301}>301 · 永久重定向</option>
-              </select>
-            </Field>
-          )}
-        </div>
-      </details>}
-
-      {targets.length > 0 && (
-        <section className="form-section">
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={publishNow}
-              disabled={missing.length > 0}
-              onChange={(e) => setPublishNow(e.target.checked)}
-            />
-            <strong>保存后立即发布到已选的 {targets.length} 台 机器</strong>
-          </label>
-          <small className="hint">
-            不勾选则仅保存为草稿，稍后可在顶部「批量发布」或「配置发布」页统一校验与下发。
-          </small>
-        </section>
-      )}
-    </FormDialog>
-  )
-}
-
 export default function Services() {
-  const [tab, setTab] = useState<ServiceTab>(resolveServiceTab),
-    [accessView, setAccessView] = useState<'shared' | 'separate'>(() => new URLSearchParams(location.hash.split('?')[1]).get('view') === 'legacy' ? 'separate' : 'shared'),
-    [site, setSite] = useState<Site>(),
-    [issue, setIssue] = useState<Site>(),
-    [switchSite, setSwitchSite] = useState<Site>(),
-    [access, setAccess] = useState<Site>(),
-    [certFocus, setCertFocus] = useState(''),
-    [renewId, setRenewId] = useState(''),
-    [deployed, setDeployed] = useState(''),
-    [selection, setSelection] = useState(() => new URLSearchParams(location.hash.split('?')[1]).get('site') || ''),
-    [workerFilter, setWorkerFilter] = useState(() => new URLSearchParams(location.hash.split('?')[1]).get('worker') || ''),
-    [siteFilter, setSiteFilter] = useState<SiteFilter>('all'),
-    [kindFilter, setKindFilter] = useState<RouteKindFilter>('all'),
-    [policyFilter, setPolicyFilter] = useState(() => new URLSearchParams(location.hash.split('?')[1]).get('policy') || ''),
-    [upstreamFilter, setUpstreamFilter] = useState(
-      () => new URLSearchParams(location.hash.split('?')[1]).get('upstream') || '',
-    ),
-    [publish, setPublish] = useState(false),
-    [search, setSearch] = useState(() => new URLSearchParams(location.hash.split('?')[1]).get('q') || ''),
-    [focus, setFocus] = useState('')
-
-  useEffect(() => {
-    const sync = () => {
-      setTab(resolveServiceTab())
-      const qs = new URLSearchParams(location.hash.split('?')[1])
-      setUpstreamFilter(qs.get('upstream') || '')
-      setSearch(qs.get('q') || '')
-      setWorkerFilter(qs.get('worker') || '')
-      setPolicyFilter(qs.get('policy') || '')
-      if (qs.get('view') === 'legacy') setAccessView('separate')
-      setSelection(qs.get('site') || '')
-    }
-    window.addEventListener('hashchange', sync)
-    return () => window.removeEventListener('hashchange', sync)
-  }, [])
+  const { params, setParams } = useHashRoute()
+  const key = params.get('tab')
+  const tab = (key && ['domains', 'sites', 'upstreams', 'access', 'publish'].includes(key) ? key
+    : ['q', 'site', 'upstream', 'worker', 'policy'].some((k) => params.has(k)) ? 'sites' : 'domains') as ServiceTab
+  const accessView = params.get('view') === 'legacy' ? 'separate' : 'shared'
+  const selection = params.get('site') || ''
+  const workerFilter = params.get('worker') || ''
+  const policyFilter = params.get('policy') || ''
+  const upstreamFilter = params.get('upstream') || ''
+  const siteFilter = (params.get('state') || 'all') as SiteFilter
+  const kindFilter = (params.get('kind') || 'all') as RouteKindFilter
+  const search = params.get('q') || ''
+  const [site, setSite] = useState<Site>()
+  const [certFocus, setCertFocus] = useState('')
+  const [publish, setPublish] = useState(false)
+  const [publishTargets, setPublishTargets] = useState<string[]>([])
+  const [newDraft, setNewDraft] = useState<Site>()
+  const focus = params.get('focus') || ''
+  const openNode = (focus: string, nodeTab?: 'publish') => setParams({ focus, nodeTab })
+  const openSite = (site: Site, serviceTab: ServiceDetailTab = 'overview', certificateAction?: 'issue' | 'switch', serviceAction?: 'access') =>
+    setParams({ tab, site: site.id, serviceTab, certificateAction, serviceAction })
+  const startPublish = (ids: string[] = []) => { setPublishTargets(ids); setPublish(true) }
 
   const { data, error, loading, reload } = useResource(
     async (s) => {
@@ -445,7 +56,7 @@ export default function Services() {
       ])
       return { sites, groups, certs, policies }
     },
-    [tab],
+    [],
   )
   const workerState = useResource((signal) => request<NodeRow[]>('/nodes?view=summary', 'GET', undefined, signal), [], 20000)
   const reports = useResource<Report[]>(
@@ -462,13 +73,11 @@ export default function Services() {
     services = data?.sites || [],
     upstreams = data?.groups || [],
     filteredGroup = upstreams.find((u) => u.id === upstreamFilter),
-    focused = nodes.find((n) => n.id === focus),
-    selectedService = services.find((s) => s.id === deployed)
+    focused = workerState.data?.find((n) => n.id === focus)
   const certificates = data?.certs || []
   const certById = new Map(certificates.map((cert) => [cert.id, cert]))
   const plans = new Map(certificates.flatMap((cert) => cert.siteId ? [[cert.siteId, cert] as const] : []))
   const focusedCert = certById.get(certFocus)
-  const renew = certById.get(renewId)
 
   const failedNodes = nodes.filter((n) => n.applyError)
   const syncingNodes = nodes.filter((n) => !n.applyError && n.desiredRevision !== n.appliedRevision)
@@ -494,48 +103,19 @@ export default function Services() {
     }
     return true
   })
-  const current = visibleServices.find((s) => s.id === selection) || visibleServices[0]
-  const attached = certById.get(current?.certificateId || '')
-  const plan = plans.get(current?.id || '')
-  const deployment = useServiceDeployments(selectedService?.id || (tab === 'sites' ? current?.id : undefined) || '', 8000)
+  const current = services.find((s) => s.id === selection)
   const refresh = () => {
     reload()
     workerState.reload()
-    deployment.reload()
     if (tab === 'sites') reports.reload()
     if (tab === 'domains') hostReports.reload()
-  }
-
-  function selectService(id: string) {
-    setSelection(id)
-    const query = new URLSearchParams(location.hash.split('?')[1])
-    query.set('tab', 'sites')
-    query.set('site', id)
-    history.replaceState(null, '', '#services?' + query)
-  }
-
-  function openCertificateAction(service: Site) {
-    const linked = certById.get(service.certificateId || '')
-    const pending = plans.get(service.id)
-    if (pending?.autoPublish === 'pending') setCertFocus(pending.id)
-    else if (linked && certificateBusy(linked)) setCertFocus(linked.id)
-    else if (linked && canReissue(linked)) setRenewId(linked.id)
-    else setIssue(service)
-  }
-
-  async function editService(service: Site) {
-    try {
-      setSite(await request<Site>('/services/' + ident(service.id)))
-    } catch (err) {
-      Message.error(message(err))
-    }
   }
 
   return (
     <>
       <Heading title="流量与入口">
         {tab !== 'upstreams' && <Refresh click={refresh} loading={loading} />}
-        <Button onClick={() => setPublish(true)}>批量发布</Button>
+        <Button onClick={() => startPublish(policyFilter ? [...new Set(visibleServices.flatMap((s) => s.nodeIds || []))] : [])}>批量发布</Button>
         {tab === 'sites' && (
           <Button type="primary" icon={<IconPlus />} onClick={() => setSite(blankSite())}>
             新建服务
@@ -544,25 +124,31 @@ export default function Services() {
       </Heading>
       <ErrorBox error={error || workerState.error || (tab === 'domains' ? hostReports.error : tab === 'sites' ? reports.error : undefined)} />
 
+      {newDraft && <div role="status" className="health-banner warn">
+        <span>服务草稿「{newDraft.name}」已保存</span>
+        {!!newDraft.nodeIds?.length && <Button type="primary" onClick={() => startPublish(newDraft.nodeIds)}>立即发布 →</Button>}
+        <LinkButton onClick={() => setNewDraft(undefined)}>关闭</LinkButton>
+      </div>}
+
       {(failedNodes.length > 0 || syncingNodes.length > 0) && (
         <div className={'health-banner ' + (failedNodes.length ? 'bad' : 'warn')}>
           <span className="health-banner-title">
             <i className="pulse-dot" />
             {failedNodes.length
-              ? `${failedNodes.length} 台 机器 发布失败`
-              : `${syncingNodes.length} 台 机器 正在等待配置生效回报`}
+              ? `${failedNodes.length} 台机器发布失败`
+              : `${syncingNodes.length} 台机器正在等待配置生效回报`}
           </span>
           <span>
             {(failedNodes.length ? failedNodes : syncingNodes).map((n) => n.name).join('、')}
           </span>
-          <LinkButton onClick={() => setTab('publish')}>前往配置发布 →</LinkButton>
+          <LinkButton onClick={() => setParams({ tab: 'publish', site: undefined })}>前往配置发布 →</LinkButton>
         </div>
       )}
 
       <div className="tabs-line">
         <Segments
           value={tab}
-          onChange={(next) => { location.hash = '#services?tab=' + next }}
+          onChange={(next) => setParams({ tab: next, site: undefined, serviceTab: undefined, worker: undefined, policy: undefined, upstream: undefined, q: undefined, view: undefined })}
           items={[
             ['domains', '域名入口'],
             ['sites', `服务清单 (${services.length})`],
@@ -575,19 +161,22 @@ export default function Services() {
 
       {tab === 'domains' ? (
         <DomainEntries sites={services} nodes={nodes} upstreams={upstreams} reports={hostReports.data || []}
-          certs={certById} edit={editService} inspect={setCertFocus} saved={refresh}
+          certs={certById} edit={(s) => openSite(s, 'edit')} details={openSite} inspect={setCertFocus} saved={refresh}
+          inspectNode={openNode} publish={(s) => startPublish(s.nodeIds || [])}
+          issue={(s) => openSite(s, 'routes', 'issue')}
           create={(domain) => setSite({ ...blankSite(), name: domain, domains: [domain] })} />
       ) : tab === 'upstreams' ? (
         <Upstreams embedded />
       ) : tab === 'access' ? (
         <>
           <div className="tabs-line">
-            <Segments value={accessView} onChange={setAccessView} items={[['shared', '策略组'], ['separate', '站点独立规则']]} />
+            <Segments value={accessView} onChange={(v) => setParams({ tab: 'access', view: v === 'separate' ? 'legacy' : undefined })} items={[['shared', '策略组'], ['separate', '站点独立规则']]} />
           </div>
+          <p className="note">推荐使用可复用的策略组。同一服务只能配置一种站点级规则；路由级策略优先于站点的默认规则。</p>
           {accessView === 'shared' ? <AccessPolicies policies={data?.policies || []} services={services} reload={refresh} /> : (
         <Panel title="Nginx IP 黑白名单" flush>
           <div className="panel-toolbar">
-            <span className="hint">选择服务配置 IPv4、IPv6 或 CIDR，保存规则后可立即下发并查看 机器 回报。</span>
+            <span className="hint">选择服务配置 IPv4、IPv6 或 CIDR，保存规则后可立即下发并查看机器回报。</span>
           </div>
           <Grid rows={services} rowKey={(s) => s.id} empty="尚无服务" columns={[
             {
@@ -610,8 +199,8 @@ export default function Services() {
               title: '操作',
               cell: (s) => (
                 <div className="actions">
-                  <Button type="primary" size="mini" onClick={() => setAccess(s)}>配置黑白名单</Button>
-                  <LinkButton onClick={() => setDeployed(s.id)}>查看发布回报</LinkButton>
+                  <Button type="primary" size="mini" onClick={() => openSite(s, 'overview', undefined, 'access')}>配置黑白名单</Button>
+                  <LinkButton onClick={() => openSite(s, 'deploy')}>查看发布回报</LinkButton>
                 </div>
               ),
             },
@@ -624,157 +213,53 @@ export default function Services() {
           <Panel title="服务清单" flush>
             <div className="panel-toolbar">
               <input className="compact-select" type="search" aria-label="搜索服务" placeholder="搜索服务名或域名"
-                value={search} onChange={(e) => setSearch(e.target.value)} />
+                value={search} onChange={(e) => setParams({ tab: 'sites', q: e.target.value }, { replace: true })} />
               <select className="compact-select" aria-label="服务状态筛选" value={siteFilter}
-                onChange={(e) => setSiteFilter(e.target.value as SiteFilter)}>
+                onChange={(e) => setParams({ tab: 'sites', state: e.target.value })}>
                 <option value="all">全部状态 ({counts.all})</option>
                 <option value="enabled">已启用 ({counts.enabled})</option>
                 <option value="disabled">已停用 ({counts.disabled})</option>
                 <option value="unassigned">未分配 ({counts.unassigned})</option>
               </select>
               <select className="compact-select" aria-label="服务类型筛选" value={kindFilter}
-                onChange={(e) => setKindFilter(e.target.value as RouteKindFilter)}>
+                onChange={(e) => setParams({ tab: 'sites', kind: e.target.value })}>
                 <option value="all">全部类型</option>
                 <option value="static">静态资源</option>
                 <option value="proxy">反向代理</option>
               </select>
-              <select className="compact-select" aria-label="筛选 机器" value={workerFilter}
-                onChange={(e) => setWorkerFilter(e.target.value)}>
-                <option value="">全部 机器</option>
+              <select className="compact-select" aria-label="筛选机器" value={workerFilter}
+                onChange={(e) => setParams({ tab: 'sites', worker: e.target.value })}>
+                <option value="">全部机器</option>
                 {nodes.map((node) => <option key={node.id} value={node.id}>{node.name}</option>)}
               </select>
-              {policyFilter && <LinkButton onClick={() => {
-                setPolicyFilter('')
-                const params = new URLSearchParams(location.hash.split('?')[1])
-                params.delete('policy')
-                history.replaceState(null, '', '#services?' + params)
-              }}>{data?.policies.find((p) => p.id === policyFilter)?.name || '策略组'} · 清除筛选</LinkButton>}
-              {upstreamFilter && <LinkButton onClick={() => {
-                setUpstreamFilter('')
-                const query = new URLSearchParams(location.hash.split('?')[1])
-                query.delete('upstream')
-                history.replaceState(null, '', '#services' + (query.size ? '?' + query : ''))
-              }}>{filteredGroup?.name || '上游组'} · 清除筛选</LinkButton>}
             </div>
+            {(workerFilter || policyFilter || upstreamFilter) && <div className="panel-toolbar filter-context">
+              <span>当前筛选：{[
+                workerFilter && '机器「' + (nodes.find((n) => n.id === workerFilter)?.name || workerFilter) + '」承载的服务',
+                upstreamFilter && '上游「' + (filteredGroup?.name || upstreamFilter) + '」',
+                policyFilter && '策略组「' + (data?.policies.find((p) => p.id === policyFilter)?.name || policyFilter) + '」',
+              ].filter(Boolean).join(' · ')}</span>
+              <LinkButton onClick={() => setParams({ tab: 'sites', worker: undefined, upstream: undefined, policy: undefined, from: undefined })}>清除筛选</LinkButton>
+              <a className="link-button" href={workerFilter ? routeURL('nodes', { focus: workerFilter })
+                : upstreamFilter ? routeURL('services', { tab: 'upstreams', q: filteredGroup?.name })
+                : routeURL('services', { tab: 'access' })}>{workerFilter ? '返回机器管理' : '返回来源页'}</a>
+            </div>}
             <ServiceInventory services={visibleServices} nodes={nodes} reports={reports.data || []}
-              certificates={certById} plans={plans} current={current?.id} deployments={deployment}
-              select={(id) => {
-                selectService(id)
-                requestAnimationFrame(() => document.getElementById('service-workspace-detail')?.scrollIntoView({ block: 'nearest' }))
-              }}
-              edit={editService} manage={(service) => setDeployed(service.id)} issue={openCertificateAction} inspect={setCertFocus}
-              switchCertificate={setSwitchSite}
-            />
+              certificates={certById} upstreams={upstreams} plans={plans} select={openSite} inspect={setCertFocus} inspectNode={openNode} />
           </Panel>
-          {current ? (
-            <ServiceWorkspace
-              key={current.id}
-              site={current}
-              nodes={nodes}
-              groups={upstreams}
-              certificates={certById}
-              plan={plan}
-              edit={() => void editService(current)}
-              manage={() => setDeployed(current.id)}
-              access={() => setAccess(current)}
-              issue={plan?.autoPublish === 'pending' ? undefined : () => openCertificateAction(current)}
-              issueLabel={attached && certificateBusy(attached) ? '查看签发进度' : attached ? '重新申请' : '申请证书'}
-              switchCertificate={() => setSwitchSite(current)}
-              inspectCert={setCertFocus}
-              inspectNode={setFocus}
-              resource={deployment}
-            />
-          ) : (
-            <section className="panel workspace-empty service-empty">
-              <h2>{!data && loading ? '正在读取服务…' : error && !data ? '服务清单暂不可用' : services.length ? '没有匹配的服务' : '暂无受管服务'}</h2>
-              {data && !services.length && <Button type="primary" onClick={() => setSite(blankSite())}>新建服务</Button>}
-            </section>
-          )}
         </>
-      ) : (
-        <Panel
-          title="逐节点配置发布与同步状态"
-          tools={
-            <Button type="primary" size="small" onClick={() => setPublish(true)}>
-              批量发布草稿
-            </Button>
-          }
-          flush
-        >
-          <Grid
-            rows={nodes}
-            rowKey={(n) => n.id}
-            empty="尚未接入 机器"
-            columns={[
-              {
-                title: '目标 机器',
-                cell: (n) => (
-                  <>
-                    <LinkButton onClick={() => setFocus(n.id)}>{n.name}</LinkButton>
-                    <small className="subline mono">{n.hostname || n.address || n.id}</small>
-                  </>
-                ),
-              },
-              {
-                title: '承载服务数',
-                cell: (n) => services.filter((s) => s.enabled && s.nodeIds?.includes(n.id)).length + ' 个',
-              },
-              { title: '目标 / 已生效版本', cell: (n) => <Revisions node={n} /> },
-              {
-                title: '操作',
-                cell: (n) => <LinkButton onClick={() => setFocus(n.id)}>差异预览、发布与回退</LinkButton>,
-              },
-            ]}
-          />
-        </Panel>
-      )}
+      ) : <PublishCenter nodes={nodes} services={services} inspect={(id) => openNode(id, 'publish')} publish={startPublish} />}
 
-      {selectedService && (
-        <ServiceDeployments
-          site={selectedService}
-          nodes={nodes}
-          close={() => setDeployed('')}
-          saved={reload}
-          resource={deployment}
-        />
-      )}
-      {access && (
-        <ServiceIPAccess site={access} close={() => setAccess(undefined)} saved={(published) => {
-          refresh()
-          if (published) setDeployed(access.id)
-        }} />
-      )}
-      {site && (
-        <SiteForm
-          initial={site}
-          nodes={nodes}
-          upstreams={upstreams}
-          certs={data?.certs || []}
-          policies={data?.policies || []}
-          close={() => setSite(undefined)}
-          saved={refresh}
-        />
-      )}
-      {issue && (
-        <ServiceCertificate
-          site={issue}
-          nodes={nodes}
-          previous={data?.certs.find((cert) => cert.id === issue.certificateId)}
-          close={() => setIssue(undefined)}
-          issued={(id) => {
-            setIssue(undefined)
-            setCertFocus(id)
-            reload()
-          }}
-        />
-      )}
-      {switchSite && (
-        <CertificateSwitch sites={[switchSite]} close={() => setSwitchSite(undefined)} saved={(workers) => {
-          setSwitchSite(undefined)
-          refresh()
-          if (workers) setDeployed(switchSite.id)
-        }} />
-      )}
+      {site && <SiteForm initial={site} nodes={nodes} upstreams={upstreams} certs={certificates}
+        policies={data?.policies || []} close={() => setSite(undefined)} saved={(record, published) => {
+          setSite(undefined); refresh()
+          if (published) openSite(record, 'deploy')
+          else setNewDraft(record)
+        }} />}
+      {current && <ServiceDetail key={current.id + ':' + (params.get('certificateAction') || '') + ':' + (params.get('serviceAction') || '')}
+        site={current} sites={services} nodes={nodes} groups={upstreams} certificates={certificates}
+        policies={data?.policies || []} inspectNode={openNode} saved={refresh}
+        close={() => setParams({ site: undefined, serviceTab: undefined, certificateAction: undefined, serviceAction: undefined })} />}
       {focusedCert && (
         <CertSheet
           key={focusedCert.id}
@@ -785,23 +270,12 @@ export default function Services() {
           saved={reload}
         />
       )}
-      {renew && (
-        <ReissueCertificate
-          cert={renew}
-          close={() => setRenewId('')}
-          submitted={() => {
-            setRenewId('')
-            setCertFocus(renew.id)
-            reload()
-          }}
-        />
-      )}
       {publish && (
         <PublishDialog nodes={nodes}
-          preselected={policyFilter ? [...new Set(visibleServices.flatMap((service) => service.nodeIds || []))] : []}
-          close={() => setPublish(false)} saved={refresh} />
+          preselected={publishTargets}
+          close={() => setPublish(false)} saved={() => { setNewDraft(undefined); refresh() }} />
       )}
-      {focused && <NodeSheet node={focused} sites={services} saved={reload} close={() => setFocus('')} />}
+      {focused && <NodeSheet key={focused.id} node={focused} sites={services} saved={refresh} close={() => setParams({ focus: undefined, nodeTab: undefined })} />}
     </>
   )
 }

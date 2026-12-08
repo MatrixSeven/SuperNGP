@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import { Button, Message, Switch } from '@arco-design/web-react'
-import '@arco-design/web-react/es/Switch/style/css.js'
 import { IconCodeBlock, IconEdit } from '@arco-design/web-react/icon'
 import { fmt, ident, message, request } from './api'
 import { domainEnabled, domainEntries, domainURL, hostReportKey, matchesRouteKind } from './domains'
@@ -9,9 +8,9 @@ import type { Cert, HostReport, NodeRow, Site, Upstream } from './models'
 import { certificateHealth, siteStatus } from './service-health'
 import { useDeploymentSummaries } from './ServiceDeployments'
 import type { Deployment } from './ServiceDeployments'
-import { Chip, DomainActions, Field, FormDialog, Grid, Panel, Segments } from './ui'
+import { Chip, DomainActions, Field, FormDialog, Grid, LinkButton, Panel, RowMenu, Segments } from './ui'
 
-const query = () => new URLSearchParams(location.hash.split('?')[1])
+import { routeURL, useHashRoute } from './router'
 const pageSize = 20
 type Mode = 'all' | 'issues' | 'expiring' | 'http'
 
@@ -19,7 +18,7 @@ function AddDomain({ sites, close, create, saved }: {
   sites: Site[]
   close: () => void
   create: (domain: string) => void
-  saved: () => void
+  saved: (site: Site, domain: string) => void
 }) {
   const [domain, setDomain] = useState('')
   const [mode, setMode] = useState<'append' | 'new'>(sites.length ? 'append' : 'new')
@@ -32,9 +31,9 @@ function AddDomain({ sites, close, create, saved }: {
       if (mode === 'new') { create(name); close(); return }
       const latest = await request<Site>('/services/' + ident(site))
       if (latest.domains.includes(name)) throw Error('此域名已在所选服务中')
-      await request('/services/' + ident(site), 'PUT', { ...latest, domains: [...latest.domains, name] })
+      const updated = await request<Site>('/services/' + ident(site), 'PUT', { ...latest, domains: [...latest.domains, name] })
       Message.success('域名已追加到服务草稿')
-      saved()
+      saved(updated, name)
       close()
     }}>
     <Field label="域名"><input required value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="app.example.com" /></Field>
@@ -47,35 +46,30 @@ function AddDomain({ sites, close, create, saved }: {
   </FormDialog>
 }
 
-export default function DomainEntries({ sites, nodes, upstreams, reports, certs, edit, inspect, create, saved }: {
+export default function DomainEntries({ sites, nodes, upstreams, reports, certs, edit, details, inspect, inspectNode, create, saved, publish, issue }: {
   sites: Site[]
   nodes: NodeRow[]
   upstreams: Upstream[]
   reports: HostReport[]
   certs: Map<string, Cert>
   edit: (site: Site) => void
+  details: (site: Site) => void
+  inspectNode: (id: string) => void
+  publish: (site: Site) => void
+  issue: (site: Site) => void
   inspect: (id: string) => void
   create: (domain: string) => void
   saved: () => void
 }) {
-  const [root, setRoot] = useState(() => query().get('root') || '')
-  const [search, setSearch] = useState(() => query().get('domain') || '')
-  const [worker, setWorker] = useState(() => query().get('worker') || '')
-  const [mode, setMode] = useState<Mode>('all')
-  const [kind, setKind] = useState<RouteKindFilter>('all')
+  const { params, setParams } = useHashRoute()
+  const root = params.get('root') || '', search = params.get('domain') || '', worker = params.get('worker') || ''
+  const mode = (params.get('mode') || 'all') as Mode
+  const kind = (params.get('kind') || 'all') as RouteKindFilter
   const [page, setPage] = useState(0)
   const [adding, setAdding] = useState(false)
+  const [added, setAdded] = useState<{ site: Site; domain: string }>()
   const [changing, setChanging] = useState('')
-  useEffect(() => {
-    const sync = () => {
-      setRoot(query().get('root') || '')
-      setSearch(query().get('domain') || '')
-      setWorker(query().get('worker') || '')
-      setPage(0)
-    }
-    window.addEventListener('hashchange', sync)
-    return () => window.removeEventListener('hashchange', sync)
-  }, [])
+  useEffect(() => setPage(0), [root, search, worker, mode, kind])
   const entries = domainEntries(sites)
   const rootCounts = new Map<string, number>()
   for (const entry of entries) rootCounts.set(entry.root, (rootCounts.get(entry.root) || 0) + 1)
@@ -127,7 +121,7 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
         if (failed) throw Error(failed.nodeName + ' · ' + failed.applyError)
         await new Promise((resolve) => window.setTimeout(resolve, 1000))
       }
-      Message.info('入口状态已下发，等待 机器 生效')
+      Message.info('入口状态已下发，等待机器生效')
       reload()
     } catch (err) {
       Message.error(message(err))
@@ -140,35 +134,40 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
     <Panel title="域名入口" tools={<Button type="primary" onClick={() => setAdding(true)}>快速添加域名</Button>} flush>
       {error && <p className="panel-toolbar danger-text">{error}</p>}
       <div className="panel-toolbar domain-filters">
-        <div className="filter-pills" aria-label="根域名">
-          <button type="button" aria-pressed={!root} className={'pill ' + (!root ? 'active' : '')} onClick={() => { setRoot(''); setPage(0) }}>全部 ({entries.length})</button>
-          {roots.slice(0, 8).map(([zone, count]) => <button key={zone} type="button" className={'pill ' + (root === zone ? 'active' : '')}
-            title={zone} aria-pressed={zone === root} onClick={() => { setRoot(zone); setPage(0) }}>{zone} ({count})</button>)}
-          {roots.length > 8 && <select className="compact-select" aria-label="其他根域名" value={roots.slice(8).some(([zone]) => zone === root) ? root : ''}
-            onChange={(e) => { setRoot(e.target.value); setPage(0) }}>
-            <option value="">其他根域名 ({roots.length - 8})</option>
-            {roots.slice(8).map(([zone,count]) => <option key={zone} value={zone}>{zone} ({count})</option>)}
-          </select>}
-        </div>
         <div className="actions domain-filters-row">
-          <Segments value={mode} onChange={(value) => { setMode(value); setPage(0) }} items={[
+          {roots.length > 5 ? <select className="compact-select" aria-label="根域名" value={root}
+            onChange={(e) => setParams({ root: e.target.value })}>
+            <option value="">全部根域名 ({entries.length})</option>
+            {roots.map(([zone, count]) => <option key={zone} value={zone}>{zone} ({count})</option>)}
+          </select> : <div className="filter-pills" aria-label="根域名">
+            <button type="button" className={'pill ' + (!root ? 'active' : '')} onClick={() => setParams({ root: undefined })}>全部 ({entries.length})</button>
+            {roots.map(([zone, count]) => <button key={zone} type="button" className={'pill ' + (root === zone ? 'active' : '')}
+              aria-pressed={zone === root} onClick={() => setParams({ root: zone })}>{zone} ({count})</button>)}
+          </div>}
+          <Segments value={mode} onChange={(value) => setParams({ mode: value })} items={[
             ['all', '全部'], ['issues', '异常或待同步'], ['expiring', '证书即将到期'], ['http', '仅 HTTP'],
           ]} />
-          <select className="compact-select" aria-label="筛选入口 机器" value={worker} onChange={(e) => { setWorker(e.target.value); setPage(0) }}>
-            <option value="">全部 机器</option>
+          <select className="compact-select" aria-label="筛选入口机器" value={worker} onChange={(e) => setParams({ worker: e.target.value })}>
+            <option value="">全部机器</option>
             {nodes.map((node) => <option key={node.id} value={node.id}>{node.name}</option>)}
           </select>
-          <select className="compact-select" aria-label="入口类型筛选" value={kind} onChange={(e) => { setKind(e.target.value as RouteKindFilter); setPage(0) }}>
+          <select className="compact-select" aria-label="入口类型筛选" value={kind} onChange={(e) => setParams({ kind: e.target.value })}>
             <option value="all">全部类型</option>
             <option value="static">静态资源</option>
             <option value="proxy">反向代理</option>
           </select>
           <input type="search" className="compact-select" aria-label="搜索域名入口" placeholder="搜索具体域名" value={search}
-            onChange={(e) => { setSearch(e.target.value); setPage(0) }} />
+            onChange={(e) => setParams({ domain: e.target.value }, { replace: true })} />
         </div>
       </div>
+      {added && <div role="status" className="panel-toolbar filter-context">
+        <b>{added.domain} 已追加到 {added.site.name}</b>
+        <Button type="primary" disabled={!added.site.nodeIds?.length} onClick={() => { publish(added.site); setAdded(undefined) }}>立即发布到绑定节点</Button>
+        <LinkButton onClick={() => { issue(added.site); setAdded(undefined) }}>去申请证书</LinkButton>
+        <LinkButton onClick={() => setAdded(undefined)}>关闭</LinkButton>
+      </div>}
       <Grid className="domain-inventory" paginate={false} rows={rows} rowKey={(row) => row.id} empty="暂无匹配的域名入口" columns={[
-        { title: '域名 / 服务', cell: ({ id, site, domain }) => {
+        { title: '域名 / 服务', width: '26%', cell: ({ id, site, domain }) => {
           const enabled = domainEnabled(site, domain)
           const changed = data?.get(site.id)?.filter((row) => row.desiredSite?.domains.includes(domain) &&
             (!row.appliedSite?.domains.includes(domain) || domainEnabled(row.appliedSite, domain) !== enabled))
@@ -179,11 +178,11 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
               <Switch size="small" aria-label={domain + ' 入口'} checked={enabled} loading={changing === id}
                 disabled={!site.enabled || !!changing} onChange={(value) => void toggleDomain(site, domain, value)} />
             </div>
-            <button type="button" className="link-button entry-clip" title={site.name} onClick={() => edit(site)}>{site.name}</button>
-            {site.enabled && !!changed?.length && <small className="entry-secondary" title={failure?.applyError}>{failure ? '入口同步失败' : '等待 机器 生效'}</small>}
+            <button type="button" className="link-button entry-clip" title={site.name} onClick={() => details(site)}>{site.name}</button>
+            {site.enabled && !!changed?.length && <i className={'status-pin ' + (failure ? 'bad' : 'warn')} title={failure?.applyError || '等待机器生效'} />}
           </div>
         } },
-        { title: '协议与端口', width: 158, cell: ({ site }) => {
+        { title: '协议与端口', width: '14%', cell: ({ site }) => {
           const ports = [
             site.httpsPort && site.httpPort ? (site.redirectHttps ? `${site.httpPort} → ${site.httpsPort}` : `HTTP ${site.httpPort}`) : '',
             site.http2 && site.httpsPort ? 'H2' : '',
@@ -199,7 +198,7 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
             {ports && <small className="entry-secondary" title={redirectHint}>{ports}</small>}
           </div>
         } },
-        { title: '证书健康', width: 126, cell: ({ site }) => {
+        { title: '证书健康', width: '12%', cell: ({ site }) => {
           const cert = certs.get(site.certificateId || '')
           const health = certificateHealth(site, cert)
           const badge = <Chip tone={health.tone}>{health.label}</Chip>
@@ -209,28 +208,30 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
               aria-label={`查看证书 ${cert.name}，${health.label}`} onClick={() => inspect(cert.id)}>{badge}</button> : badge}</span>
           </div>
         } },
-        { title: '生效 机器 / 目标', width: 196, cell: ({ site, domain }) => {
+        { title: '生效机器 / 目标', width: '20%', cell: ({ site, domain }) => {
           const list = applied(site, domain)
           const node = list.find((row) => row.nodeStatus === 'online') || list[0]
           const workerNames = list.map((row) => row.nodeName + (row.nodeStatus === 'online' ? '（在线）' : '（离线回报）')).join('、')
           const route = site.routes.find((item) => item.path === '/' && item.match !== 'exact') || site.routes[0]
           const paths = route?.type === 'static' ? [...new Set(Object.values(route.staticPaths || {}))].filter(Boolean) : []
+          const upstream = upstreams.find((item) => item.id === route?.upstreamId)
           const target = route?.type === 'static'
             ? ((node && route.staticPaths?.[node.nodeId]) || paths[0] || route.staticPath || '本地静态目录') +
               (paths.length > 1 ? ` +${paths.length - 1}` : '')
-            : upstreams.find((item) => item.id === route?.upstreamId)?.name || route?.target
+            : upstream?.name || route?.target
           return <div className="entry-cell">
             <span className="entry-cell-label">机器 / 目标</span>
             {node ? <div className="entry-workers" title={workerNames}>
-              <span className="entry-worker"><i className={'status-pin ' + (node.nodeStatus === 'online' ? 'good' : 'bad')} />
+              <button type="button" className="entry-worker link-button" onClick={() => inspectNode(node.nodeId)}><i className={'status-pin ' + (node.nodeStatus === 'online' ? 'good' : 'bad')} />
                 <span className="entry-clip">{node.nodeName}</span>
-              </span>
-              {list.length > 1 && <small aria-label={workerNames}>+{list.length - 1}</small>}
+              </button>
+              {list.length > 1 && <RowMenu items={list.filter((row) => row.nodeId !== node.nodeId).map((row) => ({ label: row.nodeName, run: () => inspectNode(row.nodeId) }))} />}
             </div> : <span className="entry-secondary">{!domainEnabled(site, domain) ? '已关闭' : data?.get(site.id) ? '待生效' : '暂无回报'}</span>}
-            {target && <small className="entry-secondary entry-clip" title={paths.join('、') || target}>{target}</small>}
+            {upstream ? <a className="entry-secondary entry-clip link-button" href={routeURL('services', { tab: 'upstreams', q: upstream.name })}>{upstream.name}</a>
+              : target && <small className="entry-secondary entry-clip" title={paths.join('、') || target}>{target}</small>}
           </div>
         } },
-        { title: '近 1 小时流量', width: 143, cell: ({ id }) => {
+        { title: '近 1 小时流量', width: '14%', cell: ({ id }) => {
           const report = reportMap.get(id)
           return <div className="entry-cell entry-traffic">
             <span className="entry-cell-label">近 1 小时流量</span>
@@ -245,7 +246,7 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
             </> : <span className="entry-secondary">暂无流量</span>}
           </div>
         } },
-        { title: '操作', width: 116, cell: ({ site, domain }) => {
+        { title: '操作', width: 120, cell: ({ site, domain }) => {
           const target = applied(site, domain).find((row) => row.nodeStatus === 'online')?.nodeId ||
             siteNodes(site).find((node) => node.status === 'online')?.id
           const params = new URLSearchParams({ service: site.id, q: domain })
@@ -261,6 +262,6 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
         <Button disabled={active === lastPage} onClick={() => setPage(active + 1)}>下一页</Button>
       </div>}
     </Panel>
-    {adding && <AddDomain sites={sites} close={() => setAdding(false)} create={create} saved={saved} />}
+    {adding && <AddDomain sites={sites} close={() => setAdding(false)} create={create} saved={(site, domain) => { setAdded({ site, domain }); saved() }} />}
   </>
 }

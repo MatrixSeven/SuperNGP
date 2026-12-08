@@ -24,7 +24,7 @@ const logWindows = [
   [15, '近 15 分钟'], [60, '近 1 小时'], [1440, '近 24 小时'],
   [10080, '近 7 天'], [43200, '近 30 天'], [129600, '近 90 天'],
 ] as const
-const logLocation = () => new URLSearchParams(location.hash.split('?')[1])
+import { useHashRoute } from './router'
 const logRange = (query: URLSearchParams) => logWindows.find(([n]) => n === Number(query.get('minutes')))?.[0] || 60
 
 function statusBucket(code?: number) {
@@ -47,53 +47,37 @@ function forwardedIP(row: LogRow) {
 }
 
 export default function Logs() {
-  const [nodeId, setNode] = useState(
-      () => logLocation().get('node') || '',
-    ),
-    [kind, setKind] = useState('access'),
-    [service, setService] = useState(() => logLocation().get('service') || ''),
-    [range, setRange] = useState<number>(() => logRange(logLocation())),
-    [limit, setLimit] = useState(() => logLocation().get('preset') === '5xx' ? 500 : 100),
-    [status, setStatus] = useState(''),
-    [search, setSearch] = useState(() => logLocation().get('q') || ''),
-    [filter, setFilter] = useState(() => logLocation().get('q') || ''),
-    [preset, setPreset] = useState<QuickPreset>(() => logLocation().get('preset') === '5xx' ? '5xx' : 'all'),
-    [viewMode, setViewMode] = useState<'table' | 'stream'>('table'),
-    [tail, setTail] = useState(false),
-    [active, setActive] = useState<LogRow>()
-
-  useEffect(() => {
-    const sync = () => {
-      if (location.hash.split('?')[0] !== '#logs') return
-      const query = logLocation()
-      const errorsOnly = query.get('preset') === '5xx'
-      setNode(query.get('node') || '')
-      setService(query.get('service') || '')
-      setRange(logRange(query))
-      setPreset(errorsOnly ? '5xx' : 'all')
-      setLimit(errorsOnly ? 500 : 100)
-      setKind('access')
-      setSearch(query.get('q') || '')
-      setFilter(query.get('q') || '')
-      setStatus('')
-      setActive(undefined)
-    }
-    window.addEventListener('hashchange', sync)
-    return () => window.removeEventListener('hashchange', sync)
-  }, [])
+  const { params, setParams } = useHashRoute()
+  const nodeId = params.get('node') || ''
+  const kind = params.get('kind') || 'access'
+  const service = params.get('service') || ''
+  const range = logRange(params)
+  const status = params.get('status') || ''
+  const filter = params.get('q') || ''
+  const preset = (params.get('preset') || 'all') as QuickPreset
+  const limit = Number(params.get('limit')) || (preset === '5xx' ? 500 : 100)
+  const viewMode = params.get('view') === 'stream' ? 'stream' : 'table'
+  const setNode = (node: string) => setParams({ node })
+  const setKind = (kind: string) => setParams({ kind, preset: undefined })
+  const setService = (service: string) => setParams({ service })
+  const setRange = (minutes: number) => setParams({ minutes })
+  const setLimit = (limit: number) => setParams({ limit })
+  const setStatus = (status: string) => setParams({ status }, { replace: true })
+  const setFilter = (q: string) => setParams({ q })
+  const setPreset = (preset: QuickPreset) => setParams({ preset })
+  const setViewMode = (view: 'table' | 'stream') => setParams({ view })
+  const [search, setSearch] = useState(filter)
+  const [tail, setTail] = useState(false)
+  const [active, setActive] = useState<LogRow>()
+  useEffect(() => { setSearch(filter); setActive(undefined) }, [filter, nodeId, service, range, preset])
 
   const siteCatalog = useResource((signal) => request<Site[]>('/services?view=summary', 'GET', undefined, signal), [])
   const base = useResource(
-    async (s) => {
-      const [nodes] = await Promise.all([
-        request<NodeRow[]>('/nodes?view=summary', 'GET', undefined, s),
-      ])
-      return { nodes }
-    },
+    (s) => request<NodeRow[]>('/nodes?view=summary', 'GET', undefined, s),
     [],
     15000,
   )
-  const nodes = base.data?.nodes.filter((n) => n.status !== 'retired') || []
+  const nodes = base.data?.filter((n) => n.status !== 'retired') || []
   const targets = siteCatalog.data?.find((site) => site.id === service)?.nodeIds
   const node = nodes.find((n) => n.id === nodeId)
     || nodes.find((n) => n.status === 'online' && targets?.includes(n.id))
@@ -179,7 +163,7 @@ export default function Logs() {
     <>
       <Heading
         title="日志中心"
-        description="从受管 机器 实时读取 访问日志、错误日志和接入程序日志，支持快捷异常过滤、点击下钻与增量跟随。"
+        description="从受管机器实时读取 访问日志、错误日志和接入程序日志，支持快捷异常过滤、点击下钻与增量跟随。"
       >
         <a className="link-button" href="#system">
           <IconSettings /> 日志轮转策略 →
@@ -200,7 +184,7 @@ export default function Logs() {
                 setNode(e.target.value)
               }}
             >
-              {!nodes.length && <option value="">暂无 机器</option>}
+              {!nodes.length && <option value="">暂无机器</option>}
               {nodes.map((n) => (
                 <option key={n.id} value={n.id}>
                   {n.name} {n.status === 'online' ? '' : '（离线）'}
@@ -213,7 +197,6 @@ export default function Logs() {
               value={kind}
               onChange={(e) => {
                 setKind(e.target.value)
-                setPreset('all')
               }}
             >
               <option value="access">Access 访问日志</option>
@@ -331,7 +314,7 @@ export default function Logs() {
                   </button>
                 ))}
               </div>
-              {preset === '5xx' && <span className="hint">按 机器 最近返回的日志筛选</span>}
+              {preset === '5xx' && <span className="hint">按机器最近返回的日志筛选</span>}
               {filter && (
                 <LinkButton
                   onClick={() => {
@@ -376,10 +359,10 @@ export default function Logs() {
         )}
 
         {node?.status === 'online' && !supportsFollow && (
-          <p className="note log-follow-note">当前 机器 支持手动查询。升级后可开启实时跟随。</p>
+          <p className="note log-follow-note">当前机器支持手动查询。升级后可开启实时跟随。</p>
         )}
         {following && node?.status !== 'online' && (
-          <p className="note log-follow-note">实时跟随已暂停，机器 恢复在线后继续读取。</p>
+          <p className="note log-follow-note">实时跟随已暂停，机器恢复在线后继续读取。</p>
         )}
         {following && logs.gap && (
           <p className="note log-follow-note" role="status">
@@ -417,9 +400,9 @@ export default function Logs() {
             <div className="panel-body">
               <p className="hint">
                 {!node
-                  ? '先登记并接入 机器'
+                  ? '先登记并接入机器'
                   : node.status !== 'online'
-                    ? '机器 尚未在线，无法读取本机日志'
+                    ? '机器尚未在线，无法读取本机日志'
                     : '当前条件没有匹配的日志'}
               </p>
             </div>
@@ -432,9 +415,9 @@ export default function Logs() {
             loading={logs.loading && !logs.data}
             empty={
               !node
-                ? '先登记并接入 机器'
+                ? '先登记并接入机器'
                 : node.status !== 'online'
-                  ? '机器 尚未在线，无法读取本机日志'
+                  ? '机器尚未在线，无法读取本机日志'
                   : '当前条件没有匹配的日志'
             }
             columns={[

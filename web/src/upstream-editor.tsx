@@ -14,8 +14,8 @@ export const algorithms: Record<string, string> = {
 export const nodeName = (nodes: NodeRow[], id: string) => nodes.find((n) => n.id === id)?.name || id
 export function scopeLabel(group: Upstream, nodes: NodeRow[]) {
   return group.scope === 'workers'
-    ? (group.nodeIds || []).map((id) => nodeName(nodes, id)).join('、') || '未选择 机器'
-    : '全部 机器 共享'
+    ? (group.nodeIds || []).map((id) => nodeName(nodes, id)).join('、') || '未选择机器'
+    : '全部机器共享'
 }
 export function usable(group: Upstream, ids: string[]) {
   if (!ids.length) return true
@@ -83,10 +83,10 @@ function UpstreamPreview({ group, nodes }: { group: Upstream; nodes: NodeRow[] }
             ))}
         </select>
       </Field>
-      <small className="hint">预览当前草稿。完整的站点配置在发布前按 机器 生成。</small>
+      <small className="hint">预览当前草稿。完整的站点配置在发布前按机器生成。</small>
       <ErrorBox error={error} />
       {!canPreview ? (
-        <p className="note">请填写后端地址，或选择已配置专用后端的 机器。</p>
+        <p className="note">请填写后端地址，或选择已配置专用后端的机器。</p>
       ) : loading ? (
         <p role="status">正在生成 Nginx 配置…</p>
       ) : (
@@ -213,12 +213,12 @@ export default function UpstreamForm({
       submit={async () => {
         const payload = normalize(group)
         if (!payload.name) throw Error('请填写上游组名称')
-        if (scoped && !assigned.length) throw Error('请选择此上游组可供哪些 机器 使用')
+        if (scoped && !assigned.length) throw Error('请选择此上游组可供哪些机器使用')
         const entries = Object.entries(payload.nodeServers || {})
         if (entries.some(([, servers]) => !servers.length))
           throw Error('请填写节点专用后端，或移除覆盖以沿用默认后端')
         if (!group.servers?.length && (!scoped || assigned.some((id) => !overrides[id]?.length)))
-          throw Error('请填写默认后端，或为每个允许的 机器 设置专用后端')
+          throw Error('请填写默认后端，或为每个允许的机器设置专用后端')
         const rows = [...payload.servers, ...entries.flatMap(([, servers]) => servers)]
         if (rows.some((row) => !row.address)) throw Error('请填写每个后端的地址与端口')
         if (!backupAllowed && rows.some((row) => row.backup))
@@ -257,20 +257,20 @@ export default function UpstreamForm({
             </Field>
           </div>
           <small className="hint">
-            {scoped ? '只有选中的 机器 可以使用此组。' : '服务可以在任意 机器 引用此组。'}
+            {scoped ? '只有选中的机器可以使用此组。' : '服务可以在任意机器引用此组。'}
           </small>
           <Field label="适用范围">
             <select
               value={scoped ? 'workers' : 'shared'}
               onChange={(e) => set({ ...group, scope: e.target.value as 'workers' | 'shared' })}
             >
-              <option value="workers">指定 机器</option>
-              <option value="shared">全部 机器 共享</option>
+              <option value="workers">指定机器</option>
+              <option value="shared">全部机器共享</option>
             </select>
           </Field>
           {scoped && (
             <>
-              <h3>允许使用的 机器</h3>
+              <h3>允许使用的机器</h3>
               <NodeChecks nodes={nodes} value={assigned} change={(v) => set({ ...group, nodeIds: v })} />
             </>
           )}
@@ -304,8 +304,8 @@ export default function UpstreamForm({
             backupAllowed={backupAllowed}
           />
           <Field
-            label="添加 机器 专用后端"
-            hint="选中 机器 后可覆盖整组后端，其余允许的 机器 继续使用默认后端。"
+            label="添加机器专用后端"
+            hint="选中机器后可覆盖整组后端，其余允许的机器继续使用默认后端。"
           >
             <select
               value=""
@@ -314,7 +314,7 @@ export default function UpstreamForm({
               }}
             >
               <option value="">
-                {allowed.some((n) => !(n.id in overrides)) ? '选择需要覆盖的 机器' : '无可添加的 机器'}
+                {allowed.some((n) => !(n.id in overrides)) ? '选择需要覆盖的机器' : '无可添加的机器'}
               </option>
               {allowed
                 .filter((n) => !(n.id in overrides))

@@ -1,6 +1,6 @@
-import { Alert, Button, Drawer, Empty, Message, Modal, Table } from '@arco-design/web-react'
+import { Alert, Button, Drawer, Dropdown, Empty, Menu, Message, Modal, Table } from '@arco-design/web-react'
 import type { TableProps } from '@arco-design/web-react'
-import { IconCopy, IconLaunch, IconRefresh } from '@arco-design/web-react/icon'
+import { IconCopy, IconLaunch, IconMore, IconRefresh } from '@arco-design/web-react/icon'
 import { cloneElement, isValidElement, useId, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { message } from './api'
@@ -83,7 +83,24 @@ export function Segments<T extends string>({
   )
 }
 
-export type Column<T> = { title: ReactNode; cell: (row: T) => ReactNode; width?: number }
+export function RowMenu({ items }: {
+  items: { label: string; run: () => void; danger?: boolean; disabled?: boolean }[]
+}) {
+  if (!items.length) return null
+  const danger = items.findIndex((item) => item.danger)
+  return <Dropdown trigger="click" position="br" droplist={<Menu onClickMenuItem={(key) => items[Number(key)]?.run()}>
+    {items.map((item, index) => (
+      <Menu.Item key={String(index)} disabled={item.disabled}
+        className={item.danger ? 'danger-text' + (index === danger ? ' menu-danger-start' : '') : undefined}>
+        {item.label}
+      </Menu.Item>
+    ))}
+  </Menu>}>
+    <Button type="text" size="mini" icon={<IconMore />} aria-label="更多操作" />
+  </Dropdown>
+}
+
+export type Column<T> = { title: ReactNode; cell: (row: T) => ReactNode; width?: number | string; label?: string }
 export function Grid<T extends object>({
   rows,
   columns,
@@ -104,7 +121,7 @@ export function Grid<T extends object>({
   className?: string
 }) {
   return (
-    <div className={className ? 'table-wrap ' + className : 'table-wrap'}>
+    <div className={className ? 'table-wrap ' + (className.endsWith('-inventory') ? 'data-table ' : '') + className : 'table-wrap'}>
       <Table<T>
         rowKey={rowKey}
         size="small"
@@ -112,7 +129,7 @@ export function Grid<T extends object>({
         columns={columns.map((c) => ({
           title: c.title,
           width: c.width,
-          render: (_v, row: T) => c.cell(row),
+          render: (_v, row: T) => className?.endsWith('-inventory') ? <div className="data-cell" data-label={c.label || (typeof c.title === 'string' ? c.title : undefined)}>{c.cell(row)}</div> : c.cell(row),
         }))}
         data={rows || []}
         loading={loading}
@@ -189,6 +206,7 @@ export function FormDialog({
   disabled = false,
   wide = false,
   drawer = false,
+  embedded = false,
   reset,
 }: {
   title: string
@@ -199,6 +217,7 @@ export function FormDialog({
   ok?: string
   wide?: boolean
   drawer?: boolean
+  embedded?: boolean
   reset?: () => void
 }) {
   const [busy, setBusy] = useState(false)
@@ -248,6 +267,7 @@ export function FormDialog({
       {children}
     </form>
   )
+  if (embedded) return <section className="embedded-form">{form}<div className="gap-top">{footer}</div></section>
   if (drawer)
     return (
       <Drawer

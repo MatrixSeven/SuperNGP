@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { IconArrowRight, IconCheckCircle, IconClockCircle, IconExclamationCircle } from '@arco-design/web-react/icon'
+import { IconCheckCircle, IconClockCircle, IconExclamationCircle } from '@arco-design/web-react/icon'
 import { fmt, ident, time } from './api'
 import type { Cert, NodeRow, Report, Site } from './models'
-import { NodeStatus, rev } from './node-ui'
+import { rev } from './node-ui'
 import { serviceLogsLink } from './log-follow'
 import { LinkButton, Panel } from './ui'
 
@@ -101,25 +101,6 @@ export default function OverviewAttention({
             {ready ? '当前范围暂无待关注事项' : '暂未取得完整运行状态'}
           </p>
         )}
-      </Panel>
-      <Panel title="机器 状态" tools={<a className="link-button" href="#nodes">机器清单 <IconArrowRight /></a>} flush>
-        {nodes.length ? (
-          <ul className="overview-workers">
-            {nodes.slice(0, 6).map((node) => (
-              <li key={node.id}>
-                <div>
-                  <LinkButton onClick={() => inspectNode(node.id)}>{node.name}</LinkButton>
-                  <small>
-                    {node.status === 'online' && node.desiredRevision === node.appliedRevision
-                      ? (node.appliedRevision ? '生效 ' + rev(node.appliedRevision) : '尚未发布配置')
-                      : '心跳 ' + time(node.lastSeen)}
-                  </small>
-                </div>
-                <NodeStatus node={node} />
-              </li>
-            ))}
-          </ul>
-        ) : <p className="workspace-empty">{ready ? '尚未接入 机器' : '正在读取节点状态…'}</p>}
       </Panel>
     </aside>
   )

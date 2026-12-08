@@ -3,7 +3,8 @@ import { Button, Message } from '@arco-design/web-react'
 import { ident, request, useResource } from './api'
 import type { NodeRow, Site } from './models'
 import { Chip, Details, ErrorBox, FormDialog, Grid, LinkButton, Panel, Refresh, Sheet } from './ui'
-import { PublishDialog, rev, stateNames } from './node-ui'
+import { PublishDialog } from './node-dialogs'
+import { rev, stateNames } from './node-ui'
 
 export interface Deployment {
   nodeId: string
@@ -43,12 +44,12 @@ export const serviceDeploymentNames: Record<string, string> = {
   removal_pending: '等待下线回报',
   'not-active': '未部署',
 }
-export function useServiceDeployments(id: string, interval = 5000) {
+export function useServiceDeployments(id: string, interval = 5000, full = false) {
   const resource = useResource(
     (signal) => id
-      ? request<ServiceState>('/services/' + ident(id) + '/deployments?view=summary', 'GET', undefined, signal)
+      ? request<ServiceState>('/services/' + ident(id) + '/deployments' + (full ? '' : '?view=summary'), 'GET', undefined, signal)
       : Promise.resolve(undefined),
-    [id],
+    [id, full],
     id ? interval : 0,
   )
   return { ...resource, data: resource.data?.serviceId === id ? resource.data : undefined }
@@ -114,12 +115,14 @@ export default function ServiceDeployments({
   close,
   saved,
   resource,
+  embedded,
 }: {
   site: Site
   nodes: NodeRow[]
   close: () => void
   saved: () => void
   resource: ReturnType<typeof useServiceDeployments>
+  embedded?: boolean
 }) {
   const path = '/services/' + ident(site.id)
   const { data, error, loading, reload } = resource
@@ -142,14 +145,14 @@ export default function ServiceDeployments({
     saved()
     reload()
   }
-  return (
-    <Sheet title={site.name + ' · 部署与下线'} close={close}>
+  const content = (
+    <>
       <Panel title="已保存的草稿">
         <Details
           items={[
             ['配置状态', data ? (data.enabled ? '已启用' : '已停用') : '—'],
             [
-              '分配的 机器',
+              '分配的机器',
               data
                 ? rows
                     .filter((r) => r.assigned)
@@ -324,6 +327,7 @@ export default function ServiceDeployments({
           <p>确认删除「{site.name}」？Master 会再次核对节点目标配置、实际回报和其他引用。</p>
         </FormDialog>
       )}
-    </Sheet>
+    </>
   )
+  return embedded ? content : <Sheet title={site.name + ' · 部署与下线'} close={close}>{content}</Sheet>
 }

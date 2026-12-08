@@ -22,10 +22,14 @@ function BackendSummary({ rows }: { rows: Backend[] }) {
   )
 }
 
+import { useHashRoute } from './router'
+
 export default function Upstreams({ embedded = false }: { embedded?: boolean }) {
-  const [search, setSearch] = useState('')
-  const [scope, setScope] = useState('')
-  const [worker, setWorker] = useState('')
+  const { params, setParams } = useHashRoute()
+  const search = params.get('q') || '', scope = params.get('upstreamScope') || '', worker = params.get('upstreamNode') || ''
+  const setSearch = (q: string) => setParams({ tab: 'upstreams', q }, { replace: true })
+  const setScope = (upstreamScope: string) => setParams({ tab: 'upstreams', upstreamScope })
+  const setWorker = (upstreamNode: string) => setParams({ tab: 'upstreams', upstreamNode })
   const [selected, setSelected] = useState<string[]>([])
   const [editor, setEditor] = useState<Upstream>()
   const [deletion, setDeletion] = useState<Upstream[]>([])
@@ -73,7 +77,7 @@ export default function Upstreams({ embedded = false }: { embedded?: boolean }) 
   return (
     <>
       {!embedded && (
-        <Heading title="上游服务" description="为反向代理配置后端、负载均衡和 机器 使用范围。">
+        <Heading title="上游服务" description="为反向代理配置后端、负载均衡和机器使用范围。">
           <Refresh click={reload} loading={loading} />
           <Button type="primary" icon={<IconPlus />} onClick={create}>
             新建上游组
@@ -116,17 +120,17 @@ export default function Upstreams({ embedded = false }: { embedded?: boolean }) 
           >
             <option value="">全部范围</option>
             <option value="shared">共享上游</option>
-            <option value="workers">指定 机器</option>
+            <option value="workers">指定机器</option>
           </select>
           <select
-            aria-label="筛选 机器"
+            aria-label="筛选机器"
             value={worker}
             onChange={(event) => {
               setWorker(event.target.value)
               setSelected([])
             }}
           >
-            <option value="">全部 机器</option>
+            <option value="">全部机器</option>
             {nodes.map((node) => (
               <option key={node.id} value={node.id}>
                 {node.name}
@@ -190,14 +194,14 @@ export default function Upstreams({ embedded = false }: { embedded?: boolean }) 
               cell: (group) => (
                 <>
                   <Chip tone={group.scope === 'workers' ? 'neutral' : 'blue'}>
-                    {group.scope === 'workers' ? '指定 机器' : '共享'}
+                    {group.scope === 'workers' ? '指定机器' : '共享'}
                   </Chip>
                   {group.scope === 'workers' && <small className="subline">{scopeLabel(group, nodes)}</small>}
                 </>
               ),
             },
             {
-              title: worker ? '当前 机器 的后端' : '后端配置',
+              title: worker ? '当前机器的后端' : '后端配置',
               cell: (group) => {
                 const overrides = Object.keys(group.nodeServers || {}).length
                 return (
@@ -208,7 +212,7 @@ export default function Upstreams({ embedded = false }: { embedded?: boolean }) 
                         {group.nodeServers?.[worker] ? '节点专用' : '沿用默认'}
                       </small>
                     ) : (
-                      overrides > 0 && <small className="subline">{overrides} 台 机器 有专用后端</small>
+                      overrides > 0 && <small className="subline">{overrides} 台机器有专用后端</small>
                     )}
                   </>
                 )

@@ -29,7 +29,7 @@ function instructions(os: Platform, mode: Mode) {
   if (mode === 'rejoin')
     return '先停止原 接入进程，保留 Nginx 运行。在原安装位置执行命令后，重新启动原 接入服务。若使用自定义数据目录，请核对命令中的路径。'
   if (mode === 'foreground')
-    return '在目标机器的终端运行，下载进度和 机器 日志会在终端显示。调试期间保持终端打开。'
+    return '在目标机器的终端运行，下载进度和机器日志会在终端显示。调试期间保持终端打开。'
   return os === 'windows'
     ? '用管理员身份打开 PowerShell。下载进度会在终端显示，接入后将安装并启动 Windows 服务，随系统开机运行。'
     : '在目标机器的 Bash 中运行并查看下载进度。root 安装 systemd 系统服务。普通用户安装用户服务，脚本会尝试启用 lingering，以便开机后无需登录即可运行。'
@@ -176,7 +176,7 @@ export function JoinCommands({
             <section className="form-block">
               <h3>Nginx 安装包</h3>
               <p className="hint">
-                机器 优先使用本机已有的 Nginx，缺少时会优先从 HTTPS Master 下载匹配的安装包。
+                机器优先使用本机已有的 Nginx，缺少时会优先从 HTTPS Master 下载匹配的安装包。
               </p>
               <div className="actions gap-top">
                 {packages.map(({ file, label }) => (

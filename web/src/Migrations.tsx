@@ -48,6 +48,8 @@ const phases: Record<string, string> = {
   canceled: '已取消',
   failed: '验证失败',
 }
+import { useHashRoute } from './router'
+
 function Create({
   nodes,
   sites,
@@ -59,9 +61,10 @@ function Create({
   close: () => void
   saved: () => void
 }) {
+  const { params } = useHashRoute()
   const [source, setSource] = useState(
       () =>
-        nodes.find((n) => n.id === new URLSearchParams(location.hash.split('?')[1]).get('source'))?.id ||
+        nodes.find((n) => n.id === params.get('source'))?.id ||
         '',
     ),
     [target, setTarget] = useState(''),
@@ -85,7 +88,7 @@ function Create({
       }}
     >
       <div className="form-grid">
-        <Field label="源 机器">
+        <Field label="源机器">
           <select
             required
             value={source}
@@ -103,7 +106,7 @@ function Create({
             ))}
           </select>
         </Field>
-        <Field label="目标 机器">
+        <Field label="目标机器">
           <select required value={target} onChange={(e) => setTarget(e.target.value)}>
             <option value="">选择目标节点</option>
             {nodes
@@ -137,7 +140,7 @@ function Create({
         </details>
       )}
       <p className="hint">
-        请在服务路由中预设目标 机器 的静态目录，确认该节点在上游组的适用范围内，并核对其专用后端。
+        请在服务路由中预设目标机器的静态目录，确认该节点在上游组的适用范围内，并核对其专用后端。
       </p>
       <label className="check">
         <input type="checkbox" checked={local} onChange={(e) => setLocal(e.target.checked)} />
@@ -212,9 +215,10 @@ function MigrationStepper({ m }: { m: Migration }) {
 }
 
 export default function Migrations({ embedded = false }: { embedded?: boolean }) {
-  const [create, setCreate] = useState(() =>
-      new URLSearchParams(location.hash.split('?')[1]).has('source'),
-    ),
+  const { params, setParams } = useHashRoute()
+  const create = params.get('create') === '1' || params.has('source')
+  const setCreate = (open: boolean) => setParams(open ? { tab: 'migrations', create: '1' } : { create: undefined, source: undefined })
+  const
     [focus, setFocus] = useState(''),
     [editChecks, setEditChecks] = useState<{ version: number; checks: MigrationChecks }>(),
     [action, setAction] = useState<'verify' | 'commit' | 'cancel' | 'retire'>()
@@ -250,7 +254,7 @@ export default function Migrations({ embedded = false }: { embedded?: boolean })
   return (
     <>
       {!embedded && (
-        <Heading title="机器迁移" description="复制源节点的受管配置，验证目标 机器 后转移服务分配。">
+        <Heading title="机器迁移" description="复制源节点的受管配置，验证目标机器后转移服务分配。">
           <Refresh click={reload} loading={loading} />
           <Button type="primary" icon={<IconPlus />} onClick={() => setCreate(true)}>
             创建迁移
@@ -277,8 +281,8 @@ export default function Migrations({ embedded = false }: { embedded?: boolean })
           rowKey={(m) => m.id}
           empty="暂无机器迁移"
           columns={[
-            { title: '源 机器', cell: (m) => nodeName(m.sourceId) },
-            { title: '目标 机器', cell: (m) => nodeName(m.targetId) },
+            { title: '源机器', cell: (m) => nodeName(m.sourceId) },
+            { title: '目标机器', cell: (m) => nodeName(m.targetId) },
             { title: '状态', cell: state },
             { title: '创建时间', cell: (m) => time(m.createdAt) },
             { title: '失败原因', cell: (m) => m.lastError || '—' },

@@ -125,7 +125,7 @@ func (s *Server) releaseDeltaSource(node Node, target protocol.Release, base str
 		return ""
 	}
 	for _, rel := range releases {
-		if rel.SHA256 == base && rel.Version == node.Version && rel.OS == target.OS && rel.Arch == target.Arch && rel.Size > 0 && rel.Size <= releasepatch.MaxBinary {
+		if rel.SHA256 == base && normalizeVersion(rel.Version) == normalizeVersion(node.Version) && rel.OS == target.OS && rel.Arch == target.Arch && rel.Size > 0 && rel.Size <= releasepatch.MaxBinary {
 			return filepath.Join(s.opts.DataDir, "releases", rel.ID)
 		}
 	}

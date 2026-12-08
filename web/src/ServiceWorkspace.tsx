@@ -4,6 +4,7 @@ import { IconCodeBlock, IconEdit, IconLink, IconSafe } from '@arco-design/web-re
 import { time } from './api'
 import type { Cert, NodeRow, Site, Upstream } from './models'
 import { serviceLogsLink } from './log-follow'
+import { routeURL } from './router'
 import { Chip, ErrorBox, LinkButton, Panel } from './ui'
 import { NodeStatus, rev } from './node-ui'
 import { relevantDeployments, serviceDeploymentNames } from './ServiceDeployments'
@@ -45,8 +46,10 @@ function LiveCertificate({ cert, nodeId, inspect }: { cert: Cert; nodeId: string
 }
 
 export default function ServiceWorkspace({
-  site, nodes, groups, certificates, plan, edit, manage, access, issue, issueLabel, switchCertificate, inspectCert, inspectNode, resource,
+  section, openRoutes, site, nodes, groups, certificates, plan, edit, manage, access, issue, issueLabel, switchCertificate, inspectCert, inspectNode, resource,
 }: {
+  section: 'overview' | 'routes'
+  openRoutes: () => void
   site: Site
   nodes: NodeRow[]
   groups: Upstream[]
@@ -76,6 +79,7 @@ export default function ServiceWorkspace({
 
   return (
     <div id="service-workspace-detail" className="service-detail">
+      {section === 'overview' && <>
       <section className="panel service-identity">
         <div className="service-identity-title">
           <div>
@@ -96,7 +100,7 @@ export default function ServiceWorkspace({
         </div>
       </section>
 
-      <Panel title="机器 生效回报" tools={<Button onClick={manage}>部署与下线</Button>} flush>
+      <Panel title="机器生效回报" tools={<Button onClick={manage}>部署与下线</Button>} flush>
         <ErrorBox error={error} />
         {deployments.length ? (
           <ul className="service-worker-list">
@@ -122,17 +126,18 @@ export default function ServiceWorkspace({
                       {failure ? '需要处理' : row.status === 'applied' && row.nodeStatus !== 'online' ? '最近一次已生效' : serviceDeploymentNames[row.status] || row.status}
                     </Chip>
                     {row.appliedPresent && (
-                      <button type="button" className="link-button" aria-pressed={selected?.nodeId === row.nodeId} onClick={() => setView(row.nodeId)}>查看生效配置</button>
+                      <button type="button" className="link-button" aria-pressed={selected?.nodeId === row.nodeId} onClick={() => { setView(row.nodeId); openRoutes() }}>查看生效配置</button>
                     )}
                   </div>
                 </li>
               )
             })}
           </ul>
-        ) : <p className="workspace-empty">{loading ? '正在读取部署回报…' : error ? '部署回报暂不可用' : '尚无分配或运行此服务的 机器'}</p>}
+        ) : <p className="workspace-empty">{loading ? '正在读取部署回报…' : error ? '部署回报暂不可用' : '尚无分配或运行此服务的机器'}</p>}
       </Panel>
+      </>}
 
-      <Panel title="路由与证书" tools={
+      {section === 'routes' && <Panel title="路由与证书" tools={
         <select className="compact-select" aria-label="配置版本视图" value={selected?.nodeId || 'draft'} onChange={(e) => setView(e.target.value)}>
           <option value="draft">当前草稿</option>
           {applied.map((row) => <option key={row.nodeId} value={row.nodeId}>{row.nodeName} · 生效 {rev(row.appliedRevision)}</option>)}
@@ -145,14 +150,14 @@ export default function ServiceWorkspace({
               {shown.routes.map((route, index) => {
                 const upstream = groups.find((item) => item.id === route.upstreamId)
                 const backend = route.type === 'static'
-                  ? (selected && route.staticPaths?.[selected.nodeId]) || route.staticPath || '由 机器 指定目录'
+                  ? (selected && route.staticPaths?.[selected.nodeId]) || route.staticPath || '由机器指定目录'
                   : route.upstreamId
                     ? upstream?.name || route.upstreamId
                     : route.target || '尚未配置上游'
                 return (
                   <li key={route.path + ':' + index}>
                     <div><code>{route.path}</code><span>{route.match === 'exact' ? '精确' : '前缀'}</span></div>
-                    <div><span>{route.type === 'static' ? '静态目录' : route.upstreamId ? '上游组' : '反向代理'}</span> <b>{backend}</b></div>
+                    <div><span>{route.type === 'static' ? '静态目录' : route.upstreamId ? '上游组' : '反向代理'}</span> <b>{upstream ? <a href={routeURL('services', { tab: 'upstreams', q: upstream.name })}>{backend}</a> : backend}</b></div>
                     <div className="service-route-flags">
                       {route.sse && <Chip tone="blue">SSE</Chip>}
                       {route.webSocket && <Chip tone="blue">WebSocket</Chip>}
@@ -185,7 +190,7 @@ export default function ServiceWorkspace({
             </LinkButton>
           )}
         </div>
-      </Panel>
+      </Panel>}
     </div>
   )
 }

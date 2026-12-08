@@ -343,7 +343,7 @@ export default function Trends({
       {!opened ? null : !points.length ? (
         <section className="traffic-empty">
           <p>{query.error ? '暂时无法读取趋势' : query.loading ? '正在读取访问采样…' :
-            '所选时间范围暂无访问采样。有流量经过受管 机器 后会自动绘制请求、错误、延时和带宽趋势。'}</p>
+            '所选时间范围暂无访问采样。有流量经过受管机器后会自动绘制请求、错误、延时和带宽趋势。'}</p>
           {!query.error && range !== '24h' && <button className="link-button" type="button" onClick={() => onRange('24h')}>查看近 24 小时</button>}
           {!query.error && range !== '7d' && <button className="link-button" type="button" onClick={() => onRange('7d')}>查看近 7 天</button>}
         </section>

@@ -33,7 +33,7 @@ export default function CertificateSwitch({ sites, close, saved }: {
         })),
       })
       const workers = Object.keys(result.revisions).length
-      Message.success(workers ? `已下发到 ${workers} 台 机器，请查看生效回报` : '已更新证书绑定')
+      Message.success(workers ? `已下发到 ${workers} 台机器，请查看生效回报` : '已更新证书绑定')
       saved(workers)
     }}>
     {sites.length > 1

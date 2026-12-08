@@ -68,7 +68,7 @@ export function RouteEditor({
           >
             <option value="url">代理到 URL</option>
             <option value="group">代理到上游组</option>
-            <option value="static">机器 本地静态目录</option>
+            <option value="static">机器本地静态目录</option>
           </select>
         </Field>
       </div>
@@ -78,7 +78,7 @@ export function RouteEditor({
       {isStatic ? (
         <>
           <p className="hint">
-            填写每台 机器 上已存在且可读取的绝对目录。发布时由对应 机器 检查目录。
+            填写每台机器上已存在且可读取的绝对目录。发布时由对应机器检查目录。
           </p>
           {pathIds.map((id) => (
             <div className="static-path" key={id}>
@@ -109,14 +109,14 @@ export function RouteEditor({
             </div>
           ))}
           <div className="form-grid">
-            <Field label="为其他 机器 预设目录">
+            <Field label="为其他机器预设目录">
               <select
                 value=""
                 onChange={(e) => {
                   if (e.target.value) patch({ staticPaths: { ...paths, [e.target.value]: '' } })
                 }}
               >
-                <option value="">选择迁移目标 机器</option>
+                <option value="">选择迁移目标机器</option>
                 {nodes
                   .filter((n) => !pathIds.includes(n.id))
                   .map((n) => (
@@ -158,7 +158,7 @@ export function RouteEditor({
           </div>
           <div className="form-grid">
             {useGroup ? (
-              <Field label="上游组" hint="候选上游需覆盖全部已选 机器。">
+              <Field label="上游组" hint="候选上游需覆盖全部已选机器。">
                 <select
                   required
                   value={r.upstreamId || ''}
@@ -200,7 +200,7 @@ export function RouteEditor({
             </Field>
           </div>
           {incompatible && (
-            <p className="danger-text">当前上游未覆盖全部目标 机器，请更换上游组或调整目标节点。</p>
+            <p className="danger-text">当前上游未覆盖全部目标机器，请更换上游组或调整目标节点。</p>
           )}
           <div className="checks">
             <label className="check">
@@ -244,7 +244,7 @@ export function RouteEditor({
             </label>
           </div>
           {r.cacheStatic && (
-            <small className="hint">在 机器 本地缓存脚本、样式、图片及字体。带 Cookie、授权或协议升级的请求会直达上游。</small>
+            <small className="hint">在机器本地缓存脚本、样式、图片及字体。带 Cookie、授权或协议升级的请求会直达上游。</small>
           )}
         </>
       )}

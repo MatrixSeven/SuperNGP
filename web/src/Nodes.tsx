@@ -1,64 +1,59 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Button } from '@arco-design/web-react'
 import { IconPlus } from '@arco-design/web-react/icon'
 import { ago, fmt, ident, request, time, useResource } from './api'
-import { Chip, ErrorBox, Grid, Heading, LinkButton, MeterBar, Panel, Refresh, Segments } from './ui'
+import { Chip, ErrorBox, Grid, Heading, LinkButton, MeterBar, Panel, Refresh, RowMenu, Segments } from './ui'
 import { JoinCommands } from './JoinCommands'
-import { NodeForm, NodeSheet, NodeStatus, rev } from './node-ui'
+import { NodeSheet, type NodeTab as SheetTab } from './NodeSheet'
+import { NodeForm, rejoinNode, RetirementDialog } from './node-dialogs'
+import { NodeStatus, rev } from './node-ui'
 import Migrations from './Migrations'
 import Releases from './Releases'
 import { hasUpgradePlatform, upgradeActive, WorkerUpgradeDialog } from './worker-upgrade'
-import type { Join, NodeRow, Site } from './models'
+import type { Join, NodeRow, Release, Site } from './models'
 import { freshMetrics } from './service-health'
+import { availableUpgrade, displayVersion, latestCompatible, matchesWorker, nodeRecovering, normalizeVersion } from './release-version'
+import { navigate, routeURL, useHashRoute } from './router'
 
 type NodeTab = 'list' | 'migrations' | 'releases'
 type StatusFilter = 'all' | 'online' | 'offline' | 'pending' | 'error'
 
-function resolveNodeTab(): NodeTab {
-  const [route, qs] = location.hash.slice(1).split('?')
-  if (route === 'migrations') return 'migrations'
-  if (route === 'releases') return 'releases'
-  const t = new URLSearchParams(qs).get('tab')
-  if (t === 'migrations' || t === 'releases') return t
-  return 'list'
-}
-
 export default function Nodes() {
-  const [tab, setTab] = useState<NodeTab>(resolveNodeTab)
-  const [scope, setScope] = useState<'active' | 'retired'>('active'),
-    [statusFilter, setStatusFilter] = useState<StatusFilter>('all'),
-    [search, setSearch] = useState(''),
-    [focus, setFocus] = useState(() => new URLSearchParams(location.hash.split('?')[1]).get('focus') || ''),
-    [upgrading, setUpgrading] = useState(''),
-    [edit, setEdit] = useState<NodeRow | null>(),
-    [info, setInfo] = useState<Join>()
+  const { params, setParams } = useHashRoute()
+  const tab = (['migrations', 'releases'].includes(params.get('tab') || '') ? params.get('tab') : 'list') as NodeTab
+  const scope = params.get('scope') === 'retired' ? 'retired' : 'active'
+  const statusFilter = (params.get('status') || 'all') as StatusFilter
+  const search = params.get('q') || ''
+  const focus = params.get('focus') || ''
+  const [upgrading, setUpgrading] = useState('')
+  const [edit, setEdit] = useState<NodeRow | null>()
+  const [retiring, setRetiring] = useState<NodeRow>()
+  const [info, setInfo] = useState<Join>()
+  const [joining, setJoining] = useState('')
 
-  useEffect(() => {
-    const sync = () => {
-      setTab(resolveNodeTab())
-      const id = new URLSearchParams(location.hash.split('?')[1]).get('focus')
-      if (id) setFocus(id)
-    }
-    window.addEventListener('hashchange', sync)
-    return () => window.removeEventListener('hashchange', sync)
-  }, [])
-
-  const siteCatalog = useResource((signal) => request<Site[]>('/services?view=summary', 'GET', undefined, signal), [])
-  const { data, error, loading, reload: reloadLive } = useResource(
-    async (s) => {
-      const [nodes] = await Promise.all([
-        request<NodeRow[]>('/nodes?view=summary', 'GET', undefined, s),
-      ])
-      return { nodes }
-    },
-    [],
-    7000,
-  )
+  const siteCatalog = useResource((signal) => tab === 'list' ? request<Site[]>('/services?view=summary', 'GET', undefined, signal)
+    : Promise.resolve(undefined), [tab])
+  const catalog = useResource((signal) => tab === 'list' ? request<Release[]>('/releases', 'GET', undefined, signal)
+    : Promise.resolve(undefined), [tab])
+  const { data, error, loading, reload: reloadLive } = useResource((signal) => tab === 'list'
+    ? request<NodeRow[]>('/nodes?view=summary', 'GET', undefined, signal) : Promise.resolve(undefined), [tab], tab === 'list' ? 7000 : 0)
+  const open = (node: NodeRow, nodeTab: SheetTab = 'overview', nodeAction?: 'reapply') =>
+    setParams({ focus: node.id, nodeTab, nodeAction })
+  const close = () => setParams({ focus: undefined, nodeTab: undefined, nodeAction: undefined })
+  async function join(node: NodeRow) {
+    if (joining) return
+    setJoining(node.id)
+    try {
+      const commands = await rejoinNode(node)
+      if (commands) setInfo(commands)
+    } finally { setJoining('') }
+  }
   const reload = () => {
     reloadLive()
     siteCatalog.reload()
+    catalog.reload()
   }
-  const scopedNodes = (data?.nodes || []).filter((n) => (scope === 'retired') === (n.status === 'retired'))
+  const scopedNodes = (data || []).filter((n) => (scope === 'retired') === (n.status === 'retired'))
   const counts = {
     all: scopedNodes.length,
     online: scopedNodes.filter((n) => n.status === 'online').length,
@@ -81,14 +76,14 @@ export default function Nodes() {
       ),
     )
 
-  const upgradeNode = data?.nodes.find((n) => n.id === upgrading)
-  const focused = data?.nodes.find((n) => n.id === focus)
+  const upgradeNode = data?.find((n) => n.id === upgrading)
+  const focused = data?.find((n) => n.id === focus)
 
   return (
     <>
       <Heading
         title="机器管理"
-        description="统一管理受管节点接入、运行状态、跨节点服务迁移与 机器 版本升级。"
+        description="统一管理受管节点接入、运行状态、跨节点服务迁移与机器版本升级。"
       >
         {tab === 'list' && <Refresh click={reload} loading={loading} />}
         {tab === 'list' && (
@@ -97,11 +92,11 @@ export default function Nodes() {
           </Button>
         )}
       </Heading>
-      <ErrorBox error={error || siteCatalog.error} />
+      <ErrorBox error={error || siteCatalog.error || catalog.error} />
       <div className="tabs-line">
         <Segments
           value={tab}
-          onChange={setTab}
+          onChange={(tab) => setParams({ tab, focus: undefined, nodeTab: undefined, nodeAction: undefined, q: undefined })}
           items={[
             ['list', '机器清单'],
             ['migrations', '机器迁移'],
@@ -132,7 +127,7 @@ export default function Nodes() {
                     key={k}
                     type="button"
                     className={'pill' + (statusFilter === k ? ' active' : '') + (k === 'error' && counts.error > 0 ? ' warn' : '')}
-                    onClick={() => setStatusFilter(k)}
+                    onClick={() => setParams({ status: k })}
                   >
                     {label}
                   </button>
@@ -144,10 +139,7 @@ export default function Nodes() {
                 aria-label="节点使用状态"
                 className="compact-select"
                 value={scope}
-                onChange={(e) => {
-                  setScope(e.target.value as 'active' | 'retired')
-                  setStatusFilter('all')
-                }}
+                onChange={(e) => setParams({ scope: e.target.value, status: 'all' })}
               >
                 <option value="active">在用节点</option>
                 <option value="retired">退役记录</option>
@@ -158,7 +150,7 @@ export default function Nodes() {
                 aria-label="搜索节点"
                 placeholder="搜索名称、主机或地址"
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => setParams({ q: e.target.value }, { replace: true })}
               />
             </div>
           </div>
@@ -166,24 +158,29 @@ export default function Nodes() {
               rows={nodes}
               className="worker-inventory"
               rowKey={(n) => n.id}
-              empty="尚无匹配的 机器"
+              empty="尚无匹配的机器"
               columns={[
                 {
-                  title: '机器 / 主机名',
-                  cell: (n) => (
-                    <>
+                  title: '机器 / 主机名', width: '22%',
+                  cell: (n) => {
+                    const latest = latestCompatible(catalog.data || [], n)
+                    const next = availableUpgrade(catalog.data || [], n)
+                    const current = latest && normalizeVersion(latest.version) === normalizeVersion(n.version)
+                    return <>
                       <div className="inline-badges worker-line">
                         <i className={'status-pin ' + (n.status === 'online' ? 'good' : n.status === 'offline' ? 'bad' : n.status === 'pending' ? 'warn' : 'idle')} />
-                        <LinkButton onClick={() => setFocus(n.id)}>{n.name}</LinkButton>
+                        <LinkButton onClick={() => open(n)}>{n.name}</LinkButton>
+                        {n.version && <small className="hint mono" title={[n.os, n.arch].join('/')}>{displayVersion(n.version)}</small>}
                       </div>
-                      <small className="subline mono">{[n.hostname, n.address].filter(Boolean).join(' · ') || '—'}</small>
-                      {n.os && <Chip>{n.os}/{n.arch}{n.version ? ' · ' + n.version : ''}</Chip>}
+                      <div className="worker-line"><small className="subline mono" title={[n.hostname, n.address].filter(Boolean).join(' · ')}>{[n.hostname, n.address].filter(Boolean).join(' · ') || '—'}</small>
+                        {n.status !== 'retired' && (next ? <Chip tone="blue">可升至 {displayVersion(next.version)}</Chip> : current && <Chip tone="good">已是最新</Chip>)}
+                      </div>
                     </>
-                  ),
+                  },
                 },
-                { title: '状态', cell: (n) => <><NodeStatus node={n} /><small className="subline" title={time(n.lastSeen)}>{ago(n.lastSeen)}</small></> },
+                { title: '状态', width: '11%', cell: (n) => <><NodeStatus node={n} /><small className="subline" title={time(n.lastSeen)}>{ago(n.lastSeen)}</small></> },
                 {
-                  title: '资源水位',
+                  title: '资源水位', width: '16%',
                   cell: (n) => {
                     const sample = freshMetrics(n)
                     return <div className="meter-pair" title={time(sample?.time)}>
@@ -193,7 +190,7 @@ export default function Nodes() {
                   },
                 },
                 {
-                  title: '实时负载',
+                  title: '实时负载', width: '11%',
                   cell: (n) => {
                     const sample = freshMetrics(n)
                     return <><strong className="mono">{fmt(sample ? n.requestsPerSecond : undefined, 2)}</strong> QPS
@@ -201,19 +198,15 @@ export default function Nodes() {
                   },
                 },
                 {
-                  title: '承载服务',
+                  title: '承载服务', width: '10%',
                   cell: (n) => {
                     const sites = (siteCatalog.data || []).filter((site) => site.enabled && site.nodeIds?.includes(n.id))
-                    return <div className="worker-services">
-                      <a className="link-button" href={'#services?worker=' + ident(n.id)}><Chip tone="blue">{sites.length} 个服务</Chip></a>
-                      <div className="inline-badges">
-                        {sites.slice(0, 2).map((site) => <Chip key={site.id}>{site.name}</Chip>)}
-                      </div>
-                    </div>
+                    return <a className="link-button" href={routeURL('services', { tab: 'sites', worker: n.id, from: 'nodes' })}
+                      title={sites.map((site) => site.name).join('、')}><Chip tone="blue">{sites.length} 个服务</Chip></a>
                   },
                 },
                 {
-                  title: '目标 / 生效',
+                  title: '目标 / 生效', width: '13%',
                   cell: (n) => <div className="worker-revision">
                     <span className="mono">{rev(n.desiredRevision)} / {rev(n.appliedRevision)}</span>
                     <div title={n.applyError || undefined}>
@@ -224,21 +217,42 @@ export default function Nodes() {
                   </div>,
                 },
                 {
-                  title: '操作',
-                  cell: (n) => (
-                    <div className="actions">
-                      <LinkButton onClick={() => setFocus(n.id)}>详情与发布</LinkButton>
-                      {n.status !== 'retired' && <a className="link-button" href={'#logs?node=' + ident(n.id)}>日志</a>}
-                      {hasUpgradePlatform(n) && (
-                        <LinkButton onClick={() => setUpgrading(n.id)}>
-                          {upgradeActive(n) ? '跟踪升级' : '升级'}
-                        </LinkButton>
-                      )}
-                      {n.status !== 'retired' && (
-                        <LinkButton onClick={() => setEdit(n)}>编辑</LinkButton>
-                      )}
+                  title: '操作', width: 152,
+                  cell: (n) => {
+                    if (n.status === 'retired') return <LinkButton onClick={() => open(n, 'history')}>查看历史</LinkButton>
+                    const pending = n.status === 'pending', offline = n.status === 'offline'
+                    const recovering = nodeRecovering(n)
+                    const problem = !!n.applyError || n.desiredRevision !== n.appliedRevision
+                    const next = availableUpgrade(catalog.data || [], n)
+                    const candidates = (catalog.data || []).filter((r) => matchesWorker(r, n))
+                    const hasOther = candidates.some((r) => normalizeVersion(r.version) !== normalizeVersion(n.version))
+                    const upgrade = hasUpgradePlatform(n) && (hasOther || upgradeActive(n))
+                      ? [{ label: upgradeActive(n) ? '跟踪升级' : next ? '升级到 ' + displayVersion(next.version) : '切换版本 / 回退', run: () => setUpgrading(n.id) }]
+                      : []
+                    const history = { label: '查看版本历史', run: () => open(n, 'history') }
+                    const migration = { label: '机器迁移', run: () => navigate('nodes', { tab: 'migrations', source: n.id }) }
+                    const rejoin = { label: '重新生成接入命令', danger: true, run: () => void join(n) }
+                    const retire = { label: '退役检查', danger: true, run: () => setRetiring(n) }
+                    return <div className="row-actions">
+                      {pending || offline ? <><Button type="text" size="mini" loading={joining === n.id} onClick={() => void join(n)}>
+                        {pending ? '接入命令' : '重新接入'}</Button>
+                        <LinkButton onClick={() => pending ? setEdit(n) : open(n)}>{pending ? '编辑' : '详情'}</LinkButton>
+                      </> : <>
+                        <Button size="mini" type={problem ? 'primary' : 'text'} disabled={recovering}
+                          onClick={() => open(n, 'publish')}>{problem ? '去发布' : '发布'}</Button>
+                        <a className="link-button" href={routeURL('logs', { node: n.id })}>日志</a>
+                      </>}
+                      <RowMenu items={pending
+                        ? [{ label: '查看详情', run: () => open(n) }, rejoin, retire]
+                        : [
+                          ...(offline ? [{ label: '查看配置与发布', run: () => open(n, 'publish') }, history] : []),
+                          ...upgrade, migration,
+                          ...(!offline ? [{ label: '编辑', run: () => setEdit(n) },
+                            { label: '强制重应用', disabled: recovering || !n.desiredRevision, run: () => open(n, 'danger', 'reapply') }] : []),
+                          ...(offline ? [] : [rejoin]), retire,
+                        ]} />
                     </div>
-                  ),
+                  },
                 },
               ]}
             />
@@ -252,24 +266,20 @@ export default function Nodes() {
           joined={setInfo}
         />
       )}
+      {retiring && <RetirementDialog node={retiring} close={() => setRetiring(undefined)} saved={() => { setRetiring(undefined); reload() }} />}
       {info && <JoinCommands info={info} close={() => setInfo(undefined)} />}
       {upgradeNode && (
         <WorkerUpgradeDialog key={upgradeNode.id} node={upgradeNode} track={false} saved={reload}
           close={() => setUpgrading('')}
           manage={() => {
             setUpgrading('')
-            location.hash = '#nodes?tab=releases&view=packages'
+            navigate('nodes', { tab: 'releases', view: 'packages' })
           }}
         />
       )}
-      {focused && (
-        <NodeSheet
-          node={focused}
-          sites={siteCatalog.data || []}
-          saved={reload}
-          close={() => setFocus('')}
-        />
-      )}
+      {focused && <NodeSheet key={focused.id + (params.get('nodeAction') || '')} node={focused}
+        sites={siteCatalog.data || []} saved={reload} close={close}
+        initialAction={params.get('nodeAction') === 'reapply' ? 'reapply' : undefined} />}
     </>
   )
 }

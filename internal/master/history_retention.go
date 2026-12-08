@@ -158,7 +158,7 @@ func releaseInUse(nodes []Node, release protocol.Release) error {
 			continue
 		}
 		samePlatform := n.OS == release.OS && n.Arch == release.Arch
-		if (n.ReleaseID == release.ID && n.UpgradeStatus != "failed") || (samePlatform && n.Version == release.Version) {
+		if (n.ReleaseID == release.ID && n.UpgradeStatus != "failed") || (samePlatform && normalizeVersion(n.Version) == normalizeVersion(release.Version)) {
 			return problem(409, "Worker %s 仍在使用或已分配此升级包", n.Name)
 		}
 		if samePlatform && n.recovering() {

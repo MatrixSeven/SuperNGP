@@ -2,12 +2,12 @@ import { useMemo, useState } from 'react'
 import { IconBranch, IconDashboard, IconDesktop, IconThunderbolt } from '@arco-design/web-react/icon'
 import { fmt, ident, request, useResource } from './api'
 import { bytes } from './models'
-import type { Cert, HostReport, NodeRow, Report, Site, Upstream } from './models'
+import type { Cert, NodeRow, Report, Site } from './models'
 import { Chip, ErrorBox, Grid, Heading, Panel, Refresh, Segments } from './ui'
-import { NodeSheet } from './node-ui'
+import { NodeSheet } from './NodeSheet'
 import Trends from './Trends'
 import OverviewAttention from './OverviewAttention'
-import Topology from './Topology'
+import { routeURL, useHashRoute } from './router'
 import TrafficDetail from './TrafficDetail'
 import { certificateHealth, freshMetrics } from './service-health'
 
@@ -27,9 +27,11 @@ function errorRate(r: Report) {
 }
 
 export default function Overview() {
-  const [range, setRange] = useState<Range>('1h'),
-    [group, setGroup] = useState<'node' | 'service'>('service'),
-    [sortKey, setSortKey] = useState<SortKey>('requests'),
+  const { params, setParams } = useHashRoute()
+  const range = windows.find(([key]) => key === params.get('range'))?.[0] || '1h'
+  const group = params.get('group') === 'node' ? 'node' : 'service'
+  const setRange = (range: Range) => setParams({ range })
+  const [sortKey, setSortKey] = useState<SortKey>('requests'),
     [sortAsc, setSortAsc] = useState(false),
     [epoch, setEpoch] = useState(0),
     [focus, setFocus] = useState(''),
@@ -37,12 +39,11 @@ export default function Overview() {
 
   const inventory = useResource(
     async (s) => {
-      const [sites, certs, upstreams] = await Promise.all([
+      const [sites, certs] = await Promise.all([
         request<Site[]>('/services?view=summary', 'GET', undefined, s),
         request<Cert[]>('/certificates', 'GET', undefined, s),
-        request<Upstream[]>('/upstreams', 'GET', undefined, s),
       ])
-      return { sites, certs, upstreams }
+      return { sites, certs }
     },
     [],
   )
@@ -51,28 +52,15 @@ export default function Overview() {
     [],
     20000,
   )
-  const hourly = useResource(
-    (signal) => request<Report[]>('/reports?range=1h&group=service', 'GET', undefined, signal),
-    [],
-    30000,
+  const serviceReports = useResource(
+    (signal) => request<Report[]>('/reports?range=' + range + '&group=service', 'GET', undefined, signal),
+    [range], 60000,
   )
-  const hostReports = useResource(
-    (signal) => request<HostReport[]>('/reports?range=1h&group=host', 'GET', undefined, signal),
-    [],
-    30000,
+  const machineReports = useResource(
+    (signal) => group === 'node' ? request<Report[]>('/reports?range=' + range + '&group=node', 'GET', undefined, signal) : Promise.resolve(undefined),
+    [range, group], group === 'node' ? 60000 : 0,
   )
-  const otherRange = useResource<Report[]>(
-    (signal) => range === '1h' ? Promise.resolve([]) : request('/reports?range=' + range + '&group=service', 'GET', undefined, signal),
-    [range],
-    range === '1h' ? 0 : 30000,
-  )
-  const serviceReports = range === '1h' ? hourly : otherRange
-  const groupedReports = useResource<Report[]>(
-    (signal) => group === 'service' ? Promise.resolve([]) : request('/reports?range=' + range + '&group=' + group, 'GET', undefined, signal),
-    [range, group],
-    group === 'service' ? 0 : 30000,
-  )
-  const reports = group === 'service' ? serviceReports : groupedReports
+  const reports = group === 'service' ? serviceReports : machineReports
 
   const nodes = workerState.data?.filter((n) => n.status !== 'retired') || [],
     online = nodes.filter((n) => n.status === 'online'),
@@ -92,10 +80,8 @@ export default function Overview() {
   const refresh = () => {
     inventory.reload()
     workerState.reload()
-    hourly.reload()
-    hostReports.reload()
-    if (range !== '1h') otherRange.reload()
-    if (group !== 'service') groupedReports.reload()
+    serviceReports.reload()
+    if (group === 'node') machineReports.reload()
     setEpoch((v) => v + 1)
   }
 
@@ -129,7 +115,7 @@ export default function Overview() {
 
   const stats = [
     {
-      title: '在线 机器',
+      title: '在线机器',
       value: workerState.data ? `${online.length} / ${nodes.length}` : '—',
       sub: !workerState.data ? '正在读取' : offline.length || pending ? [offline.length ? offline.length + ' 台离线' : '', pending ? pending + ' 台待接入' : ''].filter(Boolean).join(' · ') : nodes.length ? '全部在用节点在线' : '尚未接入节点',
       icon: IconDesktop,
@@ -165,15 +151,16 @@ export default function Overview() {
     <>
       <Heading title="运行总览">
         <Segments value={range} onChange={setRange} items={windows} />
+        <a className="link-button" href="#topology">流量拓扑 ↗</a>
         <Refresh click={refresh} loading={inventory.loading || workerState.loading} />
       </Heading>
-      <ErrorBox error={inventory.error || workerState.error || hostReports.error || hourly.error || serviceReports.error || reports.error} />
+      <ErrorBox error={inventory.error || workerState.error || serviceReports.error || reports.error} />
       <div className={'health-banner overview-health' + (hasFailed ? ' bad' : hasWarnings ? ' warn' : '')}>
         <span className="health-banner-title"><i className="pulse-dot" />
           {!inventory.data || !workerState.data ? (inventory.error || workerState.error) ? '无法读取集群状态' : '正在读取集群状态' : hasFailed ? '集群有异常' : hasWarnings ? '集群有待关注事项' : '集群运行正常'}
         </span>
-        {!!offline.length && <a href="#nodes">{offline.length} 台 机器 离线</a>}
-        {!!pending && <a href="#nodes">{pending} 台 机器 待接入</a>}
+        {!!offline.length && <a href="#nodes">{offline.length} 台机器离线</a>}
+        {!!pending && <a href="#nodes">{pending} 台机器待接入</a>}
       </div>
 
       <section className="cluster-rollup" aria-label="当前集群状态">
@@ -187,8 +174,6 @@ export default function Overview() {
         })}
       </section>
 
-      <Topology nodes={nodes} sites={inventory.data?.sites || []} upstreams={inventory.data?.upstreams || []}
-        certs={inventory.data?.certs || []} reports={hostReports.data || []} ready={!!inventory.data && !!workerState.data} inspectNode={setFocus} />
       <div className="operations-overview">
         <OverviewAttention
           nodes={nodes}
@@ -207,7 +192,7 @@ export default function Overview() {
         tools={
           <Segments
             value={group}
-            onChange={(value) => { setGroup(value); setTraffic(undefined) }}
+            onChange={(value) => { setParams({ group: value }); setTraffic(undefined) }}
             items={[
               ['service', '按服务'],
               ['node', '按机器'],
@@ -261,7 +246,10 @@ export default function Overview() {
                 r.sampleCount ? (
                   <span className="num-cell">
                     {fmt(r.errors4xx)} /{' '}
-                    <span className={r.errors5xx > 0 ? 'danger-text' : ''}>{fmt(r.errors5xx)}</span>
+                    {r.errors5xx > 0 ? <a className="link-button danger-text"
+                      href={routeURL('logs', { [group === 'service' ? 'service' : 'node']: r.id, preset: '5xx', minutes: rangeMinutes[range] })}>
+                      {fmt(r.errors5xx)}
+                    </a> : fmt(r.errors5xx)}
                   </span>
                 ) : (
                   '—'

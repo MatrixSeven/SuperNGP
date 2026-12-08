@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Button, Message } from '@arco-design/web-react'
 import { IconPlus } from '@arco-design/web-react/icon'
 import { ident, message, request, time, useResource } from './api'
@@ -13,6 +13,7 @@ import {
   LinkButton,
   Panel,
   Refresh,
+  RowMenu,
   Segments,
   Sheet,
 } from './ui'
@@ -23,6 +24,7 @@ import CertificateDeployments from './CertificateDeployments'
 import CertificateSwitch from './CertificateSwitch'
 import { AcmeFields, canReissue, certificateBusy, defaultAcme, defaultAcmeEmail, matchedAcmeOptions, ReissueCertificate } from './acme-form'
 import SSLMonitors from './SSLMonitors'
+import { navigate, routeURL, useHashRoute } from './router'
 
 interface Check {
   scope: string
@@ -190,7 +192,7 @@ function TLSResults({
   const rows = checks.filter((c) => (publicEntry ? c.scope === 'public' : c.scope === 'node'))
   return (
     <div className="cert-probe-group">
-      <h3>{publicEntry ? '公网入口 · 浏览器看到' : '机器 源站 · Nginx 提供'}</h3>
+      <h3>{publicEntry ? '公网入口 · 浏览器看到' : '机器源站 · Nginx 提供'}</h3>
       {!rows.length ? (
         <p className="hint">暂无探测记录</p>
       ) : (
@@ -294,7 +296,7 @@ export function CertSheet({
             ['到期时间', time(cert.expiresAt)],
             [
               '使用服务',
-              bound.map((s) => s.name).join('、') || (requested ? '计划部署到 ' + requested.name : '未绑定'),
+              bound.length ? <div className="inline-badges">{bound.map((s) => <a key={s.id} className="link-button" href={routeURL('services', { tab: 'sites', site: s.id })}>{s.name}</a>)}</div> : requested ? '计划部署到 ' + requested.name : '未绑定',
             ],
             [
               '签发方式',
@@ -344,7 +346,7 @@ export function CertSheet({
       >
         <ErrorBox error={probeError || checks.error} />
         {differentEdge && (
-          <p className="note">公网入口与 机器 使用了不同证书。浏览器显示公网入口一侧的证书。</p>
+          <p className="note">公网入口与机器使用了不同证书。浏览器显示公网入口一侧的证书。</p>
         )}
         <div className="cert-probes">
           <TLSResults checks={rows} publicEntry={false} nodes={nodes} />
@@ -376,7 +378,7 @@ export function CertSheet({
             setChain('')
             setKey('')
             saved()
-            Message.success('已保存证书，使用该证书的 机器 会同步并重载')
+            Message.success('已保存证书，使用该证书的机器会同步并重载')
           }}
         >
           <Field label="完整证书链 PEM">
@@ -428,32 +430,18 @@ export function CertSheet({
   )
 }
 
-function resolveCertTab(): 'cert' | 'dns' | 'monitors' {
-  const [route, qs] = location.hash.slice(1).split('?')
-  if (route === 'ssl-monitors') return 'monitors'
-  const t = new URLSearchParams(qs).get('tab')
-  if (t === 'dns' || t === 'monitors') return t
-  return 'cert'
-}
-
 export default function Certificates() {
-  const [tab, setTab] = useState<'cert' | 'dns' | 'monitors'>(resolveCertTab),
-    [issue, setIssue] = useState(false),
-    [search, setSearch] = useState(''),
-    [focus, setFocus] = useState(() => new URLSearchParams(location.hash.split('?')[1]).get('id') || ''),
+  const { params, setParams } = useHashRoute()
+  const at = params.get('tab')
+  const tab = at === 'dns' || at === 'monitors' ? at : 'cert'
+  const search = params.get('q') || ''
+  const focus = params.get('id') || ''
+  const setFocus = (id: string) => setParams({ tab: 'cert', id })
+  const [issue, setIssue] = useState(false),
     [renewId, setRenewId] = useState(''),
     [deleteCert, setDeleteCert] = useState<Cert>(),
     [edit, setEdit] = useState<Domain | null>(),
     [records, setRecords] = useState<Domain>()
-  useEffect(() => {
-    const sync = () => {
-      setTab(resolveCertTab())
-      const id = new URLSearchParams(location.hash.split('?')[1]).get('id')
-      if (id) setFocus(id)
-    }
-    window.addEventListener('hashchange', sync)
-    return () => window.removeEventListener('hashchange', sync)
-  }, [])
   const siteCatalog = useResource((signal) => request<Site[]>('/services?view=summary', 'GET', undefined, signal), [])
   const { data, error, loading, reload: reloadLive } = useResource(
     async (s) => {
@@ -475,7 +463,7 @@ export default function Certificates() {
   const renew = data?.certs.find((c) => c.id === renewId)
   return (
     <>
-      <Heading title="证书与安全" description="托管证书用于部署到 机器。SSL 到期监控通过 HTTPS 地址检查实际对外提供的证书。">
+      <Heading title="证书与安全" description="托管证书用于部署到机器。SSL 到期监控通过 HTTPS 地址检查实际对外提供的证书。">
         {tab !== 'monitors' && <Refresh click={reload} loading={loading} />}
         {tab !== 'monitors' && (
           <Button
@@ -491,7 +479,7 @@ export default function Certificates() {
       <div className="tabs-line">
         <Segments
           value={tab}
-          onChange={setTab}
+          onChange={(tab) => setParams({ tab, id: undefined, q: undefined })}
           items={[
             ['cert', '托管证书'],
             ['dns', 'DNS 托管'],
@@ -511,7 +499,7 @@ export default function Certificates() {
               aria-label="搜索证书"
               placeholder="搜索名称或域名"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => setParams({ q: e.target.value }, { replace: true })}
             />
           }
           flush
@@ -560,10 +548,10 @@ export default function Certificates() {
                   const bound = (siteCatalog.data || []).filter((s) => s.certificateId === c.id)
                   if (!bound.length) return <span className="entry-secondary">未绑定</span>
                   return <div className="cert-list-usage">
-                    <span className="entry-clip" title={bound[0].name}>{bound[0].name}</span>
-                    {bound.length > 1 && <button className="link-button" type="button"
-                      aria-label={`查看 ${c.name} 绑定的 ${bound.length} 个服务`}
-                      onClick={() => setFocus(c.id)}>+{bound.length - 1}</button>}
+                    <a className="entry-clip link-button" title={bound[0].name}
+                      href={routeURL('services', { tab: 'sites', site: bound[0].id })}>{bound[0].name}</a>
+                    {bound.length > 1 && <RowMenu items={bound.slice(1).map((site) => ({ label: site.name,
+                      run: () => navigate('services', { tab: 'sites', site: site.id }) }))} />}
                   </div>
                 },
               },
@@ -579,7 +567,7 @@ export default function Certificates() {
               },
               {
                 title: '操作',
-                width: 100,
+                width: 140,
                 cell: (c) => (
                   <div className="actions">
                     {canReissue(c) && !certificateBusy(c) && (

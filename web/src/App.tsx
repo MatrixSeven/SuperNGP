@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Button } from '@arco-design/web-react'
 import {
@@ -15,11 +15,12 @@ import {
   IconSafe,
   IconSearch,
   IconSettings,
+  IconShareAlt,
 } from '@arco-design/web-react/icon'
 import { ApiError, message, request, useResource } from './api'
 import { ErrorBox } from './ui'
 import Overview from './Overview'
-import Services from './Services'
+import { useHashRoute } from './router'
 import Nodes from './Nodes'
 import Certificates from './Certificates'
 import Logs from './Logs'
@@ -28,8 +29,12 @@ import SystemSettings from './SystemSettings'
 import WechatLogin from './WechatLogin'
 import CommandPalette from './CommandPalette'
 
+const TopologyPage = lazy(() => import('./TopologyPage'))
+const Services = lazy(() => import('./Services'))
+
 const pages = [
   { id: 'overview', name: '运行总览', icon: IconDashboard, view: Overview, group: '总览与观测' },
+  { id: 'topology', name: '流量拓扑', icon: IconShareAlt, view: TopologyPage, group: '总览与观测' },
   { id: 'logs', name: '日志中心', icon: IconCodeBlock, view: Logs, group: '总览与观测' },
   { id: 'services', name: '流量与入口', icon: IconBranch, view: Services, group: '流量与证书' },
   { id: 'certificates', name: '证书与安全', icon: IconSafe, view: Certificates, group: '流量与证书' },
@@ -39,15 +44,6 @@ const pages = [
 ]
 
 const groups = ['总览与观测', '流量与证书', '节点与运维', '告警与系统'] as const
-
-// Map legacy flat hash routes to the reorganized IA so existing links & bookmarks keep working.
-const legacyAliases: Record<string, string> = {
-  upstreams: 'services',
-  migrations: 'nodes',
-  releases: 'nodes',
-  'ssl-monitors': 'certificates',
-  settings: 'alerts',
-}
 
 export interface Session {
   username: string
@@ -136,12 +132,6 @@ function Login({ done }: { done: (s: Session) => void }) {
   )
 }
 
-function resolvePage() {
-  const raw = location.hash.slice(1).split('?')[0]
-  const id = legacyAliases[raw] || raw
-  return pages.find((p) => p.id === id) || pages[0]
-}
-
 function GlobalPublishPill() {
   const { data } = useResource(
     (s) => request<{ failed: number; syncing: number }>('/nodes?view=status', 'GET', undefined, s),
@@ -165,9 +155,12 @@ function GlobalPublishPill() {
 export default function App() {
   const [session, setSession] = useState<Session | null>(),
     [error, setError] = useState(''),
-    [page, setPage] = useState(resolvePage),
     [mobile, setMobile] = useState(false),
     [palette, setPalette] = useState(false)
+
+  const { page: pageId } = useHashRoute()
+  const page = pages.find((item) => item.id === pageId) || pages[0]
+  useEffect(() => setMobile(false), [pageId])
 
   async function check() {
     setError('')
@@ -181,10 +174,6 @@ export default function App() {
   useEffect(() => {
     void check()
     const expired = () => setSession(null)
-    const route = () => {
-      setPage(resolvePage())
-      setMobile(false)
-    }
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
@@ -192,11 +181,9 @@ export default function App() {
       }
     }
     window.addEventListener('session-ended', expired)
-    window.addEventListener('hashchange', route)
     window.addEventListener('keydown', onKey)
     return () => {
       window.removeEventListener('session-ended', expired)
-      window.removeEventListener('hashchange', route)
       window.removeEventListener('keydown', onKey)
     }
   }, [])
@@ -261,7 +248,7 @@ export default function App() {
             <strong>{page.name}</strong>
           </div>
           <div className="topbar-right">
-            <GlobalPublishPill />
+            {page.id !== 'overview' && <GlobalPublishPill />}
             <button
               type="button"
               className="cmd-trigger"
@@ -293,9 +280,9 @@ export default function App() {
           </div>
         </div>
         <div className="workspace" key={page.id}>
-          <div className="workspace-inner">
+          <div className={'workspace-inner' + (page.id === 'topology' ? ' workspace-full' : '')}>
             <ErrorBox error={error} />
-            <Page />
+            <Suspense fallback={<p className="hint">正在加载页面…</p>}><Page key={page.id} /></Suspense>
           </div>
         </div>
       </main>

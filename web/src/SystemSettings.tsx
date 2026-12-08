@@ -37,7 +37,7 @@ function NginxPolicyDialog({
         Message.success('运行与日志策略已保存，下次发布配置时生效')
       }}
     >
-      <p className="note">保存后作为草稿策略生效，将在下一次配置发布时下发到选中的 机器。</p>
+      <p className="note">保存后作为草稿策略生效，将在下一次配置发布时下发到选中的机器。</p>
       <div className="form-grid">
         <Field label="Nginx 工作进程数" hint="Linux 可填 auto 或 1–256；Windows 固定为 1。">
           <input
@@ -155,7 +155,7 @@ export default function SystemSettings() {
             ]}
           />
           <p className="hint gap-top">
-            修改此策略后，需在「服务与路由 → 配置发布」中将新版本下发到对应 机器 才会生效。
+            修改此策略后，需在「服务与路由 → 配置发布」中将新版本下发到对应机器才会生效。
           </p>
         </Panel>
 

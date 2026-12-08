@@ -14,6 +14,8 @@ type Inlet = { key: string; label: string; entries: Entry[]; root?: string; expa
 type View = 'focus' | 'root' | 'all'
 type Line = { from: string; to: string; flow: Flow; moving: boolean; owners: string[] }
 type Anchor = { left: number; right: number; y: number }
+import { routeURL, useHashRoute } from './router'
+
 const nodeKey = (id: string) => 'node:' + id
 const entryKey = (id: string) => 'domain:' + id
 const rootKey = (root: string) => 'root:' + root
@@ -72,7 +74,7 @@ function useAnchors(key: string) {
   return { board, positions }
 }
 
-export default function Topology({ sites, nodes, upstreams, certs, reports, ready, inspectNode }: {
+export default function Topology({ sites, nodes, upstreams, certs, reports, ready, inspectNode, inspectService }: {
   sites: Site[]
   nodes: NodeRow[]
   upstreams: Upstream[]
@@ -80,13 +82,13 @@ export default function Topology({ sites, nodes, upstreams, certs, reports, read
   reports: HostReport[]
   ready: boolean
   inspectNode: (id: string) => void
+  inspectService: (id: string) => void
 }) {
-  const [show, setShow] = useState(true)
-  const [chosenMode, setMode] = useState<View>()
-  const [filter, setFilter] = useState<'all' | 'issues'>('all')
-  const [worker, setWorker] = useState('')
-  const [search, setSearch] = useState('')
-  const [root, setRoot] = useState('')
+  const { params, setParams } = useHashRoute()
+  const mode = params.get('mode')
+  const chosenMode = (mode === 'all' || mode === 'root' || mode === 'focus') ? mode as View : undefined
+  const filter = params.get('filter') === 'issues' ? 'issues' : 'all'
+  const worker = params.get('worker') || '', search = params.get('q') || '', root = params.get('root') || ''
   const [opened, setOpened] = useState<string[]>([])
   const [reveal, setReveal] = useState(false)
   const [hover, setHover] = useState('')
@@ -127,7 +129,7 @@ export default function Topology({ sites, nodes, upstreams, certs, reports, read
   }
   const matched = entries.filter((entry) =>
     (!source || sitesOnWorker.has(entry.site.id)) && (!root || root === entry.root) &&
-    (!keyword || entry.domain.toLowerCase().includes(keyword)) && (filter !== 'issues' || isIssue(entry)))
+    (!keyword || [entry.domain, entry.site.name].some((value) => value.toLowerCase().includes(keyword))) && (filter !== 'issues' || isIssue(entry)))
   const byTraffic = [...matched].sort((a, b) =>
     (reportMap.get(b.id)?.requests || 0) - (reportMap.get(a.id)?.requests || 0))
   const topSix = new Set(byTraffic.slice(0, 6).map((entry) => entry.id))
@@ -193,7 +195,7 @@ export default function Topology({ sites, nodes, upstreams, certs, reports, read
     visibleWorkers.has(node.id) || full || source === node.id ||
     (filter === 'issues' && !source && !keyword && !root && node.status === 'offline'))
   const targetCards = graph.targets.filter((item) => visibleTargets.has(item.id))
-  const layout = show ? JSON.stringify([rows.map((row) => row.key), nodeCards.map((node) => node.id), targetCards.map((item) => item.id)]) : ''
+  const layout = JSON.stringify([rows.map((row) => row.key), nodeCards.map((node) => node.id), targetCards.map((item) => item.id)])
   const { board, positions } = useAnchors(layout)
   const activeEntries = active.startsWith('root:')
     ? new Set(rows.filter((row) => row.key === active || row.entries.some((entry) => rootKey(entry.root) === active)).map((row) => row.key))
@@ -245,9 +247,8 @@ export default function Topology({ sites, nodes, upstreams, certs, reports, read
     setPinned(row.key)
   }
   const allRoots = [...new Set(entries.map((entry) => entry.root))].sort()
-  return <Panel title="实时流量拓扑" tools={<button className="link-button" type="button" aria-expanded={show}
-    onClick={() => { setShow(!show); clearFocus() }}>{show ? '折叠' : '展开拓扑'}</button>}>
-    {show && (!ready ? <p className="hint">正在读取链路…</p> : !entries.length && !nodes.length ? (
+  return <Panel title="实时流量拓扑">
+    {!ready ? <p className="hint">正在读取链路…</p> : !entries.length && !nodes.length ? (
       <div className="topology-onboard">
         <a href="#nodes"><IconDesktop /> 接入机器</a>
         <a href="#services"><IconBranch /> 新建服务与路由</a>
@@ -256,19 +257,19 @@ export default function Topology({ sites, nodes, upstreams, certs, reports, read
     ) : <>
       <div className="topology-toolbar">
         <div className="actions">
-          <Segments value={view} onChange={(next) => { setMode(next); setReveal(false); clearFocus() }}
+          <Segments value={view} onChange={(next) => { setParams({ mode: next }); setReveal(false); clearFocus() }}
             items={(['focus', 'root', 'all'] as View[]).map((key) => [key, labels[key]] as const)} />
-          <Segments value={filter} onChange={(next) => { setFilter(next); clearFocus() }} items={[['all','全部链路'], ['issues','仅看异常']]} />
+          <Segments value={filter} onChange={(next) => { setParams({ filter: next }); clearFocus() }} items={[['all','全部链路'], ['issues','仅看异常']]} />
         </div>
         <div className="actions">
           <input className="compact-select topology-search" type="search" aria-label="搜索拓扑域名" placeholder="搜索域名"
-            value={search} onChange={(e) => { setSearch(e.target.value); clearFocus() }} />
-          <select className="compact-select" aria-label="拓扑根域名" value={root} onChange={(e) => { setRoot(e.target.value); clearFocus() }}>
+            value={search} onChange={(e) => { setParams({ q: e.target.value }, { replace: true }); clearFocus() }} />
+          <select className="compact-select" aria-label="拓扑根域名" value={root} onChange={(e) => { setParams({ root: e.target.value }); clearFocus() }}>
             <option value="">全部根域名</option>
             {allRoots.map((zone) => <option key={zone}>{zone}</option>)}
           </select>
-          <select className="compact-select" aria-label="按 机器 筛选拓扑" value={source} onChange={(e) => { setWorker(e.target.value); clearFocus() }}>
-            <option value="">按 机器 筛选</option>
+          <select className="compact-select" aria-label="按机器筛选拓扑" value={source} onChange={(e) => { setParams({ worker: e.target.value }); clearFocus() }}>
+            <option value="">按机器筛选</option>
             {nodes.map((node) => <option key={node.id} value={node.id}>{node.name}</option>)}
           </select>
         </div>
@@ -329,7 +330,7 @@ export default function Topology({ sites, nodes, upstreams, certs, reports, read
                 return <div key={row.key} {...card(row.key)}>
                   <div className="topology-entry-line">
                     <button type="button" title={row.label} aria-pressed={row.root ? undefined : pinned === row.key}
-                      aria-expanded={row.root ? !!row.expanded : undefined} onClick={() => row.root ? openRoot(row) : pin(row.key)}>
+                      aria-expanded={row.root ? !!row.expanded : undefined} onClick={() => row.root ? openRoot(row) : (pin(row.key), inspectService(site.id))}>
                       <i className={'status-pin ' + (issues ? 'bad' : site.enabled ? 'good' : '')} />{row.label}
                     </button>
                     <a href={href} aria-label={'打开域名入口 ' + row.label} title="打开域名入口">↗</a>
@@ -372,7 +373,7 @@ export default function Topology({ sites, nodes, upstreams, certs, reports, read
                   <button type="button" title={target.name} aria-pressed={pinned === target.id} onClick={() => pin(target.id)}>
                     <IconBranch />{target.name}
                   </button>
-                  {target.kind === 'group' && <a href="#services?tab=upstreams" aria-label={'打开上游 ' + target.name}>↗</a>}
+                  {target.kind === 'group' && <a href={routeURL('services', { tab: 'upstreams', q: target.name })} aria-label={'打开上游 ' + target.name}>↗</a>}
                 </div>
                 <small>{target.description}</small>
               </div>)}
@@ -381,6 +382,6 @@ export default function Topology({ sites, nodes, upstreams, certs, reports, read
           </section>
         </div>
       )}
-    </>)}
+    </>}
   </Panel>
 }

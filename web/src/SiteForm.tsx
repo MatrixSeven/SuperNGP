@@ -1,0 +1,383 @@
+import { useState } from 'react'
+import { Button, Message } from '@arco-design/web-react'
+import { IconPlus } from '@arco-design/web-react/icon'
+import { ident, message, request } from './api'
+import { Field, FormDialog, LinkButton, Segments } from './ui'
+import type { AccessPolicy, Cert, NodeRow, Site, Upstream } from './models'
+import { NodeChecks } from './node-ui'
+import { usable } from './upstream-editor'
+import { RouteEditor } from './route-editor'
+import { PolicySelect } from './AccessPolicies'
+
+export default function SiteForm({
+  initial,
+  nodes,
+  upstreams,
+  certs,
+  policies,
+  close,
+  saved,
+  embedded,
+}: {
+  initial: Site
+  nodes: NodeRow[]
+  upstreams: Upstream[]
+  certs: Cert[]
+  policies: AccessPolicy[]
+  close: () => void
+  saved: (site: Site, published: boolean) => void
+  embedded?: boolean
+}) {
+  const [site, setSite] = useState(() => ({
+    ...initial, maxBodyMiB: initial.maxBodyMiB || (initial.localIngress || initial.managedIngress ? 0 : 1),
+  })),
+    [domains, setDomains] = useState(initial.domains.join('\n')),
+    [publishNow, setPublishNow] = useState(false),
+    [listener, setListener] = useState<'http' | 'https'>(initial.httpsPort ? 'https' : 'http')
+  function field<K extends keyof Site>(key: K, v: Site[K]) {
+    setSite((p) => ({ ...p, [key]: v }))
+  }
+  const targets = site.nodeIds || []
+  const custom = !!(site.localIngress || site.managedIngress)
+  const needs = [
+    ...(site.localIngress ? ['local-ingress-profile'] : []),
+    ...(site.managedIngress ? ['managed-ingress'] : []),
+    ...(site.http2 ? ['http2'] : []),
+    ...(site.accessPolicyId || site.routes.some((route) => route.accessPolicyId) ? ['access-control'] : []),
+    ...(site.ipv6 ? ['ipv6'] : []),
+    ...(site.hsts ||
+    site.maxBodyMiB === -1 ||
+    (site.redirectHttps && site.redirectHttpsStatus === 301) ||
+    site.routes.some((r) => r.cacheStatic)
+      ? ['site-http-policy']
+      : []),
+    ...((site.maxBodyMiB ?? 1) > 1 ? ['site-body-size'] : []),
+    ...(site.routes.some((r) => r.type === 'static') ? ['static'] : []),
+    ...(site.routes.some((r) => r.sse) ? ['sse'] : []),
+  ]
+  const missing = nodes.filter(
+    (n) => targets.includes(n.id) && needs.some((key) => !n.capabilities?.includes(key)),
+  )
+  const hasAdvanced = !!(
+    site.ipv6 ||
+    site.hsts ||
+    site.http2 ||
+    site.redirectHttps ||
+    (site.maxBodyMiB && site.maxBodyMiB !== 1)
+  )
+  return (
+    <FormDialog
+      drawer
+      embedded={embedded}
+      title={site.id ? '编辑服务' : '新建服务'}
+      close={close}
+      ok={publishNow && targets.length ? '保存并立即发布' : '保存草稿'}
+      submit={async () => {
+        const payload = {
+          ...site,
+          domains: domains
+            .trim()
+            .split(/[\s,，]+/)
+            .filter(Boolean),
+        }
+        if (!payload.domains.length || !site.routes.length && !site.managedIngress) throw Error('请至少添加一个域名和一条路由')
+        if (site.managedIngress && (
+          site.httpPort > 0 && !site.managedIngress.http?.trim() ||
+          site.httpsPort > 0 && !site.managedIngress.https?.trim()
+        )) throw Error('请填写已启用的监听对应的 Nginx 配置')
+        for (const r of site.routes) {
+          if (r.upstreamId && !upstreams.some((u) => u.id === r.upstreamId && usable(u, targets)))
+            throw Error(r.path + ' 的上游组未覆盖所选机器')
+          if (r.type === 'static' && !r.path.endsWith('/')) throw Error('静态目录路径前缀应以 / 结尾')
+        }
+        const result = await request<Site>('/services' + (site.id ? '/' + ident(site.id) : ''), site.id ? 'PUT' : 'POST', payload)
+        if (publishNow && targets.length) {
+          try {
+            await request('/publish', 'POST', { nodeIds: targets })
+          } catch (error) {
+            saved(result, false)
+            Message.error('草稿已保存，发布失败：' + message(error))
+            return
+          }
+          Message.success('服务已保存并下发发布版本，请查看节点生效状态')
+        } else {
+          Message.success('服务草稿已保存（需发布后在机器生效）')
+        }
+        saved(result, publishNow && targets.length > 0)
+      }}
+    >
+      <section className="form-section">
+        <div className="form-section-head">
+          <h3>1. 基础信息与域名</h3>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={site.enabled}
+              onChange={(e) => field('enabled', e.target.checked)}
+            />
+            启用服务
+          </label>
+        </div>
+        <div className="form-grid">
+          <Field label="服务名称">
+            <input
+              required
+              placeholder="例如 官网主站"
+              value={site.name}
+              onChange={(e) => field('name', e.target.value)}
+            />
+          </Field>
+          <Field label="绑定域名" hint="多个域名用空格、逗号或换行分开">
+            <textarea
+              required
+              rows={2}
+              value={domains}
+              onChange={(e) => setDomains(e.target.value)}
+              placeholder="app.example.com"
+            />
+          </Field>
+        </div>
+      </section>
+
+      <section className="form-section">
+        <div className="form-section-head">
+          <h3>2. 目标机器（可多选）</h3>
+          <small className="hint">已选 {targets.length} 台</small>
+        </div>
+        <NodeChecks nodes={nodes} value={targets} change={(v) => field('nodeIds', v)} />
+      </section>
+
+      <section className="form-section">
+        <div className="form-section-head">
+          <h3>3. 路由规则</h3>
+          {!custom && <div className="actions"><Button size="small" onClick={() => setSite({
+            ...site, hsts: false, redirectHttps: false, maxBodyMiB: 0,
+            managedIngress: {
+              http: '', https: '',
+            },
+          })}>使用自定义配置</Button><Button
+            size="small"
+            icon={<IconPlus />}
+            onClick={() =>
+              field('routes', [...site.routes, { path: '/', target: '', webSocket: false, timeoutSeconds: 60 }])
+            }
+          >
+            添加路由
+          </Button></div>}
+        </div>
+        {!custom && (site.ipAccess && site.ipAccess.mode !== 'off' ? (
+          <p className="hint">此站点启用了独立 IP 规则。关闭后可改用共享站点策略，单条路径仍可选择覆盖策略。</p>
+        ) : <PolicySelect value={site.accessPolicyId} policies={policies} onChange={(id) => field('accessPolicyId', id || undefined)} />)}
+        {missing.length > 0 && (
+          <p className="note">
+            {missing
+              .map(
+                (n) =>
+                  n.name + '（缺少 ' + needs.filter((key) => !n.capabilities?.includes(key)).join('、') + '）',
+              )
+              .join('；')}
+            。可先保存草稿，发布前请升级或接入支持这些功能的机器。
+          </p>
+        )}
+        {site.localIngress && <p className="note">
+          路由由目标机器上的 {site.localIngress} 配置管理。这里可更新域名、端口和证书。
+        </p>}
+        {site.managedIngress && <div className="form-block stack">
+          <div className="actions">
+            <Segments value={listener} onChange={setListener} items={[['http', 'HTTP 配置'], ['https', 'HTTPS 配置']]} />
+            {!initial.managedIngress && <LinkButton onClick={() => setSite({
+              ...site, managedIngress: undefined, hsts: initial.hsts, redirectHttps: initial.redirectHttps,
+              maxBodyMiB: initial.maxBodyMiB || 1,
+            })}>返回常规路由</LinkButton>}
+          </div>
+          <Field label={listener === 'https' ? 'HTTPS 自定义 Nginx 配置' : 'HTTP 自定义 Nginx 配置'}
+            hint="编辑 server 内部指令。location 配置路径，proxy_set_header 配置代理请求头，client_max_body_size 配置上传上限。">
+            <textarea className="nginx-config-field" rows={18} spellCheck={false}
+              value={site.managedIngress[listener] || ''}
+              onChange={(e) => field('managedIngress', { ...site.managedIngress, [listener]: e.target.value })} />
+          </Field>
+          <p className="hint">域名、监听和证书在服务表单中配置。发布后由机器检查配置，再热加载。</p>
+        </div>}
+        {!custom && site.routes.map((r, i) => (
+          <RouteEditor
+            key={i}
+            route={r}
+            targetIds={targets}
+            nodes={nodes}
+            upstreams={upstreams}
+            policies={policies}
+            change={(v) =>
+              field(
+                'routes',
+                site.routes.map((old, j) => (j === i ? v : old)),
+              )
+            }
+            remove={
+              site.routes.length > 1
+                ? () =>
+                    field(
+                      'routes',
+                      site.routes.filter((_, j) => j !== i),
+                    )
+                : undefined
+            }
+          />
+        ))}
+      </section>
+
+      <section className="form-section">
+        <div className="form-section-head">
+          <h3>4. 监听端口与 TLS 证书</h3>
+        </div>
+        <div className="form-grid">
+          <Field label="HTTP 监听端口">
+            <input
+              type="number"
+              required
+              min={0}
+              max={65535}
+              value={site.httpPort}
+              onChange={(e) => field('httpPort', Number(e.target.value))}
+            />
+          </Field>
+          <Field label="HTTPS 监听端口" hint="0 表示仅使用 HTTP">
+            <input
+              type="number"
+              min={0}
+              max={65535}
+              required
+              value={site.httpsPort}
+              onChange={(e) =>
+                setSite({
+                  ...site,
+                  httpsPort: Number(e.target.value),
+                  http2: Number(e.target.value) > 0 && site.http2,
+                  hsts: Number(e.target.value) > 0 && site.hsts,
+                })
+              }
+            />
+          </Field>
+        </div>
+        <Field
+          label="TLS 证书"
+          hint="如需自动申请 Let's Encrypt 证书，可先以 HTTP 80 保存服务，再在列表点击「申请证书」一键签发并启用 HTTPS。"
+        >
+          <select
+            value={site.certificateId || ''}
+            required={site.httpsPort > 0}
+            onChange={(e) =>
+              setSite({
+                ...site,
+                certificateId: e.target.value,
+                http2: !!e.target.value && site.http2,
+                hsts: !!e.target.value && site.hsts,
+              })
+            }
+          >
+            <option value="">不绑定证书</option>
+            {certs.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+      </section>
+
+      {!custom && <details className="form-section-collapse" open={hasAdvanced || undefined}>
+        <summary>5. 高级 HTTP 与安全策略（请求体上限、IPv6、跳转、HSTS、HTTP/2）</summary>
+        <div className="stack">
+          <div className="form-grid">
+            <div className="stack">
+              <Field label="请求体上限（MiB）" hint="默认 1 MiB，超限返回 HTTP 413。">
+                <input
+                  required
+                  type="number"
+                  min={1}
+                  max={1024}
+                  value={site.maxBodyMiB === -1 ? '' : site.maxBodyMiB || ''}
+                  disabled={site.maxBodyMiB === -1}
+                  placeholder={site.maxBodyMiB === -1 ? '不限大小' : undefined}
+                  onChange={(e) => field('maxBodyMiB', Number(e.target.value))}
+                />
+              </Field>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={site.maxBodyMiB === -1}
+                  onChange={(e) => field('maxBodyMiB', e.target.checked ? -1 : 1)}
+                />
+                不限请求体大小
+              </label>
+            </div>
+            <Field label="入口地址族">
+              <select
+                value={site.ipv6 ? 'dual' : 'v4'}
+                onChange={(e) => field('ipv6', e.target.value === 'dual')}
+              >
+                <option value="v4">仅 IPv4</option>
+                <option value="dual">IPv4 + IPv6 双栈</option>
+              </select>
+            </Field>
+          </div>
+          <div className="checks">
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={site.redirectHttps}
+                onChange={(e) => field('redirectHttps', e.target.checked)}
+              />
+              HTTP 跳转 HTTPS
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={!!site.hsts}
+                disabled={!site.httpsPort || !site.certificateId}
+                onChange={(e) => field('hsts', e.target.checked)}
+              />
+              启用 HSTS（含子域名与 preload）
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                disabled={!site.httpsPort || !site.certificateId}
+                checked={!!site.http2}
+                onChange={(e) => field('http2', e.target.checked)}
+              />
+              启用入站 HTTP/2
+            </label>
+          </div>
+          {site.redirectHttps && (
+            <Field label="HTTPS 跳转状态码">
+              <select
+                value={site.redirectHttpsStatus || 308}
+                onChange={(e) => field('redirectHttpsStatus', Number(e.target.value))}
+              >
+                <option value={308}>308 · 永久重定向，保留请求方法</option>
+                <option value={301}>301 · 永久重定向</option>
+              </select>
+            </Field>
+          )}
+        </div>
+      </details>}
+
+      {targets.length > 0 && (
+        <section className="form-section">
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={publishNow}
+              disabled={missing.length > 0}
+              onChange={(e) => setPublishNow(e.target.checked)}
+            />
+            <strong>保存后立即发布到已选的 {targets.length} 台机器</strong>
+          </label>
+          <small className="hint">
+            不勾选则仅保存为草稿，稍后可在顶部「批量发布」或「配置发布」页统一校验与下发。
+          </small>
+        </section>
+      )}
+    </FormDialog>
+  )
+}
