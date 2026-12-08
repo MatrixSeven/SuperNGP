@@ -8,6 +8,7 @@ import { NodeSheet } from './node-ui'
 import Trends from './Trends'
 import OverviewAttention from './OverviewAttention'
 import Topology from './Topology'
+import TrafficDetail from './TrafficDetail'
 import { certificateHealth, freshMetrics } from './service-health'
 
 const windows = [
@@ -31,13 +32,14 @@ export default function Overview() {
     [sortKey, setSortKey] = useState<SortKey>('requests'),
     [sortAsc, setSortAsc] = useState(false),
     [epoch, setEpoch] = useState(0),
-    [focus, setFocus] = useState('')
+    [focus, setFocus] = useState(''),
+    [traffic, setTraffic] = useState<Report>()
 
   const inventory = useResource(
     async (s) => {
       const [nodes, sites, certs, upstreams] = await Promise.all([
         request<NodeRow[]>('/nodes', 'GET', undefined, s),
-        request<Site[]>('/services', 'GET', undefined, s),
+        request<Site[]>('/services?view=summary', 'GET', undefined, s),
         request<Cert[]>('/certificates', 'GET', undefined, s),
         request<Upstream[]>('/upstreams', 'GET', undefined, s),
       ])
@@ -201,7 +203,7 @@ export default function Overview() {
         tools={
           <Segments
             value={group}
-            onChange={setGroup}
+            onChange={(value) => { setGroup(value); setTraffic(undefined) }}
             items={[
               ['service', '按服务'],
               ['node', '按 Worker'],
@@ -284,7 +286,8 @@ export default function Overview() {
                   响应流量{sortMark('bytes')}
                 </button>
               ),
-              cell: (r) => <span className="num-cell">{r.sampleCount ? bytes(r.bytes) : '—'}</span>,
+              cell: (r) => r.sampleCount ? <button type="button" className="link-button num-cell"
+                title={fmt(r.bytes) + ' 字节 · 查看响应流量明细'} onClick={() => setTraffic(r)}>{bytes(r.bytes)}</button> : '—',
             },
             {
               title: (
@@ -301,6 +304,9 @@ export default function Overview() {
           ]}
         />
       </Panel>
+      {traffic && <TrafficDetail row={traffic} group={group} nodes={nodes}
+        assigned={inventory.data?.sites.find((site) => site.id === traffic.id)?.nodeIds}
+        minutes={rangeMinutes[range]} close={() => setTraffic(undefined)} />}
       {focused && (
         <NodeSheet
           node={focused}

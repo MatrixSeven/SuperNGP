@@ -28,6 +28,7 @@ const (
 	HostMetricsCapability       = "host-metrics"
 	LocalIngressCapability      = "local-ingress-profile"
 	ManagedIngressCapability    = "managed-ingress"
+	DomainStateCapability       = "domain-state"
 )
 
 type JoinRequest struct {
@@ -95,6 +96,7 @@ type Site struct {
 	ID                  string          `json:"id"`
 	Name                string          `json:"name"`
 	Domains             []string        `json:"domains"`
+	DisabledDomains     []string        `json:"disabledDomains,omitempty"`
 	HTTPPort            int             `json:"httpPort"`
 	HTTPSPort           int             `json:"httpsPort"`
 	HTTP2               bool            `json:"http2,omitempty"`
@@ -203,18 +205,38 @@ type SiteMetrics struct {
 }
 
 type LogQuery struct {
-	ID     string    `json:"id"`
-	SiteID string    `json:"siteId,omitempty"`
-	Kind   string    `json:"kind,omitempty"` // access, error, or worker
-	Search string    `json:"search,omitempty"`
-	Status int       `json:"status,omitempty"`
-	Limit  int       `json:"limit"`
-	Since  time.Time `json:"since,omitempty"`
-	Follow bool      `json:"follow,omitempty"`
-	Cursor string    `json:"cursor,omitempty"`
+	ID      string    `json:"id"`
+	SiteID  string    `json:"siteId,omitempty"`
+	Kind    string    `json:"kind,omitempty"` // access, error, or worker
+	Search  string    `json:"search,omitempty"`
+	Status  int       `json:"status,omitempty"`
+	Limit   int       `json:"limit"`
+	Since   time.Time `json:"since,omitempty"`
+	Until   time.Time `json:"until,omitempty"`
+	Traffic bool      `json:"traffic,omitempty"`
+	Follow  bool      `json:"follow,omitempty"`
+	Cursor  string    `json:"cursor,omitempty"`
 }
 
 const MaxLogCursor = 32 << 10
+
+const TrafficDetailCapability = "traffic-detail"
+
+type TrafficPath struct {
+	Host     string `json:"host"`
+	Method   string `json:"method"`
+	Path     string `json:"path"`
+	Requests int64  `json:"requests"`
+	Bytes    int64  `json:"bytes"`
+}
+
+type TrafficDetail struct {
+	Requests int64         `json:"requests"`
+	Bytes    int64         `json:"bytes"`
+	Paths    []TrafficPath `json:"paths"`
+	First    *time.Time    `json:"first,omitempty"`
+	Limited  bool          `json:"limited,omitempty"`
+}
 
 type LogEntry struct {
 	Time         time.Time         `json:"time"`
@@ -240,12 +262,13 @@ type LogEntry struct {
 }
 
 type LogResult struct {
-	ID      string     `json:"id"`
-	Entries []LogEntry `json:"entries"`
-	Error   string     `json:"error,omitempty"`
-	Cursor  string     `json:"cursor,omitempty"`
-	More    bool       `json:"more,omitempty"`
-	Gap     bool       `json:"gap,omitempty"`
+	ID      string         `json:"id"`
+	Entries []LogEntry     `json:"entries"`
+	Error   string         `json:"error,omitempty"`
+	Cursor  string         `json:"cursor,omitempty"`
+	More    bool           `json:"more,omitempty"`
+	Gap     bool           `json:"gap,omitempty"`
+	Traffic *TrafficDetail `json:"traffic,omitempty"`
 }
 
 type Release struct {

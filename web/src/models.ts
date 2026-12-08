@@ -80,6 +80,8 @@ export interface Site {
   id: string
   name: string
   domains: string[]
+  disabledDomains?: string[]
+  routeKinds?: ('static' | 'proxy')[]
   httpPort: number
   httpsPort: number
   certificateId?: string

@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
-import { Button, Message } from '@arco-design/web-react'
+import { Button, Message, Switch } from '@arco-design/web-react'
+import '@arco-design/web-react/es/Switch/style/css.js'
 import { IconCodeBlock, IconEdit } from '@arco-design/web-react/icon'
-import { fmt, ident, request, useResource } from './api'
-import { domainEntries, domainURL, hostReportKey } from './domains'
+import { fmt, ident, message, request, useResource } from './api'
+import { domainEnabled, domainEntries, domainURL, hostReportKey, matchesRouteKind } from './domains'
+import type { RouteKindFilter } from './domains'
 import type { Cert, HostReport, NodeRow, Site, Upstream } from './models'
 import { certificateHealth, siteStatus } from './service-health'
 import type { Deployment } from './ServiceDeployments'
@@ -27,8 +29,7 @@ function AddDomain({ sites, close, create, saved }: {
       if (!/^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(name))
         throw Error('请输入一个域名，例如 app.example.com')
       if (mode === 'new') { create(name); close(); return }
-      const latest = (await request<Site[]>('/services')).find((row) => row.id === site)
-      if (!latest) throw Error('所选服务已不存在')
+      const latest = await request<Site>('/services/' + ident(site))
       if (latest.domains.includes(name)) throw Error('此域名已在所选服务中')
       await request('/services/' + ident(site), 'PUT', { ...latest, domains: [...latest.domains, name] })
       Message.success('域名已追加到服务草稿')
@@ -60,8 +61,10 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
   const [search, setSearch] = useState(() => query().get('domain') || '')
   const [worker, setWorker] = useState(() => query().get('worker') || '')
   const [mode, setMode] = useState<Mode>('all')
+  const [kind, setKind] = useState<RouteKindFilter>('all')
   const [page, setPage] = useState(0)
   const [adding, setAdding] = useState(false)
+  const [changing, setChanging] = useState('')
   useEffect(() => {
     const sync = () => {
       setRoot(query().get('root') || '')
@@ -84,6 +87,7 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
     const status = siteStatus(site, siteNodes(site))
     if (root && root !== zone) return false
     if (worker && !site.nodeIds?.includes(worker)) return false
+    if (!matchesRouteKind(site, kind)) return false
     if (!domain.toLowerCase().includes(search.trim().toLowerCase())) return false
     if (mode === 'http') return !site.httpsPort
     if (mode === 'expiring') return expires > Date.now() && expires <= Date.now() + 30 * 86400000
@@ -95,19 +99,52 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
   const active = Math.min(page, lastPage)
   const rows = matching.slice(active * pageSize, (active + 1) * pageSize)
   const scope = [...new Set(rows.map((row) => row.site.id))].join(',')
-  const { data } = useResource(async (signal) => {
+  const { data, reload } = useResource(async (signal) => {
     const pairs = await Promise.all(scope.split(',').filter(Boolean).map(async (id) => {
       try {
-        const response = await request<{ deployments: Deployment[] }>('/services/' + ident(id) + '/deployments', 'GET', undefined, signal)
+        const response = await request<{ deployments: Deployment[] }>('/services/' + ident(id) + '/deployments?view=summary', 'GET', undefined, signal)
         return [id, response.deployments] as const
       } catch {
         return [id, undefined] as const
       }
     }))
     return new Map(pairs)
-  }, [scope], scope ? 30000 : 0)
+  }, [scope], scope ? 15000 : 0)
   const applied = (site: Site, domain: string) => data?.get(site.id)
-    ?.filter((row) => row.appliedPresent && row.appliedSite?.domains.includes(domain)) || []
+    ?.filter((row) => row.appliedPresent && row.appliedSite?.domains.includes(domain) && domainEnabled(row.appliedSite, domain)) || []
+
+  async function toggleDomain(site: Site, domain: string, enabled: boolean) {
+    setChanging(hostReportKey(site.id, domain))
+    try {
+      const endpoint = '/services/' + ident(site.id)
+      const result = await request<{ revisions: Record<string, number> }>(endpoint + '/domain-state', 'PUT', { domain, enabled })
+      const entries = Object.entries(result.revisions)
+      saved()
+      reload()
+      if (!entries.length) {
+        Message.success('入口状态已保存')
+        return
+      }
+      for (let i = 0; i < 6; i++) {
+        const { deployments } = await request<{ deployments: Deployment[] }>(endpoint + '/deployments?view=summary')
+        if (entries.every(([id, revision]) => deployments.some((row) => row.nodeId === id &&
+          row.appliedRevision >= revision && row.appliedSite && domainEnabled(row.appliedSite, domain) === enabled))) {
+          Message.success(enabled ? '入口已开启' : '入口已关闭')
+          reload()
+          return
+        }
+        const failed = deployments.find((row) => row.applyError && entries.some(([id, rev]) => id === row.nodeId && row.attemptedRevision === rev))
+        if (failed) throw Error(failed.nodeName + ' · ' + failed.applyError)
+        await new Promise((resolve) => window.setTimeout(resolve, 1000))
+      }
+      Message.info('入口状态已下发，等待 Worker 生效')
+      reload()
+    } catch (err) {
+      Message.error(message(err))
+    } finally {
+      setChanging('')
+    }
+  }
 
   return <>
     <Panel title="域名入口" tools={<Button type="primary" onClick={() => setAdding(true)}>快速添加域名</Button>} flush>
@@ -130,15 +167,31 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
             <option value="">全部 Worker</option>
             {nodes.map((node) => <option key={node.id} value={node.id}>{node.name}</option>)}
           </select>
+          <select className="compact-select" aria-label="入口类型筛选" value={kind} onChange={(e) => { setKind(e.target.value as RouteKindFilter); setPage(0) }}>
+            <option value="all">全部类型</option>
+            <option value="static">静态资源</option>
+            <option value="proxy">反向代理</option>
+          </select>
           <input type="search" className="compact-select" aria-label="搜索域名入口" placeholder="搜索具体域名" value={search}
             onChange={(e) => { setSearch(e.target.value); setPage(0) }} />
         </div>
       </div>
       <Grid className="domain-inventory" paginate={false} rows={rows} rowKey={(row) => row.id} empty="暂无匹配的域名入口" columns={[
-        { title: '域名 / 服务', cell: ({ site, domain }) => <div className="entry-cell entry-domain">
-          <strong className="mono" title={domain}><DomainActions domain={domain} href={domainURL(site, domain)} /></strong>
-          <button type="button" className="link-button entry-clip" title={site.name} onClick={() => edit(site)}>{site.name}</button>
-        </div> },
+        { title: '域名 / 服务', cell: ({ id, site, domain }) => {
+          const enabled = domainEnabled(site, domain)
+          const changed = data?.get(site.id)?.filter((row) => row.desiredSite?.domains.includes(domain) &&
+            (!row.appliedSite?.domains.includes(domain) || domainEnabled(row.appliedSite, domain) !== enabled))
+          const failure = changed?.find((row) => row.applyError && row.attemptedRevision === row.desiredRevision)
+          return <div className="entry-cell entry-domain">
+            <div className="entry-domain-head">
+              <strong className="mono" title={domain}><DomainActions domain={domain} href={domainURL(site, domain)} /></strong>
+              <Switch size="small" aria-label={domain + ' 入口'} checked={enabled} loading={changing === id}
+                disabled={!site.enabled || !!changing} onChange={(value) => void toggleDomain(site, domain, value)} />
+            </div>
+            <button type="button" className="link-button entry-clip" title={site.name} onClick={() => edit(site)}>{site.name}</button>
+            {site.enabled && !!changed?.length && <small className="entry-secondary" title={failure?.applyError}>{failure ? '入口同步失败' : '等待 Worker 生效'}</small>}
+          </div>
+        } },
         { title: '协议与端口', width: 158, cell: ({ site }) => {
           const ports = [
             site.httpsPort && site.httpPort ? (site.redirectHttps ? `${site.httpPort} → ${site.httpsPort}` : `HTTP ${site.httpPort}`) : '',
@@ -182,7 +235,7 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
                 <span className="entry-clip">{node.nodeName}</span>
               </span>
               {list.length > 1 && <small aria-label={workerNames}>+{list.length - 1}</small>}
-            </div> : <span className="entry-secondary">{data?.get(site.id) ? '待生效' : '暂无回报'}</span>}
+            </div> : <span className="entry-secondary">{!domainEnabled(site, domain) ? '已关闭' : data?.get(site.id) ? '待生效' : '暂无回报'}</span>}
             {target && <small className="entry-secondary entry-clip" title={paths.join('、') || target}>{target}</small>}
           </div>
         } },

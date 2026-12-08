@@ -420,6 +420,10 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 				dualDomains[strings.ToLower(d)] = true
 			}
 		}
+		httpDomainGuard, tlsDomainGuard, err := renderDomainState(&b, site, i, challenges)
+		if err != nil {
+			return "", err
+		}
 		ipAccess, err := NormalizeIPAccess(site.IPAccess)
 		if err != nil {
 			return "", err
@@ -486,6 +490,13 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 				options = " default_server"
 			}
 			fmt.Fprintf(&b, "  server {\n    %s\n    server_name %s;\n    set $ngp_site '%s';\n", local.listeners(p, true, site.IPv6, options), strings.Join(site.Domains, " "), site.ID)
+			guard := httpDomainGuard
+			if tlsPort {
+				guard = tlsDomainGuard
+			}
+			if guard != "" {
+				fmt.Fprintf(&b, "    if (%s) { return 404; }\n", guard)
+			}
 			if ipAccess != nil {
 				renderRealIP(&b, ipAccess)
 			}

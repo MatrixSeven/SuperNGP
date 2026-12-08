@@ -24,7 +24,25 @@ func domainOK(name string, wild bool) bool {
 	return len(name) <= 253 && domainPattern.MatchString(name)
 }
 func (s *Server) configRoutes() {
-	s.route("GET /api/services", true, func(http.ResponseWriter, *http.Request) (any, error) { return list[protocol.Site](s.db, "site") })
+	s.route("GET /api/services", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		type serviceRow struct {
+			protocol.Site
+			RouteKinds []string `json:"routeKinds"`
+		}
+		sites, err := list[protocol.Site](s.db, "site")
+		rows := make([]serviceRow, 0, len(sites))
+		for _, site := range sites {
+			kinds := worker.RouteKinds(site)
+			if r.URL.Query().Get("view") == "summary" {
+				site.ManagedIngress = nil
+			}
+			rows = append(rows, serviceRow{site, kinds})
+		}
+		return rows, err
+	})
+	s.route("GET /api/services/{id}", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		return load[protocol.Site](s.db, "site", r.PathValue("id"))
+	})
 	s.route("GET /api/upstreams", true, func(http.ResponseWriter, *http.Request) (any, error) {
 		return list[protocol.Upstream](s.db, "upstream")
 	})
@@ -39,6 +57,7 @@ func (s *Server) configRoutes() {
 	s.lifecycleRoutes()
 	s.route("POST /api/services/switch-certificate", true, s.switchServiceCertificates)
 	s.route("GET /api/services/{id}/certificate-options", true, s.serviceCertificateOptions)
+	s.route("PUT /api/services/{id}/domain-state", true, s.setDomainState)
 	s.route("PUT /api/services/{id}/ip-access", true, s.saveIPAccess)
 	s.upstreamRoutes()
 	s.accessPolicyRoutes()
@@ -158,6 +177,7 @@ func (s *Server) saveSite(_ http.ResponseWriter, r *http.Request) (any, error) {
 				return err
 			}
 			site.IPAccess = current.IPAccess
+			site.DisabledDomains = current.DisabledDomains
 		} else {
 			policy, err := worker.NormalizeIPAccess(site.IPAccess)
 			if err != nil {
@@ -176,6 +196,9 @@ func (s *Server) saveSite(_ http.ResponseWriter, r *http.Request) (any, error) {
 				return problem(400, "域名无效")
 			}
 		}
+		site.DisabledDomains = slices.DeleteFunc(site.DisabledDomains, func(domain string) bool {
+			return !slices.Contains(site.Domains, domain)
+		})
 		if site.CertificateID != "" {
 			if _, e := load[certRecord](tx, "certificate", site.CertificateID); e != nil {
 				return problem(400, "证书不存在")

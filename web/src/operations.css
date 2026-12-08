@@ -553,3 +553,34 @@
   .topology-dense .topology-column:first-child .topology-entry-meta span:last-child:not(.domain-cert) { display: none; }
   .topology-entry-line button { font-size: 11px; }
 }
+
+.entry-domain-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.entry-domain-head > strong { min-width: 0; }
+.entry-domain-head > button { flex: none; }
+.certificate-inventory { container: certificate-list / inline-size; }
+.certificate-inventory table, .traffic-path-table table { table-layout: fixed; min-width: 0 !important; }
+.certificate-inventory :is(th, td) { min-width: 0; }
+.certificate-inventory .arco-table-td { padding-block: 9px; }
+.certificate-inventory :is(.chip, .actions, .arco-table-th-item) { white-space: nowrap; }
+.cert-list-name { text-align: left; justify-self: start; max-width: 100%; padding: 0; }
+.cert-list-usage { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.cert-list-usage > button { flex: none; }
+.cert-list-dates { display: grid; gap: 4px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cert-list-dates small { color: var(--muted); margin-inline-end: 3px; }
+.traffic-detail-overview { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
+.traffic-detail-overview h2 { font-size: 16px; margin: 0 0 4px; overflow-wrap: anywhere; }
+.traffic-detail-overview > div:last-child { display: grid; gap: 4px; }
+.traffic-detail-overview strong { font-size: 24px; font-variant-numeric: tabular-nums; }
+@container certificate-list (max-width: 700px) {
+  .certificate-inventory :is(thead, colgroup) { display: none; }
+  .certificate-inventory tbody { display: block; }
+  .certificate-inventory tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+    gap: 7px 12px; padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .certificate-inventory tbody tr > :is(td:first-child, td:last-child) { grid-column: 1 / -1; }
+  .certificate-inventory tbody td.arco-table-td { padding: 0; border: 0; min-width: 0; }
+  .cert-list-dates { grid-column: 1 / -1; }
+}

@@ -33,7 +33,7 @@ export default function Upstreams({ embedded = false }: { embedded?: boolean }) 
     const [upstreams, nodes, sites] = await Promise.all([
       request<Upstream[]>('/upstreams', 'GET', undefined, signal),
       request<NodeRow[]>('/nodes', 'GET', undefined, signal),
-      request<Site[]>('/services', 'GET', undefined, signal),
+      request<Site[]>('/services?view=summary', 'GET', undefined, signal),
     ])
     return { upstreams, nodes, sites }
   }, [])

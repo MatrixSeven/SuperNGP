@@ -236,6 +236,9 @@ func checkCapabilities(n Node, snap protocol.Snapshot) error {
 		if err := check(site.ManagedIngress != nil, protocol.ManagedIngressCapability); err != nil {
 			return err
 		}
+		if err := check(len(site.DisabledDomains) != 0, protocol.DomainStateCapability); err != nil {
+			return err
+		}
 		for _, r := range site.Routes {
 			if err := check(r.CacheStatic, protocol.HTTPPolicyCapability); err != nil {
 				return err

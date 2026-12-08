@@ -48,7 +48,7 @@ export default function Nodes() {
     async (s) => {
       const [nodes, sites] = await Promise.all([
         request<NodeRow[]>('/nodes', 'GET', undefined, s),
-        request<Site[]>('/services', 'GET', undefined, s),
+        request<Site[]>('/services?view=summary', 'GET', undefined, s),
       ])
       return { nodes, sites }
     },

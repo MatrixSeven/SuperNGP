@@ -223,7 +223,7 @@ export default function Migrations({ embedded = false }: { embedded?: boolean })
       const [rows, nodes, sites] = await Promise.all([
         request<Migration[]>('/migrations', 'GET', undefined, s),
         request<NodeRow[]>('/nodes', 'GET', undefined, s),
-        request<Site[]>('/services', 'GET', undefined, s),
+        request<Site[]>('/services?view=summary', 'GET', undefined, s),
       ])
       return { rows, nodes, sites }
     },

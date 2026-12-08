@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Button, Message } from '@arco-design/web-react'
 import { IconPlus } from '@arco-design/web-react/icon'
-import { ident, request, useResource } from './api'
+import { ident, message, request, useResource } from './api'
 import { Chip, ErrorBox, Field, FormDialog, Grid, Heading, LinkButton, Panel, Refresh, Segments } from './ui'
 import { blankSite } from './models'
 import type { AccessPolicy, Cert, HostReport, NodeRow, Report, Site, Upstream } from './models'
@@ -17,6 +17,8 @@ import ServiceInventory from './ServiceInventory'
 import { ServiceIPAccess } from './service-ip-access'
 import Upstreams from './Upstreams'
 import DomainEntries from './DomainEntries'
+import { matchesRouteKind } from './domains'
+import type { RouteKindFilter } from './domains'
 import AccessPolicies, { PolicySelect, referencesPolicy } from './AccessPolicies'
 
 type ServiceTab = 'domains' | 'sites' | 'upstreams' | 'access' | 'publish'
@@ -409,6 +411,7 @@ export default function Services() {
     [selection, setSelection] = useState(() => new URLSearchParams(location.hash.split('?')[1]).get('site') || ''),
     [workerFilter, setWorkerFilter] = useState(() => new URLSearchParams(location.hash.split('?')[1]).get('worker') || ''),
     [siteFilter, setSiteFilter] = useState<SiteFilter>('all'),
+    [kindFilter, setKindFilter] = useState<RouteKindFilter>('all'),
     [policyFilter, setPolicyFilter] = useState(() => new URLSearchParams(location.hash.split('?')[1]).get('policy') || ''),
     [upstreamFilter, setUpstreamFilter] = useState(
       () => new URLSearchParams(location.hash.split('?')[1]).get('upstream') || '',
@@ -435,7 +438,7 @@ export default function Services() {
   const { data, error, loading, reload } = useResource(
     async (s) => {
       const [sites, groups, nodes, certs, policies] = await Promise.all([
-        request<Site[]>('/services', 'GET', undefined, s),
+        request<Site[]>('/services?view=summary', 'GET', undefined, s),
         request<Upstream[]>('/upstreams', 'GET', undefined, s),
         request<NodeRow[]>('/nodes', 'GET', undefined, s),
         request<Cert[]>('/certificates', 'GET', undefined, s),
@@ -479,6 +482,7 @@ export default function Services() {
   }
 
   const visibleServices = services.filter((s) => {
+    if (!matchesRouteKind(s, kindFilter)) return false
     if (siteFilter === 'enabled' && !s.enabled) return false
     if (siteFilter === 'disabled' && s.enabled) return false
     if (siteFilter === 'unassigned' && s.nodeIds?.length) return false
@@ -517,6 +521,14 @@ export default function Services() {
     else if (linked && certificateBusy(linked)) setCertFocus(linked.id)
     else if (linked && canReissue(linked)) setRenewId(linked.id)
     else setIssue(service)
+  }
+
+  async function editService(service: Site) {
+    try {
+      setSite(await request<Site>('/services/' + ident(service.id)))
+    } catch (err) {
+      Message.error(message(err))
+    }
   }
 
   return (
@@ -563,7 +575,7 @@ export default function Services() {
 
       {tab === 'domains' ? (
         <DomainEntries sites={services} nodes={nodes} upstreams={upstreams} reports={hostReports.data || []}
-          certs={certById} edit={setSite} inspect={setCertFocus} saved={refresh}
+          certs={certById} edit={editService} inspect={setCertFocus} saved={refresh}
           create={(domain) => setSite({ ...blankSite(), name: domain, domains: [domain] })} />
       ) : tab === 'upstreams' ? (
         <Upstreams embedded />
@@ -620,6 +632,12 @@ export default function Services() {
                 <option value="disabled">已停用 ({counts.disabled})</option>
                 <option value="unassigned">未分配 ({counts.unassigned})</option>
               </select>
+              <select className="compact-select" aria-label="服务类型筛选" value={kindFilter}
+                onChange={(e) => setKindFilter(e.target.value as RouteKindFilter)}>
+                <option value="all">全部类型</option>
+                <option value="static">静态资源</option>
+                <option value="proxy">反向代理</option>
+              </select>
               <select className="compact-select" aria-label="筛选 Worker" value={workerFilter}
                 onChange={(e) => setWorkerFilter(e.target.value)}>
                 <option value="">全部 Worker</option>
@@ -644,7 +662,7 @@ export default function Services() {
                 selectService(id)
                 requestAnimationFrame(() => document.getElementById('service-workspace-detail')?.scrollIntoView({ block: 'nearest' }))
               }}
-              edit={setSite} manage={(service) => setDeployed(service.id)} issue={openCertificateAction} inspect={setCertFocus}
+              edit={editService} manage={(service) => setDeployed(service.id)} issue={openCertificateAction} inspect={setCertFocus}
               switchCertificate={setSwitchSite}
             />
           </Panel>
@@ -656,7 +674,7 @@ export default function Services() {
               groups={upstreams}
               certificates={certById}
               plan={plan}
-              edit={() => setSite(current)}
+              edit={() => void editService(current)}
               manage={() => setDeployed(current.id)}
               access={() => setAccess(current)}
               issue={plan?.autoPublish === 'pending' ? undefined : () => openCertificateAction(current)}

@@ -42,7 +42,7 @@ export default function CommandPalette({ open, close }: { open: boolean; close: 
     const timer = window.setTimeout(() => inputRef.current?.focus(), 40)
     const controller = new AbortController()
     Promise.all([
-      request<Site[]>('/services', 'GET', undefined, controller.signal).catch(() => []),
+      request<Site[]>('/services?view=summary', 'GET', undefined, controller.signal).catch(() => []),
       request<NodeRow[]>('/nodes', 'GET', undefined, controller.signal).catch(() => []),
       request<Cert[]>('/certificates', 'GET', undefined, controller.signal).catch(() => []),
     ]).then(([sites, nodes, certs]) => {

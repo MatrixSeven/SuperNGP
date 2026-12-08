@@ -101,6 +101,7 @@ func (r *Runtime) capabilities() []string {
 		features = append(features, protocol.LocalIngressCapability)
 	}
 	features = append(features, protocol.ManagedIngressCapability)
+	features = append(features, protocol.DomainStateCapability, protocol.TrafficDetailCapability)
 	if r.local().checkIPv6() == nil {
 		features = append(features, protocol.IPv6Capability)
 	}

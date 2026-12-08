@@ -460,7 +460,7 @@ export default function Certificates() {
         request<Cert[]>('/certificates', 'GET', undefined, s),
         request<Domain[]>('/domains', 'GET', undefined, s),
         request<NodeRow[]>('/nodes', 'GET', undefined, s),
-        request<Site[]>('/services', 'GET', undefined, s),
+        request<Site[]>('/services?view=summary', 'GET', undefined, s),
       ])
       return { certs, domains, nodes, sites }
     },
@@ -513,6 +513,7 @@ export default function Certificates() {
           flush
         >
           <Grid
+            className="certificate-inventory"
             rows={data?.certs.filter((c) =>
               [c.name, ...c.domains].join(' ').toLowerCase().includes(search.trim().toLowerCase()),
             )}
@@ -521,15 +522,18 @@ export default function Certificates() {
             columns={[
               {
                 title: '证书 / 域名',
+                width: 248,
                 cell: (c) => (
-                  <>
-                    <LinkButton onClick={() => setFocus(c.id)}>{c.name}</LinkButton>
-                    <small className="subline">{c.domains?.join('、')}</small>
-                  </>
+                  <div className="entry-cell">
+                    <button type="button" className="link-button cert-list-name entry-clip" title={c.name}
+                      onClick={() => setFocus(c.id)}>{c.name}</button>
+                    <small className="entry-secondary entry-clip" title={c.domains.join('、')}>{c.domains.join('、')}</small>
+                  </div>
                 ),
               },
               {
                 title: '签发',
+                width: 125,
                 cell: (c) => (
                   <>
                     <CertState c={c} />
@@ -548,23 +552,30 @@ export default function Certificates() {
               },
               {
                 title: '使用服务',
-                cell: (c) =>
-                  data?.sites
-                    .filter((s) => s.certificateId === c.id)
-                    .map((s) => s.name)
-                    .join('、') || '未绑定',
+                cell: (c) => {
+                  const bound = (data?.sites || []).filter((s) => s.certificateId === c.id)
+                  if (!bound.length) return <span className="entry-secondary">未绑定</span>
+                  return <div className="cert-list-usage">
+                    <span className="entry-clip" title={bound[0].name}>{bound[0].name}</span>
+                    {bound.length > 1 && <button className="link-button" type="button"
+                      aria-label={`查看 ${c.name} 绑定的 ${bound.length} 个服务`}
+                      onClick={() => setFocus(c.id)}>+{bound.length - 1}</button>}
+                  </div>
+                },
               },
               {
                 title: '证书有效期',
+                width: 197,
                 cell: (c) => (
-                  <>
-                    <span>签发 {time(c.issuedAt)}</span>
-                    <small className="subline">到期 {time(c.expiresAt)}</small>
-                  </>
+                  <div className="cert-list-dates">
+                    <span><small>签发</small> {time(c.issuedAt)}</span>
+                    <span><small>到期</small> {time(c.expiresAt)}</span>
+                  </div>
                 ),
               },
               {
                 title: '操作',
+                width: 100,
                 cell: (c) => (
                   <div className="actions">
                     {canReissue(c) && !certificateBusy(c) && (

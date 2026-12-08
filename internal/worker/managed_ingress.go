@@ -42,6 +42,35 @@ type ingressSyntax struct {
 	roots      []staticMount
 	logs       []ingressToken
 	os         string
+	static     bool
+	proxy      bool
+	challenge  bool
+}
+
+// RouteKinds includes managed proxy locations and static roots. The ACME
+// challenge webroot does not turn an HTTP redirect into a static site.
+func RouteKinds(site protocol.Site) []string {
+	var static, proxy bool
+	if site.ManagedIngress != nil {
+		for _, body := range []string{site.ManagedIngress.HTTP, site.ManagedIngress.HTTPS} {
+			p := ingressSyntax{text: body, line: 1}
+			_ = p.block("server", 0)
+			static, proxy = static || p.static, proxy || p.proxy
+		}
+	} else {
+		for _, route := range site.Routes {
+			static = static || route.Type == "static"
+			proxy = proxy || route.Type != "static"
+		}
+	}
+	kinds := make([]string, 0, 2)
+	if static {
+		kinds = append(kinds, "static")
+	}
+	if proxy {
+		kinds = append(kinds, "proxy")
+	}
+	return kinds
 }
 
 func (p *ingressSyntax) token() (ingressToken, error) {
@@ -132,7 +161,14 @@ func (p *ingressSyntax) directive(name ingressToken, scope string, depth int) er
 				return p.block(name.value, depth+1)
 			}
 			if (scope == "server" || scope == "location") && (name.value == "location" || name.value == "if") {
-				return p.block(name.value, depth+1)
+				previous := p.challenge
+				if name.value == "location" && len(args) != 0 {
+					path := strings.Trim(args[len(args)-1].value, "'\"")
+					p.challenge = previous || strings.HasPrefix(path, "/.well-known/acme-challenge")
+				}
+				err := p.block(name.value, depth+1)
+				p.challenge = previous
+				return err
 			}
 			return errors.New("此指令不能在这里打开配置块")
 		case "", "}":
@@ -167,6 +203,7 @@ func (p *ingressSyntax) statement(name, scope string, args []ingressToken) error
 	first := strings.Trim(args[0].value, "\"'")
 	switch name {
 	case "root", "alias":
+		p.static = p.static || !p.challenge
 		if len(args) != 1 || filepath.Clean(first) != first && !strings.HasSuffix(first, "/") {
 			return errors.New("静态目录须为本机绝对路径")
 		}
@@ -195,6 +232,7 @@ func (p *ingressSyntax) statement(name, scope string, args []ingressToken) error
 			return err
 		}
 	case "proxy_pass":
+		p.proxy = p.proxy || !p.challenge
 		if len(args) != 1 || strings.Contains(first, "unix:") ||
 			!(strings.HasPrefix(first, "http://") || strings.HasPrefix(first, "https://") || strings.HasPrefix(first, "$")) {
 			return errors.New("代理目标须为 HTTP、HTTPS 或受管变量")

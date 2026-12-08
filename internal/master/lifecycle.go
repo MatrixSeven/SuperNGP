@@ -54,6 +54,16 @@ func (s *Server) lifecycleRoutes() {
 			res, e = deployments(tx, r.PathValue("id"))
 			return e
 		})
+		if r.URL.Query().Get("view") == "summary" {
+			for _, row := range res.Deployments {
+				if row.AppliedSite != nil {
+					row.AppliedSite.ManagedIngress = nil
+				}
+				if row.DesiredSite != nil {
+					row.DesiredSite.ManagedIngress = nil
+				}
+			}
+		}
 		return res, err
 	})
 	s.route("POST /api/services/{id}/unpublish", true, s.unpublishService)

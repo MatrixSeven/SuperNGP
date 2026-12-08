@@ -79,6 +79,19 @@ func (s *Server) requestLogs(_ http.ResponseWriter, r *http.Request) (any, error
 			return nil, problem(400, "状态码无效")
 		}
 	}
+	if q.Get("detail") == "traffic" {
+		if query.Follow || query.Kind != "access" || query.Since.IsZero() {
+			return nil, problem(400, "响应流量明细需要指定访问日志的时间范围")
+		}
+		query.Until, err = time.Parse(time.RFC3339Nano, q.Get("until"))
+		if err != nil || !query.Until.After(query.Since) || query.Until.Sub(query.Since) > 90*24*time.Hour {
+			return nil, problem(400, "响应流量明细的时间范围无效")
+		}
+		if !slices.Contains(n.Capabilities, protocol.TrafficDetailCapability) {
+			return nil, problem(409, "当前 Worker 需要升级后才能查询响应流量明细")
+		}
+		query.Traffic = true
+	}
 	job := &logJob{node, query, make(chan protocol.LogResult, 1)}
 	s.logMu.Lock()
 	if len(s.logs) >= 128 {
@@ -95,6 +108,12 @@ func (s *Server) requestLogs(_ http.ResponseWriter, r *http.Request) (any, error
 	case result := <-job.result:
 		if result.Error != "" {
 			return nil, problem(502, "Worker 读取失败：%s", result.Error)
+		}
+		if query.Traffic {
+			if result.Traffic == nil {
+				return nil, problem(502, "Worker 未返回响应流量明细")
+			}
+			return result.Traffic, nil
 		}
 		entries := result.Entries
 		if entries == nil {
