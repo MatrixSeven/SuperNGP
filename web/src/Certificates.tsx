@@ -605,7 +605,7 @@ export default function Certificates() {
                 title: '操作',
                 cell: (d) => (
                   <div className="actions">
-                    <LinkButton onClick={() => setRecords(d)}>业务解析</LinkButton>
+                    <LinkButton onClick={() => setRecords(d)}>DNS 解析</LinkButton>
                     <LinkButton onClick={() => setEdit(d)}>编辑账号</LinkButton>
                   </div>
                 ),

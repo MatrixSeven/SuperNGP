@@ -62,6 +62,7 @@ func machineID(n Node) string {
 }
 
 func nodeStatus(n Node) Node {
+	n.settleUpgradeAtTarget()
 	if n.RetiredAt != nil {
 		n.Status = "retired"
 		return n
@@ -381,7 +382,7 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 				transfer = nil
 			}
 			switch {
-			case u.Status == "applied" && n.Version == n.ExpectedVersion && (u.Attempt == n.UpgradeAttempt || u.Attempt == ""):
+			case u.Status == "applied" && n.runningUpgradeTarget() && (u.Attempt == n.UpgradeAttempt || u.Attempt == ""):
 				n.UpgradeStatus, n.UpgradeError, n.UpgradeTransfer = "applied", "", transfer
 			case u.Attempt == n.UpgradeAttempt && (u.Status == "failed" || u.Status == "staged"):
 				n.UpgradeStatus, n.UpgradeError, n.UpgradeTransfer = u.Status, u.Error, transfer
@@ -390,6 +391,7 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 				n.UpgradeStatus = protocol.UpgradeDownloading
 			}
 		}
+		n.settleUpgradeAtTarget()
 		if m := in.Metrics; m != nil {
 			if len(m.Sites) > 4096 || len(m.Hosts) > protocol.MaxHostMetrics {
 				return problem(400, "指标数量超限")
@@ -533,7 +535,7 @@ func (s *Server) response(node string, in protocol.SyncRequest) (protocol.SyncRe
 			out.Snapshot = &snap
 		}
 	}
-	if n.ReleaseID != "" && n.ExpectedVersion != n.Version &&
+	if n.ReleaseID != "" && !n.runningUpgradeTarget() &&
 		(n.UpgradeStatus == "pending" || n.UpgradeStatus == "" || n.UpgradeStatus == protocol.UpgradeDownloading) {
 		out.UpgradeAttempt = n.UpgradeAttempt
 		if !in.Upgrade.Matches(n.ReleaseID, n.UpgradeAttempt) || in.Upgrade.Status != protocol.UpgradeDownloading {

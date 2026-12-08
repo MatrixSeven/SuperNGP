@@ -8,7 +8,7 @@ import { NodeSheet, type NodeTab as SheetTab } from './NodeSheet'
 import { NodeForm, rejoinNode, RetirementDialog } from './node-dialogs'
 import { NodeStatus, rev } from './node-ui'
 import Migrations from './Migrations'
-import Releases from './Releases'
+import Releases, { BatchRollout, newerUpgradeTargets } from './Releases'
 import { hasUpgradePlatform, upgradeActive, WorkerUpgradeDialog } from './worker-upgrade'
 import type { Join, NodeRow, Release, Site } from './models'
 import { freshMetrics } from './service-health'
@@ -26,6 +26,7 @@ export default function Nodes() {
   const search = params.get('q') || ''
   const focus = params.get('focus') || ''
   const [upgrading, setUpgrading] = useState('')
+  const [bulkUpgrade, setBulkUpgrade] = useState(false)
   const [edit, setEdit] = useState<NodeRow | null>()
   const [retiring, setRetiring] = useState<NodeRow>()
   const [info, setInfo] = useState<Join>()
@@ -76,6 +77,7 @@ export default function Nodes() {
       ),
     )
 
+  const upgradeTargets = newerUpgradeTargets(catalog.data || [], nodes)
   const upgradeNode = data?.find((n) => n.id === upgrading)
   const focused = data?.find((n) => n.id === focus)
 
@@ -86,6 +88,9 @@ export default function Nodes() {
         description="统一管理受管节点接入、运行状态、跨节点服务迁移与机器版本升级。"
       >
         {tab === 'list' && <Refresh click={reload} loading={loading} />}
+        {tab === 'list' && upgradeTargets.length > 0 && (
+          <Button onClick={() => setBulkUpgrade(true)}>一键升级落后机器 ({upgradeTargets.length})</Button>
+        )}
         {tab === 'list' && (
           <Button type="primary" icon={<IconPlus />} onClick={() => setEdit(null)}>
             接入机器
@@ -173,7 +178,11 @@ export default function Nodes() {
                         {n.version && <small className="hint mono" title={[n.os, n.arch].join('/')}>{displayVersion(n.version)}</small>}
                       </div>
                       <div className="worker-line"><small className="subline mono" title={[n.hostname, n.address].filter(Boolean).join(' · ')}>{[n.hostname, n.address].filter(Boolean).join(' · ') || '—'}</small>
-                        {n.status !== 'retired' && (next ? <Chip tone="blue">可升至 {displayVersion(next.version)}</Chip> : current && <Chip tone="good">已是最新</Chip>)}
+                        {n.status !== 'retired' && (next && hasUpgradePlatform(n) && !upgradeActive(n)
+                          ? <button type="button" className="link-button machine-upgrade-link" onClick={() => setUpgrading(n.id)}>
+                              <Chip tone="blue">升级到 {displayVersion(next.version)}</Chip>
+                            </button>
+                          : current && <Chip tone="good">已是最新</Chip>)}
                       </div>
                     </>
                   },
@@ -268,6 +277,8 @@ export default function Nodes() {
       )}
       {retiring && <RetirementDialog node={retiring} close={() => setRetiring(undefined)} saved={() => { setRetiring(undefined); reload() }} />}
       {info && <JoinCommands info={info} close={() => setInfo(undefined)} />}
+      {bulkUpgrade && <BatchRollout targets={upgradeTargets} preselect
+        close={() => setBulkUpgrade(false)} saved={reload} />}
       {upgradeNode && (
         <WorkerUpgradeDialog key={upgradeNode.id} node={upgradeNode} track={false} saved={reload}
           close={() => setUpgrading('')}

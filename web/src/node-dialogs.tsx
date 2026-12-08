@@ -118,7 +118,7 @@ export function RetirementDialog({
   )
   return (
     <FormDialog
-      title={'退役 ' + node.name}
+      title={'退役检查 · ' + node.name}
       ok="确认退役"
       disabled={!data?.canRetire || !!error || data.retired}
       close={close}
@@ -128,7 +128,8 @@ export function RetirementDialog({
         Message.success('机器已退役，可在退役记录中查看')
       }}
     >
-      <p>退役后将撤销此机器的接入身份，并保留节点和版本历史。请先在机器上停止 接入进程。</p>
+      <p>退役会撤销机器的 Master 接入凭据，从在用清单移入退役记录，并保留版本历史。此后 Master 将拒绝该身份的心跳、配置同步和升级请求。</p>
+      <p>接入程序、Nginx 和本地文件由机器本身管理。退役前请先迁移或下线服务、确认原入口已排空，再按需在本机停止进程。</p>
       <ErrorBox error={error} />
       {data?.blockers?.length ? (
         <div className="note">

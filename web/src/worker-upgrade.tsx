@@ -9,8 +9,18 @@ import { Chip, Details, ErrorBox, Panel, Refresh, Sheet } from './ui'
 import { availableUpgrade, compareVersion, displayVersion, matchesWorker, nodeRecovering, normalizeVersion } from './release-version'
 export { matchesWorker } from './release-version'
 
-export const upgradeActive = (node: NodeRow) =>
-  node.upgradeStatus === 'pending' || node.upgradeStatus === 'downloading' || node.upgradeStatus === 'staged'
+function upgradeState(node: NodeRow) {
+  const target = normalizeVersion(node.expectedVersion || '')
+  const status = node.upgradeStatus
+  if (target && target === normalizeVersion(node.version) &&
+    (status === 'pending' || status === 'downloading' || status === 'staged')) return 'current'
+  return status
+}
+
+export const upgradeActive = (node: NodeRow) => {
+  const status = upgradeState(node)
+  return status === 'pending' || status === 'downloading' || status === 'staged'
+}
 
 export const hasUpgradePlatform = (node: NodeRow) =>
   node.status !== 'retired' && !nodeRecovering(node) && !!node.os && !!node.arch
@@ -19,7 +29,7 @@ export const scheduleUpgrade = (node: NodeRow, release: Release) =>
   request<NodeRow>('/nodes/' + ident(node.id) + '/update', 'POST', { release_id: release.id })
 
 export function UpgradeStatus({ node }: { node: NodeRow }) {
-  switch (node.upgradeStatus) {
+  switch (upgradeState(node)) {
     case 'applied': return <Chip tone="good">已升级</Chip>
     case 'current': return <Chip tone="good">已是目标版本</Chip>
     case 'failed': return <Chip tone="bad">升级失败</Chip>

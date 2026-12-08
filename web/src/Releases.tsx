@@ -44,7 +44,14 @@ function Upload({ close, saved }: { close: () => void; saved: () => void }) {
 }
 type UpgradeTarget = { node: NodeRow; release: Release }
 
-function BatchRollout({ targets, preselect, close, saved }: {
+export function newerUpgradeTargets(releases: Release[], nodes: NodeRow[]): UpgradeTarget[] {
+  return nodes.flatMap((node) => {
+    const release = availableUpgrade(releases, node)
+    return release && hasUpgradePlatform(node) && !upgradeActive(node) ? [{ node, release }] : []
+  })
+}
+
+export function BatchRollout({ targets, preselect, close, saved }: {
   targets: UpgradeTarget[]; preselect: boolean; close: () => void; saved: () => void
 }) {
   const [ids, setIds] = useState(() => preselect ? targets.map(({ node }) => node.id) : [])
@@ -98,10 +105,7 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
   const reload = () => { packages.reload(); workerState.reload() }
   const releases = packages.data || []
   const nodes = (workerState.data || []).filter((node) => node.status !== 'retired')
-  const upgradeTargets = nodes.flatMap((node) => {
-    const release = availableUpgrade(releases, node)
-    return release && hasUpgradePlatform(node) && !upgradeActive(node) ? [{ node, release }] : []
-  })
+  const upgradeTargets = newerUpgradeTargets(releases, nodes)
   const latest = (node: NodeRow) => latestCompatible(releases, node)
   const upToDate = nodes.filter((node) => latest(node) && normalizeVersion(node.version) === normalizeVersion(latest(node)!.version))
   const platforms = [...new Map(releases.map((r) => [r.os + '/' + r.arch, latestCompatible(releases, r)!])).entries()]

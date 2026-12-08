@@ -54,6 +54,23 @@ func normalizeVersion(version string) string {
 	return version
 }
 
+func (n Node) runningUpgradeTarget() bool {
+	target := normalizeVersion(n.ExpectedVersion)
+	return target != "" && target == normalizeVersion(n.Version)
+}
+
+func (n *Node) settleUpgradeAtTarget() {
+	if n.ReleaseID == "" || !n.runningUpgradeTarget() {
+		return
+	}
+	switch n.UpgradeStatus {
+	case "", "pending", protocol.UpgradeDownloading, "staged":
+		// An authenticated version report is enough to rule out a pending
+		// switch, even when an older installation has no matching receipt.
+		n.UpgradeStatus, n.UpgradeError, n.UpgradeTransfer = "current", "", nil
+	}
+}
+
 func (s *Server) releaseRoutes() {
 	s.conditionalRoute("GET /api/releases", func(http.ResponseWriter, *http.Request) (any, error) {
 		releases, err := list[protocol.Release](s.db, "release")

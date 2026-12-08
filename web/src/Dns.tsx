@@ -124,7 +124,7 @@ function RecordForm({
     [preview, setPreview] = useState(false)
   return (
     <FormDialog
-      title={preview ? '核对业务 DNS 变更' : initial ? '修改业务 DNS 记录' : '新增业务 DNS 记录'}
+      title={preview ? '核对 DNS 变更' : initial ? '修改 DNS 记录' : '新增 DNS 记录'}
       ok={preview ? '应用到 DNS 服务商' : '预览变更'}
       close={close}
       submit={async () => {
@@ -135,7 +135,7 @@ function RecordForm({
         await request('/domains/' + ident(domain.id) + '/records', 'POST', record)
         saved()
         close()
-        Message.success('已应用业务 DNS 记录')
+        Message.success('已应用 DNS 记录')
       }}
     >
       {preview ? (
@@ -211,7 +211,7 @@ export function Records({ domain, close }: { domain: Domain; close: () => void }
     [domain.id, pull],
   )
   return (
-    <Sheet title={'业务 DNS · ' + domain.name} close={close}>
+    <Sheet title={'DNS 解析 · ' + domain.name} close={close}>
       <Panel title="域名托管">
         <Details
           items={[
@@ -222,7 +222,7 @@ export function Records({ domain, close }: { domain: Domain; close: () => void }
         />
       </Panel>
       <Panel
-        title="业务解析记录"
+        title="DNS 解析记录"
         tools={
           <>
             <Button loading={rows.loading} onClick={() => setPull((v) => v + 1)}>
@@ -239,7 +239,7 @@ export function Records({ domain, close }: { domain: Domain; close: () => void }
         <Grid
           rows={rows.data?.filter((r) => ['A', 'AAAA', 'CNAME'].includes(r.type))}
           rowKey={(r) => r.id || r.name + r.type + r.value}
-          empty="暂无已读取的业务解析记录"
+          empty="暂无已读取的 DNS 解析记录"
           columns={[
             { title: '主机记录', cell: (r) => r.name },
             { title: '类型', cell: (r) => <Chip>{r.type}</Chip> },
@@ -267,7 +267,7 @@ export function Records({ domain, close }: { domain: Domain; close: () => void }
       )}
       {del && (
         <FormDialog
-          title="删除业务 DNS 记录"
+          title="删除 DNS 记录"
           ok="确认删除"
           close={() => setDel(undefined)}
           submit={async () => {

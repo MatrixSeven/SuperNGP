@@ -430,9 +430,8 @@
 .topology-caption { display: flex; flex-wrap: wrap; gap: 5px 12px; justify-content: space-between; margin-bottom: 9px; }
 .topology-search { width: 146px; }
 .topology-scroll { display: flex; flex-direction: column; gap: 7px; min-height: 0; }
-.topology-dense { max-height: 440px; grid-template-rows: minmax(0, 1fr); }
 .topology-dense .topology-column { min-height: 0; }
-.topology-dense .topology-scroll { overflow: auto; overscroll-behavior-y: contain; padding: 1px 2px; }
+.topology-dense .topology-scroll { padding: 1px 2px; }
 .topology-dense .topology-card { flex: none; gap: 3px; }
 .topology-entry-line { min-width: 0; display: flex; align-items: center; gap: 4px; }
 .topology-entry-line button {
@@ -532,6 +531,7 @@
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .worker-line > small, .worker-line > .chip, .inventory-primary-domain > .chip { flex: none; }
+.machine-upgrade-link { flex: none; padding: 0; }
 .worker-line > .subline { flex: 0 1 auto; min-width: 0; }
 .inventory-primary-domain .domain-actions { display: flex; flex-wrap: nowrap; }
 .inventory-primary-domain .domain-actions > span { overflow: hidden; text-overflow: ellipsis; }
@@ -554,10 +554,8 @@
 .filter-context { background: var(--brand-soft); }
 .release-summary { align-items: center; }
 .embedded-form { padding: 8px 0; }
-.workspace .workspace-full { max-width: none; height: calc(100dvh - 64px); width: 100%; }
+.workspace .workspace-full { max-width: none; min-height: 100%; width: 100%; }
 .topology-page { min-height: 100%; }
-.topology-page .topology-dense { max-height: none; min-height: max(340px, calc(100dvh - 272px)); }
-.topology-page .topology-scroll { max-height: max(240px, calc(100dvh - 315px)); }
 .health-banner > pre { white-space: pre-wrap; max-width: 100%; overflow-wrap: anywhere; margin: 0; }
 
 @media (max-width: 960px) and (min-width: 641px) {
@@ -578,5 +576,4 @@
   .data-table tbody :is(td:first-child, td:last-child) .data-cell::before { display: none; }
   .domain-filters .domain-filters-row > .segments { max-width: 100%; overflow-x: auto; }
   .domain-filters .domain-filters-row > .segments > button { flex: none; }
-  .workspace .workspace-full { height: auto; min-height: calc(100dvh - 64px); }
 }

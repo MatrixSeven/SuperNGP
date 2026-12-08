@@ -386,7 +386,11 @@ h3 {
   margin-bottom: 14px;
 }
 .table-wrap {
-  overflow: auto;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.table-wrap .arco-table-body {
+  overflow: visible;
 }
 .table-wrap .arco-table {
   font-size: 12px;
@@ -538,8 +542,16 @@ select {
   font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
   background: #f4f7f8;
   tab-size: 4;
-  white-space: pre;
-  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@supports (field-sizing: content) {
+  .field textarea {
+    field-sizing: content;
+    min-height: calc(2lh + 16px);
+    resize: none;
+    overflow-y: hidden;
+  }
 }
 .cert-failure-reason {
   display: grid;
@@ -590,10 +602,6 @@ select {
   flex-wrap: wrap;
   gap: 10px;
 }
-.arco-modal-content {
-  max-height: 72dvh;
-  overflow: auto;
-}
 .arco-drawer-content {
   background: var(--surface-subtle);
 }
@@ -632,8 +640,6 @@ pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: #304b59;
-  max-height: 440px;
-  overflow: auto;
 }
 .stats {
   display: grid;
@@ -996,9 +1002,7 @@ pre {
   overflow-wrap: anywhere;
 }
 .upstream-delete-list {
-  max-height: 15rem;
   margin-block: 0;
-  overflow: auto;
   overflow-wrap: anywhere;
 }
 .upstream-advanced > summary {
@@ -1153,7 +1157,6 @@ pre {
   font-size: 12px;
 }
 .join-command .code-box pre {
-  max-height: min(36vh, 320px);
   background: #172c32;
   color: #eef4f5;
   line-height: 1.65;
@@ -1268,8 +1271,6 @@ pre {
   color: var(--ink);
 }
 .cmd-list {
-  max-height: 360px;
-  overflow: auto;
   padding: 6px;
 }
 .cmd-item {
@@ -1472,8 +1473,6 @@ pre {
   margin-top: 10px;
   font-family: 'SFMono-Regular', Consolas, monospace;
   font-size: 12px;
-  max-height: 440px;
-  overflow-y: auto;
   background: #fff;
 }
 .diff-line {
@@ -1686,13 +1685,6 @@ pre {
   font-size: 11px;
   color: var(--muted);
 }
-.log-table {
-  overflow-x: auto;
-  overflow-y: hidden;
-}
-.log-table .arco-table-body {
-  overflow: visible;
-}
 .log-ua {
   display: block;
   max-width: 18rem;
@@ -1776,8 +1768,6 @@ pre {
 .upgrade-targets {
   display: grid;
   gap: 10px;
-  max-height: 300px;
-  overflow: auto;
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -1836,8 +1826,6 @@ pre {
   display: grid;
   gap: 6px;
   padding: 2px;
-  max-height: 240px;
-  overflow: auto;
 }
 .upgrade-choice {
   display: grid;

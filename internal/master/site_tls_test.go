@@ -146,3 +146,40 @@ func TestImportServiceSSLMonitorsPreservesExistingEntries(t *testing.T) {
 		t.Fatalf("unexpected monitor configuration %+v", monitors)
 	}
 }
+
+func TestBatchDeleteSSLMonitorsIsAtomicAndScoped(t *testing.T) {
+	f := newFixture(t)
+	create := func(host string) sslMonitor {
+		t.Helper()
+		var monitor sslMonitor
+		f.call("POST", "/api/ssl-monitors", sslMonitorConfig{Host: host, Enabled: true}, 200, "", &monitor)
+		return monitor
+	}
+	first := create("first.test")
+	second := create("second.test")
+	keep := create("keep.test")
+
+	path := "/api/ssl-monitors/batch-delete"
+	f.call("POST", path, map[string][]string{"ids": {}}, 400, "", nil)
+	f.call("POST", path, map[string][]string{"ids": {first.ID, ""}}, 400, "", nil)
+	var rows []sslMonitor
+	f.call("GET", "/api/ssl-monitors", nil, 200, "", &rows)
+	if len(rows) != 3 {
+		t.Fatalf("invalid batch committed a partial delete: %+v", rows)
+	}
+
+	var result map[string]int
+	selection := map[string][]string{"ids": {first.ID, second.ID, first.ID}}
+	f.call("POST", path, selection, 200, "", &result)
+	if result["deleted"] != 2 {
+		t.Fatalf("unexpected deletion count: %v", result)
+	}
+	f.call("POST", path, selection, 200, "", &result)
+	if result["deleted"] != 0 {
+		t.Fatalf("repeat deletion should be harmless: %v", result)
+	}
+	f.call("GET", "/api/ssl-monitors", nil, 200, "", &rows)
+	if len(rows) != 1 || rows[0].ID != keep.ID {
+		t.Fatalf("unexpected remaining monitors: %+v", rows)
+	}
+}

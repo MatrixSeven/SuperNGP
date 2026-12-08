@@ -89,7 +89,8 @@ function Editor({ initial, saved, close }: { initial: Monitor; saved: () => void
 }
 export default function SSLMonitors({ embedded = false }: { embedded?: boolean }) {
   const [edit, setEdit] = useState<Monitor>(),
-    [del, setDel] = useState<Monitor>(),
+    [del, setDel] = useState<Monitor[]>(),
+    [selection, setSelection] = useState<string[]>([]),
     [checking, setChecking] = useState(''),
     [importing, setImporting] = useState(false),
     [checkError, setError] = useState('')
@@ -98,6 +99,7 @@ export default function SSLMonitors({ embedded = false }: { embedded?: boolean }
     [],
     20000,
   )
+  const selected = (data || []).filter((item) => selection.includes(item.id))
   async function importServices() {
     setImporting(true)
     setError('')
@@ -155,6 +157,9 @@ export default function SSLMonitors({ embedded = false }: { embedded?: boolean }
         title="独立 SSL 监控目标"
         tools={
           <>
+            <Button status="danger" disabled={!selected.length} onClick={() => setDel(selected)}>
+              批量删除{selected.length ? ' (' + selected.length + ')' : ''}
+            </Button>
             <Button size="small" onClick={importServices} loading={importing}>
               导入服务域名
             </Button>
@@ -175,6 +180,12 @@ export default function SSLMonitors({ embedded = false }: { embedded?: boolean }
           rows={data}
           rowKey={(m) => m.id}
           empty="暂无 SSL 监控目标"
+          rowSelection={{
+            selectedRowKeys: selected.map((item) => item.id),
+            checkCrossPage: true,
+            checkboxProps: (item) => ({ 'aria-label': '选择 ' + item.name }),
+            onChange: (keys) => setSelection(keys.map(String)),
+          }}
           columns={[
             {
               title: '名称 / 目标',
@@ -245,7 +256,7 @@ export default function SSLMonitors({ embedded = false }: { embedded?: boolean }
                     立即检查
                   </Button>
                   <LinkButton onClick={() => setEdit(m)}>编辑</LinkButton>
-                  <LinkButton onClick={() => setDel(m)}>删除</LinkButton>
+                  <LinkButton onClick={() => setDel([m])}>删除</LinkButton>
                 </div>
               ),
             },
@@ -255,16 +266,20 @@ export default function SSLMonitors({ embedded = false }: { embedded?: boolean }
       {edit && <Editor initial={edit} saved={reload} close={() => setEdit(undefined)} />}
       {del && (
         <FormDialog
-          title="删除 SSL 监控"
+          title={del.length > 1 ? `删除 ${del.length} 个 SSL 监控目标` : `删除 SSL 监控 · ${del[0].name}`}
           ok="删除"
           close={() => setDel(undefined)}
           submit={async () => {
-            await request('/ssl-monitors/' + ident(del.id), 'DELETE')
+            const ids = del.map((item) => item.id)
+            const { deleted } = await request<{ deleted: number }>('/ssl-monitors/batch-delete', 'POST', { ids })
+            setSelection((prior) => prior.filter((id) => !ids.includes(id)))
+            Message.success('已删除 ' + deleted + ' 个监控目标')
             setDel(undefined)
             reload()
           }}
         >
-          <p>确认删除「{del.name}」的监控配置？</p>
+          <p>删除后将停止以下目标的定时 SSL 检查和到期告警。证书、域名解析和代理服务继续按各自配置运行。</p>
+          <ul>{del.map((item) => <li key={item.id}>{item.name} · {item.host}:{item.port}</li>)}</ul>
         </FormDialog>
       )}
     </>

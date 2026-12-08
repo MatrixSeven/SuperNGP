@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -43,6 +44,7 @@ func (s *Server) sslMonitorRoutes() {
 	})
 	s.route("POST /api/ssl-monitors", true, s.saveSSLMonitor)
 	s.route("POST /api/ssl-monitors/import-services", true, s.importSSLMonitors)
+	s.route("POST /api/ssl-monitors/batch-delete", true, s.batchDeleteSSLMonitors)
 	s.route("PUT /api/ssl-monitors/{id}", true, s.saveSSLMonitor)
 	s.route("DELETE /api/ssl-monitors/{id}", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return ok(), remove(s.db, "ssl-monitor", r.PathValue("id"))
@@ -54,6 +56,35 @@ func (s *Server) sslMonitorRoutes() {
 		}
 		return s.checkSSLMonitor(r.Context(), monitor)
 	})
+}
+
+func (s *Server) batchDeleteSSLMonitors(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var in struct {
+		IDs []string `json:"ids"`
+	}
+	if err := read(r, &in); err != nil {
+		return nil, err
+	}
+	if len(in.IDs) == 0 {
+		return nil, problem(400, "请至少选择一个 SSL 监控目标")
+	}
+	deleted := 0
+	err := transaction(s.db, func(tx *sql.Tx) error {
+		for _, id := range in.IDs {
+			if id == "" {
+				return problem(400, "SSL 监控目标 ID 不能为空")
+			}
+			if err := remove(tx, "ssl-monitor", id); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					continue
+				}
+				return err
+			}
+			deleted++
+		}
+		return nil
+	})
+	return map[string]int{"deleted": deleted}, err
 }
 
 func (s *Server) importSSLMonitors(_ http.ResponseWriter, _ *http.Request) (any, error) {

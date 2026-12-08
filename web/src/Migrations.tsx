@@ -388,7 +388,7 @@ export default function Migrations({ embedded = false }: { embedded?: boolean })
           {active.status === 'committed' && (
             <Panel title="旧节点排空">
               <p className="hint">
-                确认业务 DNS 或外部负载均衡已切换，且原节点连接已排空，再移除旧节点上的服务。
+                确认DNS 或外部负载均衡已切换，且原节点连接已排空，再移除旧节点上的服务。
               </p>
               <Button className="gap-top" onClick={() => setAction('retire')}>
                 从旧节点移除已迁服务
