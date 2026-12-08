@@ -17,7 +17,7 @@ import (
 	"super-ngp/internal/protocol"
 )
 
-const geoIPDefaultURL = "https://github.com/P3TERX/GeoLite.mmdb/releases/latest/download/GeoLite2-City.mmdb"
+const geoIPDefaultURL = "https://raw.githubusercontent.com/P3TERX/GeoLite.mmdb/download/GeoLite2-City.mmdb"
 const geoIPMaxBytes = 128 << 20
 
 type geoIPSettings struct {
