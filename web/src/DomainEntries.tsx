@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
 import { Button, Message } from '@arco-design/web-react'
+import { IconCodeBlock, IconEdit } from '@arco-design/web-react/icon'
 import { fmt, ident, request, useResource } from './api'
 import { domainEntries, domainURL, hostReportKey } from './domains'
 import type { Cert, HostReport, NodeRow, Site, Upstream } from './models'
 import { certificateHealth, siteStatus } from './service-health'
 import type { Deployment } from './ServiceDeployments'
-import { Chip, DomainActions, Field, FormDialog, Grid, LinkButton, Panel, Segments } from './ui'
+import { Chip, DomainActions, Field, FormDialog, Grid, Panel, Segments } from './ui'
 
 const query = () => new URLSearchParams(location.hash.split('?')[1])
 const pageSize = 20
@@ -112,9 +113,9 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
     <Panel title="域名入口" tools={<Button type="primary" onClick={() => setAdding(true)}>快速添加域名</Button>} flush>
       <div className="panel-toolbar domain-filters">
         <div className="filter-pills" aria-label="根域名">
-          <button type="button" className={'pill ' + (!root ? 'active' : '')} onClick={() => { setRoot(''); setPage(0) }}>全部 ({entries.length})</button>
+          <button type="button" aria-pressed={!root} className={'pill ' + (!root ? 'active' : '')} onClick={() => { setRoot(''); setPage(0) }}>全部 ({entries.length})</button>
           {roots.slice(0, 8).map(([zone, count]) => <button key={zone} type="button" className={'pill ' + (root === zone ? 'active' : '')}
-            onClick={() => { setRoot(zone); setPage(0) }}>{zone} ({count})</button>)}
+            title={zone} aria-pressed={zone === root} onClick={() => { setRoot(zone); setPage(0) }}>{zone} ({count})</button>)}
           {roots.length > 8 && <select className="compact-select" aria-label="其他根域名" value={roots.slice(8).some(([zone]) => zone === root) ? root : ''}
             onChange={(e) => { setRoot(e.target.value); setPage(0) }}>
             <option value="">其他根域名 ({roots.length - 8})</option>
@@ -133,59 +134,81 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
             onChange={(e) => { setSearch(e.target.value); setPage(0) }} />
         </div>
       </div>
-      <Grid className="service-inventory domain-inventory" paginate={false} rows={rows} rowKey={(row) => row.id} empty="暂无匹配的域名入口" columns={[
-        { title: '域名入口', cell: ({ site, domain }) => <div className="entry-domain">
-          <strong className="mono"><DomainActions domain={domain} href={domainURL(site, domain)} /></strong>
-          {domain.startsWith('*.') && <Chip tone="blue">泛域名</Chip>}
+      <Grid className="domain-inventory" paginate={false} rows={rows} rowKey={(row) => row.id} empty="暂无匹配的域名入口" columns={[
+        { title: '域名 / 服务', cell: ({ site, domain }) => <div className="entry-cell entry-domain">
+          <strong className="mono" title={domain}><DomainActions domain={domain} href={domainURL(site, domain)} /></strong>
+          <button type="button" className="link-button entry-clip" title={site.name} onClick={() => edit(site)}>{site.name}</button>
         </div> },
-        { title: '所属服务', cell: ({ site }) => <LinkButton onClick={() => edit(site)}>{site.name}</LinkButton> },
-        { title: '协议与端口', cell: ({ site }) => <div className="inline-badges">
-          {!!site.httpPort && <Chip>HTTP {site.httpPort}</Chip>}
-          {!!site.httpsPort && <Chip tone="blue">HTTPS {site.httpsPort}</Chip>}
-          {site.http2 && <Chip tone="blue">H2</Chip>}
-          {site.redirectHttps && <Chip tone="blue">强制 HTTPS</Chip>}
-          {site.ipv6 && <Chip tone="blue">双栈</Chip>}
-        </div> },
-        { title: '证书健康', cell: ({ site }) => {
+        { title: '协议与端口', width: 158, cell: ({ site }) => {
+          const ports = [
+            site.httpsPort && site.httpPort ? (site.redirectHttps ? `${site.httpPort} → ${site.httpsPort}` : `HTTP ${site.httpPort}`) : '',
+            site.http2 && site.httpsPort ? 'H2' : '',
+            site.ipv6 ? '双栈' : '',
+          ].filter(Boolean).join(' · ')
+          const redirectHint = site.httpsPort && site.httpPort && site.redirectHttps
+            ? `HTTP ${site.httpPort} 跳转 HTTPS ${site.httpsPort}` : ports
+          return <div className="entry-cell">
+            <span className="entry-cell-label">协议与端口</span>
+            <span className="entry-port">
+              {site.httpsPort ? <Chip tone="blue">HTTPS {site.httpsPort}</Chip> : site.httpPort ? <Chip>HTTP {site.httpPort}</Chip> : '—'}
+            </span>
+            {ports && <small className="entry-secondary" title={redirectHint}>{ports}</small>}
+          </div>
+        } },
+        { title: '证书健康', width: 126, cell: ({ site }) => {
           const cert = certs.get(site.certificateId || '')
           const health = certificateHealth(site, cert)
           const badge = <Chip tone={health.tone}>{health.label}</Chip>
-          return cert ? <LinkButton onClick={() => inspect(cert.id)}>{badge}</LinkButton> : badge
+          return <div className="entry-cell">
+            <span className="entry-cell-label">证书健康</span>
+            <span>{cert ? <button type="button" className="link-button entry-certificate" title={cert.name}
+              aria-label={`查看证书 ${cert.name}，${health.label}`} onClick={() => inspect(cert.id)}>{badge}</button> : badge}</span>
+          </div>
         } },
-        { title: '生效 Worker', cell: ({ site, domain }) => {
+        { title: '生效 Worker / 目标', width: 196, cell: ({ site, domain }) => {
           const list = applied(site, domain)
-          return list.length ? <div className="inventory-targets">{list.slice(0, 2).map((row) =>
-            <span key={row.nodeId} className="target-worker" title={row.nodeStatus === 'online' ? '在线' : '非在线 · 最近生效回报'}>
-              <i className={'status-pin ' + (row.nodeStatus === 'online' ? 'good' : 'bad')} />{row.nodeName}
-            </span>)}{list.length > 2 && <span>+{list.length - 2}</span>}</div>
-            : <span className="hint">{data?.get(site.id) ? '待生效' : '暂无回报'}</span>
-        } },
-        { title: '指向目标', cell: ({ site }) => {
+          const node = list.find((row) => row.nodeStatus === 'online') || list[0]
+          const workerNames = list.map((row) => row.nodeName + (row.nodeStatus === 'online' ? '（在线）' : '（离线回报）')).join('、')
           const route = site.routes.find((item) => item.path === '/' && item.match !== 'exact') || site.routes[0]
-          if (!route) return '—'
-          if (route.type === 'static') {
-            const paths = [...new Set(Object.values(route.staticPaths || {}))].filter(Boolean)
-            return <span title={paths.join('、')}>{paths[0] || route.staticPath || '本地静态目录'}{paths.length > 1 ? ' +' + (paths.length - 1) : ''}</span>
-          }
-          return upstreams.find((item) => item.id === route.upstreamId)?.name || route.target || '—'
+          const paths = route?.type === 'static' ? [...new Set(Object.values(route.staticPaths || {}))].filter(Boolean) : []
+          const target = route?.type === 'static'
+            ? ((node && route.staticPaths?.[node.nodeId]) || paths[0] || route.staticPath || '本地静态目录') +
+              (paths.length > 1 ? ` +${paths.length - 1}` : '')
+            : upstreams.find((item) => item.id === route?.upstreamId)?.name || route?.target
+          return <div className="entry-cell">
+            <span className="entry-cell-label">Worker / 目标</span>
+            {node ? <div className="entry-workers" title={workerNames}>
+              <span className="entry-worker"><i className={'status-pin ' + (node.nodeStatus === 'online' ? 'good' : 'bad')} />
+                <span className="entry-clip">{node.nodeName}</span>
+              </span>
+              {list.length > 1 && <small aria-label={workerNames}>+{list.length - 1}</small>}
+            </div> : <span className="entry-secondary">{data?.get(site.id) ? '待生效' : '暂无回报'}</span>}
+            {target && <small className="entry-secondary entry-clip" title={paths.join('、') || target}>{target}</small>}
+          </div>
         } },
-        { title: '近 1 小时流量', cell: ({ id }) => {
+        { title: '近 1 小时流量', width: 143, cell: ({ id }) => {
           const report = reportMap.get(id)
-          if (!report?.requests) return <span className="hint">暂无流量</span>
-          return <div className="inventory-traffic"><strong className="mono">{fmt(report.requests)} req</strong>
-            <div><Chip tone={report.errors5xx ? 'bad' : report.errors4xx ? 'warn' : 'good'}>
-              {fmt((report.errors4xx + report.errors5xx) * 100 / report.requests, 2)}%{report.errors5xx ? ' · 5xx: ' + fmt(report.errors5xx) : ''}
-            </Chip></div></div>
+          return <div className="entry-cell entry-traffic">
+            <span className="entry-cell-label">近 1 小时流量</span>
+            {report?.requests ? <>
+              <div className="entry-requests"><strong>{fmt(report.requests)}</strong><small>请求</small></div>
+              <div className="entry-error-rate">
+                <span title="4xx 与 5xx 的总错误率"><Chip tone={report.errors5xx ? 'bad' : report.errors4xx ? 'warn' : 'good'}>
+                  {fmt((report.errors4xx + report.errors5xx) * 100 / report.requests, 2)}%
+                </Chip></span>
+                {!!report.errors5xx && <small>5xx {fmt(report.errors5xx)}</small>}
+              </div>
+            </> : <span className="entry-secondary">暂无流量</span>}
+          </div>
         } },
-        { title: '快捷操作', cell: ({ site, domain }) => {
+        { title: '操作', width: 116, cell: ({ site, domain }) => {
           const target = applied(site, domain).find((row) => row.nodeStatus === 'online')?.nodeId ||
             siteNodes(site).find((node) => node.status === 'online')?.id
           const params = new URLSearchParams({ service: site.id, q: domain })
           if (target) params.set('node', target)
-          return <div className="actions inventory-actions">
-            <LinkButton onClick={() => edit(site)}>编辑服务</LinkButton>
-            <a href={'#logs?' + params} className="link-button">查日志</a>
-            {site.certificateId && <LinkButton onClick={() => inspect(site.certificateId!)}>证书</LinkButton>}
+          return <div className="entry-actions">
+            <button type="button" className="link-button" title="编辑服务" onClick={() => edit(site)}><IconEdit aria-hidden="true" />编辑</button>
+            <a href={'#logs?' + params} className="link-button" title="查看域名日志"><IconCodeBlock aria-hidden="true" />日志</a>
           </div>
         } },
       ]} />

@@ -20,6 +20,7 @@ import { DomainForm, providers, Records } from './Dns'
 import type { Domain } from './Dns'
 import type { Cert, NodeRow, Site } from './models'
 import CertificateDeployments from './CertificateDeployments'
+import CertificateSwitch from './CertificateSwitch'
 import { AcmeFields, canReissue, certificateBusy, defaultAcme, defaultAcmeEmail, matchedAcmeOptions, ReissueCertificate } from './acme-form'
 import SSLMonitors from './SSLMonitors'
 
@@ -246,6 +247,7 @@ export function CertSheet({
   const [probeError, setProbeError] = useState('')
   const [cancel, setCancel] = useState(false)
   const [replace, setReplace] = useState(false)
+  const [switchBinding, setSwitchBinding] = useState(false)
   const [chain, setChain] = useState('')
   const [key, setKey] = useState('')
   const path = '/certificates/' + ident(cert.id)
@@ -254,6 +256,7 @@ export function CertSheet({
     [cert.id],
   )
   const bound = sites.filter((s) => s.certificateId === cert.id)
+  const tlsServices = bound.filter((s) => s.httpsPort > 0)
   const requested = sites.find((s) => s.id === cert.siteId)
   const rows = checks.data || []
   const differentEdge = rows.some(
@@ -313,7 +316,8 @@ export function CertSheet({
           {cert.siteId && cert.autoPublish === 'pending' && cert.status === 'failed' && (
             <Button onClick={() => setCancel(true)}>取消本次申请</Button>
           )}
-          {cert.challenge === 'import' && <Button onClick={() => setReplace(true)}>替换证书</Button>}
+          {tlsServices.length > 0 && <Button onClick={() => setSwitchBinding(true)}>切换已有证书</Button>}
+          {cert.challenge === 'import' && <Button onClick={() => setReplace(true)}>替换 PEM</Button>}
         </div>
         <details className="cert-options">
           <summary>签发详情与设置</summary>
@@ -389,6 +393,12 @@ export function CertSheet({
             />
           </Field>
         </FormDialog>
+      )}
+      {switchBinding && tlsServices.length > 0 && (
+        <CertificateSwitch sites={tlsServices} close={() => setSwitchBinding(false)} saved={() => {
+          setSwitchBinding(false)
+          saved()
+        }} />
       )}
       {renew && (
         <ReissueCertificate

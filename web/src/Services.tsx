@@ -10,6 +10,7 @@ import { usable } from './upstream-editor'
 import { RouteEditor } from './route-editor'
 import { canReissue, certificateBusy, ReissueCertificate, ServiceCertificate } from './acme-form'
 import { CertSheet } from './Certificates'
+import CertificateSwitch from './CertificateSwitch'
 import ServiceDeployments, { useServiceDeployments } from './ServiceDeployments'
 import ServiceWorkspace from './ServiceWorkspace'
 import ServiceInventory from './ServiceInventory'
@@ -400,6 +401,7 @@ export default function Services() {
     [accessView, setAccessView] = useState<'shared' | 'separate'>(() => new URLSearchParams(location.hash.split('?')[1]).get('view') === 'legacy' ? 'separate' : 'shared'),
     [site, setSite] = useState<Site>(),
     [issue, setIssue] = useState<Site>(),
+    [switchSite, setSwitchSite] = useState<Site>(),
     [access, setAccess] = useState<Site>(),
     [certFocus, setCertFocus] = useState(''),
     [renewId, setRenewId] = useState(''),
@@ -643,6 +645,7 @@ export default function Services() {
                 requestAnimationFrame(() => document.getElementById('service-workspace-detail')?.scrollIntoView({ block: 'nearest' }))
               }}
               edit={setSite} manage={(service) => setDeployed(service.id)} issue={openCertificateAction} inspect={setCertFocus}
+              switchCertificate={setSwitchSite}
             />
           </Panel>
           {current ? (
@@ -658,6 +661,7 @@ export default function Services() {
               access={() => setAccess(current)}
               issue={plan?.autoPublish === 'pending' ? undefined : () => openCertificateAction(current)}
               issueLabel={attached && certificateBusy(attached) ? '查看签发进度' : attached ? '重新申请' : '申请证书'}
+              switchCertificate={() => setSwitchSite(current)}
               inspectCert={setCertFocus}
               inspectNode={setFocus}
               resource={deployment}
@@ -745,6 +749,13 @@ export default function Services() {
             reload()
           }}
         />
+      )}
+      {switchSite && (
+        <CertificateSwitch sites={[switchSite]} close={() => setSwitchSite(undefined)} saved={(workers) => {
+          setSwitchSite(undefined)
+          refresh()
+          if (workers) setDeployed(switchSite.id)
+        }} />
       )}
       {focusedCert && (
         <CertSheet

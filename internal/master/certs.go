@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/mail"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -85,9 +86,14 @@ func usableCert(c certRecord, hosts []string) error {
 		return errors.New("证书不在有效期内")
 	}
 	for _, h := range hosts {
-		if e = l.VerifyHostname(probeHost(h)); e != nil {
-			return fmt.Errorf("证书不覆盖 %s", h)
+		if strings.HasPrefix(h, "*.") {
+			if slices.ContainsFunc(l.DNSNames, func(name string) bool { return strings.EqualFold(name, h) }) {
+				continue
+			}
+		} else if l.VerifyHostname(h) == nil {
+			continue
 		}
+		return fmt.Errorf("证书不覆盖 %s", h)
 	}
 	return nil
 }

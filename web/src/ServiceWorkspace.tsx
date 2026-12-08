@@ -45,7 +45,7 @@ function LiveCertificate({ cert, nodeId, inspect }: { cert: Cert; nodeId: string
 }
 
 export default function ServiceWorkspace({
-  site, nodes, groups, certificates, plan, edit, manage, access, issue, issueLabel, inspectCert, inspectNode, resource,
+  site, nodes, groups, certificates, plan, edit, manage, access, issue, issueLabel, switchCertificate, inspectCert, inspectNode, resource,
 }: {
   site: Site
   nodes: NodeRow[]
@@ -57,6 +57,7 @@ export default function ServiceWorkspace({
   access: () => void
   issue?: () => void
   issueLabel: string
+  switchCertificate: () => void
   inspectCert: (id: string) => void
   inspectNode: (id: string) => void
   resource: ReturnType<typeof useServiceDeployments>
@@ -165,7 +166,10 @@ export default function ServiceWorkspace({
         <div className="service-tls">
           <header>
             <h3><IconSafe /> {selected ? '生效证书' : '草稿关联证书'}</h3>
-            {issue && <Button type="outline" onClick={issue}>{issueLabel}</Button>}
+            <div className="actions">
+              {site.httpsPort > 0 && <Button onClick={switchCertificate}>切换证书</Button>}
+              {issue && <Button type="outline" onClick={issue}>{issueLabel}</Button>}
+            </div>
           </header>
           {cert && selected ? (
             <LiveCertificate key={cert.id + ':' + selected.nodeId} cert={cert} nodeId={selected.nodeId} inspect={() => inspectCert(cert.id)} />

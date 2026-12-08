@@ -32,13 +32,13 @@ function referenceURL(site: Site, domain: string) {
 }
 
 export default function ServiceInventory({
-  services, nodes, reports, certificates, plans, current, deployments, select, edit, manage, issue, inspect,
+  services, nodes, reports, certificates, plans, current, deployments, select, edit, manage, issue, inspect, switchCertificate,
 }: {
   services: Site[]; nodes: NodeRow[]; reports: Report[];
   certificates: Map<string, Cert>; plans: Map<string, Cert>;
   current?: string; deployments: DeploymentResource;
   select: (id: string) => void; edit: (site: Site) => void; manage: (site: Site) => void;
-  issue: (site: Site) => void; inspect: (id: string) => void;
+  issue: (site: Site) => void; inspect: (id: string) => void; switchCertificate: (site: Site) => void;
 }) {
   const reportMap = new Map(reports.map((item) => [item.id, item]))
   const targets = (site: Site) => nodes.filter((node) => site.nodeIds?.includes(node.id))
@@ -99,6 +99,7 @@ export default function ServiceInventory({
       const plan = plans.get(site.id)
       return <div className="actions inventory-actions">
         <LinkButton onClick={() => edit(site)}>编辑</LinkButton>
+        {site.httpsPort > 0 && <LinkButton onClick={() => switchCertificate(site)}>切换证书</LinkButton>}
         <LinkButton onClick={() => issue(site)}>
           {plan?.autoPublish === 'pending' ? '签发进度' : cert ? '证书续签' : '申请证书'}
         </LinkButton>

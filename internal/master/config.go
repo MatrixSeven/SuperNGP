@@ -37,6 +37,8 @@ func (s *Server) configRoutes() {
 		s.route(method+" /api/upstreams"+suffix, true, s.saveUpstream)
 	}
 	s.lifecycleRoutes()
+	s.route("POST /api/services/switch-certificate", true, s.switchServiceCertificates)
+	s.route("GET /api/services/{id}/certificate-options", true, s.serviceCertificateOptions)
 	s.route("PUT /api/services/{id}/ip-access", true, s.saveIPAccess)
 	s.upstreamRoutes()
 	s.accessPolicyRoutes()
