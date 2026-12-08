@@ -32,12 +32,16 @@ func TestManagedIngressSnapshot(t *testing.T) {
 }
 
 func TestManagedIngressPreservesGRPCRoute(t *testing.T) {
+	const upstream = `upstream etcd { server 127.0.0.1:52379; }`
+	if config, _, err := checkedIngress(upstream, "http", localConfig{OS: "linux"}); err != nil || config != upstream {
+		t.Fatalf("managed gRPC upstream: %v", err)
+	}
 	const source = `
 underscores_in_headers on;
 client_header_buffer_size 8k;
 error_page 404 /404.html;
 location /etcdserverpb. {
-    grpc_pass grpc://127.0.0.1:52379;
+    grpc_pass grpc://etcd;
     grpc_read_timeout 300s;
 }`
 	config, _, err := checkedIngress(source, "server", localConfig{OS: "linux"})
@@ -58,6 +62,8 @@ func TestManagedIngressRejectsUnmanagedFilesAndListeners(t *testing.T) {
 		{"location / { access_log /tmp/out arbitrary; }", "server"},
 		{"location / { proxy_pass http://127.0.0.1:8080; ", "server"},
 		{"location / { grpc_pass grpc://unix:/tmp/grpc.sock; }", "server"},
+		{"upstream etcd { server unix:/tmp/grpc.sock; }", "http"},
+		{"upstream etcd { include /etc/nginx/servers; }", "http"},
 	} {
 		if _, _, err := checkedIngress(input.text, input.scope, localConfig{}); err == nil {
 			t.Errorf("accepted %q", input.text)

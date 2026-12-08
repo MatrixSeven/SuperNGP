@@ -3,8 +3,10 @@ package worker
 import (
 	"errors"
 	"fmt"
+	"net"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"super-ngp/internal/protocol"
@@ -161,6 +163,9 @@ func (p *ingressSyntax) directive(name ingressToken, scope string, depth int) er
 			if scope == "http" && (name.value == "types" || name.value == "map") {
 				return p.block(name.value, depth+1)
 			}
+			if scope == "http" && name.value == "upstream" && len(args) == 1 && identifier.MatchString(args[0].value) {
+				return p.block("upstream", depth+1)
+			}
 			if (scope == "server" || scope == "location") && (name.value == "location" || name.value == "if") {
 				previous := p.challenge
 				if name.value == "location" && len(args) != 0 {
@@ -186,6 +191,17 @@ func (p *ingressSyntax) statement(name, scope string, args []ingressToken) error
 	if scope == "map" || scope == "types" {
 		if strings.NewReplacer("\"", "", "'", "", "\\", "").Replace(name) == "include" {
 			return errors.New("受管配置不能读取本地 include 文件")
+		}
+		return nil
+	}
+	if scope == "upstream" {
+		if name != "server" || len(args) != 1 {
+			return errors.New("受管上游仅支持 server 主机:端口")
+		}
+		host, rawPort, err := net.SplitHostPort(args[0].value)
+		port, parseErr := strconv.Atoi(rawPort)
+		if err != nil || parseErr != nil || !checkPort(port) || net.ParseIP(host) == nil && (!validDomain(host) || strings.Contains(host, "*")) {
+			return errors.New("无效的受管上游地址")
 		}
 		return nil
 	}
