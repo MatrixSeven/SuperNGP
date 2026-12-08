@@ -11,6 +11,24 @@ import (
 	"super-ngp/internal/protocol"
 )
 
+func TestWorkerReadingPageStillReceivesConfiguration(t *testing.T) {
+	f := newFixture(t)
+	n := f.joined("worker")
+	f.site(n.NodeID, "website", 8192)
+	revision := f.publish(n.NodeID)
+	f.core.logs["page"] = &logJob{node: n.NodeID, query: protocol.LogQuery{ID: "page", Page: true}}
+	busy := protocol.SyncRequest{NodeID: n.NodeID, Version: "v1", ReadingLogPage: true}
+	out, err := f.core.response(n.NodeID, busy)
+	if err != nil || out.Snapshot == nil || out.Snapshot.Revision != revision || out.LogQuery != nil {
+		t.Fatalf("page in progress interrupted config sync: %+v (%v)", out, err)
+	}
+	busy.ReadingLogPage = false
+	out, err = f.core.response(n.NodeID, busy)
+	if err != nil || out.LogQuery == nil || out.LogQuery.ID != "page" {
+		t.Fatalf("worker did not receive a page when ready: %+v (%v)", out, err)
+	}
+}
+
 func TestLogFollowDispatchAndCompatibility(t *testing.T) {
 	f := newFixture(t)
 	worker := f.joined("worker")
@@ -42,11 +60,11 @@ func TestLogFollowDispatchAndCompatibility(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if err := waitUntil(ctx, 5*time.Millisecond, func() (bool, error) {
-		return f.core.nextLog(worker.NodeID) != nil, nil
+		return f.core.nextLog(worker.NodeID, false) != nil, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	pending := f.core.nextLog(worker.NodeID)
+	pending := f.core.nextLog(worker.NodeID, false)
 	if !pending.Follow || pending.Cursor != "previous" || pending.Kind != "worker" || pending.Limit != 2 {
 		t.Fatalf("incorrect follow dispatch: %+v", pending)
 	}

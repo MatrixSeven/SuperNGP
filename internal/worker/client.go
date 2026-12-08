@@ -262,6 +262,7 @@ func Agent(ctx context.Context, dataDir, version string) error {
 	var lastNetwork string
 	var onlineReceipt onlineRecord
 	var download *upgradeDownload
+	var page *logPageRead
 	defer func() {
 		if download != nil {
 			download.cancel()
@@ -298,6 +299,11 @@ func Agent(ctx context.Context, dataDir, version string) error {
 		}
 		report.RevisionHighWater = max(r.state.RevisionHighWater, r.state.Revision, report.AttemptedRevision)
 		report.ActiveCertificateJob = jobs.activeID()
+		if page != nil && page.done.Err() != nil && report.Logs == nil {
+			report.Logs = &page.result
+			page = nil
+		}
+		report.ReadingLogPage = page != nil
 		select {
 		case msg := <-jobs.events:
 			r.note("warn", msg)
@@ -312,7 +318,16 @@ func Agent(ctx context.Context, dataDir, version string) error {
 			payload.NodeInfoTag = nodeInfoTag
 			payload.Version, payload.NginxVersion, payload.Capabilities = "", "", nil
 		}
-		err = client.post(ctx, path, payload, &resp)
+		if page != nil && report.Logs == nil {
+			poll, endPoll := page.syncContext(ctx)
+			err = client.post(poll, path, payload, &resp)
+			endPoll()
+			if errors.Is(err, context.Canceled) && page.done.Err() != nil {
+				continue
+			}
+		} else {
+			err = client.post(ctx, path, payload, &resp)
+		}
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -382,9 +397,17 @@ func Agent(ctx context.Context, dataDir, version string) error {
 		if resp.CertificateJob != nil {
 			jobs.offer(*resp.CertificateJob)
 		}
-		if resp.LogQuery != nil {
-			logs := r.query(*resp.LogQuery)
-			report.Logs = &logs
+		if query := resp.LogQuery; query != nil {
+			if !query.Page {
+				logs := r.query(*query)
+				report.Logs = &logs
+			} else if page == nil {
+				local := *r // Keep the log location and service mapping stable during publication.
+				page = startLogPageRead(func() protocol.LogResult { return local.query(*query) })
+			} else if !pause(ctx, 250*time.Millisecond) {
+				// A previous Master may keep offering the job while it is reading.
+				return nil
+			}
 		}
 		if download != nil && (resp.UpgradeAttempt != download.attempt ||
 			resp.Release != nil && resp.Release.ID != download.release.ID) {

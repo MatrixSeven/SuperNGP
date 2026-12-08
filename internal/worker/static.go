@@ -57,7 +57,11 @@ func indexName(r protocol.Route) string {
 	return r.Index
 }
 
-type staticMount struct{ Directory, RequiredIndex string }
+type staticMount struct {
+	Directory, RequiredIndex string
+	ExactAlias               bool `json:",omitempty"`
+	AllowMissingRoot         bool `json:",omitempty"`
+}
 
 func staticMounts(s protocol.Snapshot) []staticMount {
 	var mounts []staticMount
@@ -97,6 +101,16 @@ func (r *Runtime) checkMounts(mounts []staticMount) error {
 		}
 		p := filepath.Clean(m.Directory)
 		real, err := filepath.EvalSymlinks(p)
+		missing := false
+		if m.AllowMissingRoot && errors.Is(err, os.ErrNotExist) {
+			// Nginx can load a native root before the directory is populated.
+			// Resolve its existing parent and reject a broken target symlink.
+			if _, pathErr := os.Lstat(p); errors.Is(pathErr, os.ErrNotExist) {
+				if parent, parentErr := filepath.EvalSymlinks(filepath.Dir(p)); parentErr == nil {
+					real, err, missing = filepath.Join(parent, filepath.Base(p)), nil, true
+				}
+			}
+		}
 		if err != nil {
 			return fmt.Errorf("static directory %s: %w", p, err)
 		}
@@ -109,14 +123,20 @@ func (r *Runtime) checkMounts(mounts []staticMount) error {
 		if within(private, real) || within(real, private) {
 			return errors.New("a static directory cannot contain or be inside the private Worker data directory")
 		}
-		f, err := os.Open(real)
-		if err != nil {
-			return fmt.Errorf("open static directory: %w", err)
+		if missing {
+			continue
 		}
-		info, err := f.Stat()
-		_ = f.Close()
+		info, err := os.Stat(real)
 		if err != nil {
-			return err
+			return fmt.Errorf("stat static path: %w", err)
+		}
+		if m.ExactAlias && info.Mode().IsRegular() {
+			f, err := os.Open(real)
+			if err != nil {
+				return fmt.Errorf("open static file %s: %w", real, err)
+			}
+			_ = f.Close()
+			continue
 		}
 		if !info.IsDir() {
 			return fmt.Errorf("static path %s is not a directory", real)

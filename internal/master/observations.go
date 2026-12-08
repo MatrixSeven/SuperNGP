@@ -180,11 +180,11 @@ func (s *Server) requestLogs(_ http.ResponseWriter, r *http.Request) (any, error
 		return nil, problem(503, "Master 正在关闭")
 	}
 }
-func (s *Server) nextLog(node string) *protocol.LogQuery {
+func (s *Server) nextLog(node string, readingPage bool) *protocol.LogQuery {
 	s.logMu.Lock()
 	defer s.logMu.Unlock()
 	for _, job := range s.logs {
-		if job.node == node {
+		if job.node == node && !(readingPage && job.query.Page) {
 			q := job.query
 			return &q
 		}

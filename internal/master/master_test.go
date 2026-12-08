@@ -323,7 +323,7 @@ func TestTelemetryLogsAndRetention(t *testing.T) {
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	err := waitUntil(ctx, 5*time.Millisecond, func() (bool, error) { return f.core.nextLog(n.NodeID) != nil, nil })
+	err := waitUntil(ctx, 5*time.Millisecond, func() (bool, error) { return f.core.nextLog(n.NodeID, false) != nil, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +331,7 @@ func TestTelemetryLogsAndRetention(t *testing.T) {
 	f.call("POST", protocol.SyncPath, protocol.SyncRequest{NodeID: n.NodeID, Version: "v1"}, 200, n.Token, &syncResponse)
 	query := syncResponse.LogQuery
 	f.core.finishLog("other", protocol.LogResult{ID: query.ID})
-	if f.core.nextLog(n.NodeID) == nil {
+	if f.core.nextLog(n.NodeID, false) == nil {
 		t.Fatal("log request consumed by another node")
 	}
 	f.call("POST", protocol.SyncPath, protocol.SyncRequest{NodeID: n.NodeID, Version: "v1", Logs: &protocol.LogResult{ID: query.ID, Entries: []protocol.LogEntry{{Kind: "access", Status: 201}}}}, 200, n.Token, nil)

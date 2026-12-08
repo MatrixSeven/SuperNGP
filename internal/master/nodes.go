@@ -574,7 +574,7 @@ func (s *Server) response(node string, in protocol.SyncRequest) (protocol.SyncRe
 			return out, err
 		}
 	}
-	out.LogQuery = s.nextLog(node)
+	out.LogQuery = s.nextLog(node, in.ReadingLogPage)
 	return out, nil
 }
 func revision(db queryer, node string, rev int64) (protocol.Snapshot, error) {

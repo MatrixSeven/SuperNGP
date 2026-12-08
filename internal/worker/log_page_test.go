@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,43 @@ import (
 
 	"super-ngp/internal/protocol"
 )
+
+func TestLogPageReadDoesNotHoldUpHeartbeats(t *testing.T) {
+	started := make(chan struct{})
+	finish := make(chan struct{})
+	page := startLogPageRead(func() protocol.LogResult {
+		close(started)
+		<-finish
+		return protocol.LogResult{ID: "page-1"}
+	})
+	defer func() {
+		select {
+		case <-finish:
+		default:
+			close(finish)
+		}
+	}()
+	<-started
+	first, endFirst := page.syncContext(context.Background())
+	if first.Err() != nil {
+		t.Fatal("a running query canceled the heartbeat")
+	}
+	endFirst()
+	if page.done.Err() != nil {
+		t.Fatal("finishing a heartbeat canceled the page reader")
+	}
+	waiting, endWaiting := page.syncContext(context.Background())
+	defer endWaiting()
+	close(finish)
+	select {
+	case <-waiting.Done():
+		if page.result.ID != "page-1" {
+			t.Fatal("missing completed page")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("a completed page did not interrupt the waiting heartbeat")
+	}
+}
 
 func TestLogPagesAcrossRotations(t *testing.T) {
 	r := &Runtime{Dir: t.TempDir()}

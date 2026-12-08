@@ -16,20 +16,22 @@ const managedIngressLimit = 64 << 10
 
 // Listener, TLS keys, local includes and write paths remain under Worker control.
 var managedHTTPDirectives = strings.Fields(`
-	client_header_buffer_size client_max_body_size default_type gzip keepalive_timeout proxy_connect_timeout proxy_http_version
+	client_body_buffer_size client_body_timeout client_header_buffer_size client_max_body_size default_type gzip
+	keepalive_timeout proxy_connect_timeout proxy_http_version
 	proxy_read_timeout proxy_send_timeout proxy_set_header real_ip_header real_ip_recursive sendfile
 	server_names_hash_bucket_size server_tokens set_real_ip_from ssl_prefer_server_ciphers tcp_nodelay
 	tcp_nopush log_format proxy_cache_path types_hash_max_size underscores_in_headers
 `)
 
 var managedServerDirectives = strings.Fields(`
-	access_log add_header alias allow auth_basic auth_request client_header_buffer_size client_max_body_size default_type deny
+	access_log add_header alias allow auth_basic auth_request client_body_buffer_size client_body_timeout
+	client_header_buffer_size client_max_body_size default_type deny
 	error_log error_page expires gzip gzip_buffers gzip_comp_level gzip_disable gzip_min_length gzip_proxied gzip_static
 	gzip_http_version gzip_types gzip_vary grpc_pass grpc_read_timeout grpc_set_header http2 if_modified_since index
 	port_in_redirect proxy_buffering proxy_buffers proxy_buffer_size
 	proxy_cache proxy_cache_bypass proxy_cache_key proxy_cache_use_stale proxy_cache_valid proxy_connect_timeout
 	proxy_hide_header proxy_http_version proxy_ignore_headers proxy_no_cache proxy_pass proxy_read_timeout
-	proxy_request_buffering proxy_send_timeout proxy_set_header return rewrite root set ssl_ciphers ssl_prefer_server_ciphers
+	proxy_request_buffering proxy_send_timeout proxy_set_header return rewrite root sendfile set ssl_ciphers ssl_prefer_server_ciphers
 	ssl_protocols ssl_session_cache ssl_session_timeout try_files underscores_in_headers
 `)
 
@@ -40,14 +42,15 @@ type ingressToken struct {
 }
 
 type ingressSyntax struct {
-	text       string
-	next, line int
-	roots      []staticMount
-	logs       []ingressToken
-	os         string
-	static     bool
-	proxy      bool
-	challenge  bool
+	text          string
+	next, line    int
+	roots         []staticMount
+	logs          []ingressToken
+	os            string
+	static        bool
+	proxy         bool
+	challenge     bool
+	exactLocation bool
 }
 
 // RouteKinds includes managed proxy locations and static roots. The ACME
@@ -160,20 +163,24 @@ func (p *ingressSyntax) directive(name ingressToken, scope string, depth int) er
 		}
 		switch arg.value {
 		case "{":
-			if scope == "http" && (name.value == "types" || name.value == "map") {
+			if name.value == "types" && len(args) == 0 && (scope == "http" || scope == "server" || scope == "location") {
+				return p.block("types", depth+1)
+			}
+			if scope == "http" && name.value == "map" {
 				return p.block(name.value, depth+1)
 			}
 			if scope == "http" && name.value == "upstream" && len(args) == 1 && identifier.MatchString(args[0].value) {
 				return p.block("upstream", depth+1)
 			}
 			if (scope == "server" || scope == "location") && (name.value == "location" || name.value == "if") {
-				previous := p.challenge
+				previous, previousExact := p.challenge, p.exactLocation
 				if name.value == "location" && len(args) != 0 {
 					path := strings.Trim(args[len(args)-1].value, "'\"")
 					p.challenge = previous || strings.HasPrefix(path, "/.well-known/acme-challenge")
+					p.exactLocation = len(args) == 2 && args[0].value == "="
 				}
 				err := p.block(name.value, depth+1)
-				p.challenge = previous
+				p.challenge, p.exactLocation = previous, previousExact
 				return err
 			}
 			return errors.New("此指令不能在这里打开配置块")
@@ -230,7 +237,9 @@ func (p *ingressSyntax) statement(name, scope string, args []ingressToken) error
 		if _, err := nginxPath(first); err != nil {
 			return err
 		}
-		p.roots = append(p.roots, staticMount{Directory: filepath.Clean(first)})
+		p.roots = append(p.roots, staticMount{
+			Directory: filepath.Clean(first), ExactAlias: name == "alias" && p.exactLocation, AllowMissingRoot: name == "root",
+		})
 	case "access_log":
 		if len(args) == 2 && first == "ngp-private" {
 			p.logs = append(p.logs, args[0])

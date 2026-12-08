@@ -322,6 +322,7 @@ type SyncRequest struct {
 	ApplyError           string         `json:"applyError,omitempty"`
 	Metrics              *Metrics       `json:"metrics,omitempty"`
 	Logs                 *LogResult     `json:"logs,omitempty"`
+	ReadingLogPage       bool           `json:"readingLogPage,omitempty"`
 	Upgrade              *UpgradeResult `json:"upgrade,omitempty"`
 	ActiveCertificateJob string         `json:"activeCertificateJob,omitempty"`
 }

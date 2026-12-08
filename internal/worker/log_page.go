@@ -2,6 +2,7 @@ package worker
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -28,6 +29,29 @@ type logPageFile struct {
 type logPageCursor struct {
 	Query string        `json:"query"`
 	Files []logPageFile `json:"files"`
+}
+
+type logPageRead struct {
+	done   context.Context
+	result protocol.LogResult
+}
+
+func startLogPageRead(read func() protocol.LogResult) *logPageRead {
+	done, finish := context.WithCancel(context.Background())
+	page := &logPageRead{done: done}
+	go func() {
+		defer finish()
+		page.result = read()
+	}()
+	return page
+}
+
+// Interrupt a waiting long poll when a page is ready to be acknowledged.
+// A slow local read leaves the normal heartbeat and publish loop running.
+func (p *logPageRead) syncContext(ctx context.Context) (context.Context, func()) {
+	poll, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(p.done, cancel)
+	return poll, func() { stop(); cancel() }
 }
 
 func (r *Runtime) pageLogs(q protocol.LogQuery) protocol.LogResult {

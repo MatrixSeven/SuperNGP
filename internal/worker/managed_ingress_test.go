@@ -1,11 +1,51 @@
 package worker
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"super-ngp/internal/protocol"
 )
+
+func TestManagedExactAliasAcceptsAFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "manifest.json")
+	if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runtime{Dir: filepath.Join(t.TempDir(), "nginx")}
+	for _, prefix := range []string{"location = /manifest.json", "location /manifest.json"} {
+		body := prefix + ` { alias "` + filepath.ToSlash(path) + `"; }`
+		_, mounts, err := checkedIngress(body, "server", localConfig{})
+		if err != nil || len(mounts) != 1 {
+			t.Fatalf("parse alias: %v (%v)", mounts, err)
+		}
+		if err = r.checkMounts(mounts); (err == nil) != strings.Contains(prefix, " = ") {
+			t.Fatalf("%s: %v", prefix, err)
+		}
+	}
+}
+
+func TestManagedRootCanBeProvisionedLater(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "future-content")
+	r := &Runtime{Dir: filepath.Join(t.TempDir(), "nginx")}
+	body := `location / { root "` + filepath.ToSlash(missing) + `"; try_files $uri /index.html; }`
+	_, mounts, err := checkedIngress(body, "server", localConfig{})
+	if err != nil || len(mounts) != 1 {
+		t.Fatalf("parse root: %v (%v)", mounts, err)
+	}
+	if err = r.checkMounts(mounts); err != nil {
+		t.Fatalf("missing native root: %v", err)
+	}
+	if err = r.checkMounts([]staticMount{{Directory: missing}}); err == nil {
+		t.Fatal("ordinary static mount accepted missing directory")
+	}
+	mounts[0].Directory = filepath.Join(filepath.Dir(r.Dir), "missing-private")
+	if err = r.checkMounts(mounts); err == nil {
+		t.Fatal("missing root exposed private data directory")
+	}
+}
 
 func TestManagedIngressSnapshot(t *testing.T) {
 	custom := &protocol.ManagedIngress{
@@ -14,6 +54,10 @@ func TestManagedIngressSnapshot(t *testing.T) {
 			proxy_pass http://127.0.0.1:8080;
 			proxy_set_header X-Forwarded-Proto $scheme;
 			client_max_body_size 100m;
+			client_body_buffer_size 256k;
+			client_body_timeout 20s;
+			sendfile off;
+			types { application/wasm wasm; }
 		}
 		location / { return 404; }`,
 	}
@@ -26,6 +70,8 @@ func TestManagedIngressSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Count(conf, custom.Shared) != 1 || strings.Count(conf, "client_max_body_size 100m;") != 2 ||
+		strings.Count(conf, "client_body_buffer_size 256k;") != 2 || strings.Count(conf, "client_body_timeout 20s;") != 2 ||
+		strings.Count(conf, "types { application/wasm wasm; }") != 2 || strings.Count(conf, "sendfile off;") != 2 ||
 		!strings.Contains(conf, "proxy_set_header X-Forwarded-Proto $scheme;") {
 		t.Fatal("expected shared settings once and the managed route for both sites")
 	}
@@ -58,6 +104,7 @@ func TestManagedIngressRejectsUnmanagedFilesAndListeners(t *testing.T) {
 	for _, input := range []struct{ text, scope string }{
 		{"include /etc/nginx/nginx.conf;", "server"},
 		{"map $host $managed { include /etc/nginx/nginx.conf; }", "http"},
+		{"location / { types { include /etc/nginx/mime.types; } }", "server"},
 		{"listen 8080;", "server"},
 		{"location / { access_log /tmp/out arbitrary; }", "server"},
 		{"location / { proxy_pass http://127.0.0.1:8080; ", "server"},
