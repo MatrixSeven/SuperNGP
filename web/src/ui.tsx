@@ -1,6 +1,6 @@
 import { Alert, Button, Drawer, Empty, Message, Modal, Table } from '@arco-design/web-react'
 import type { TableProps } from '@arco-design/web-react'
-import { IconCopy, IconRefresh } from '@arco-design/web-react/icon'
+import { IconCopy, IconLaunch, IconRefresh } from '@arco-design/web-react/icon'
 import { cloneElement, isValidElement, useId, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { message } from './api'
@@ -129,6 +129,35 @@ export function Chip({
   tone?: 'good' | 'bad' | 'warn' | 'neutral' | 'blue'
 }) {
   return <span className={'chip ' + tone}>{children}</span>
+}
+export function MeterBar({ label, value }: { label: string; value?: number }) {
+  const percent = value == null || !Number.isFinite(value) ? undefined : Math.min(100, Math.max(0, value))
+  const tone = percent == null ? 'idle' : percent > 85 ? 'bad' : percent >= 70 ? 'warn' : 'good'
+  return (
+    <div className={'meter ' + tone}>
+      <span>{label}</span><strong>{percent == null ? '—' : Math.round(percent) + '%'}</strong>
+      <span className="meter-track" role={percent == null ? undefined : 'meter'}
+        aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+        <span style={{ width: (percent || 0) + '%' }} />
+      </span>
+    </div>
+  )
+}
+export function DomainActions({ domain, href }: { domain: string; href?: string }) {
+  return (
+    <span className="domain-actions">
+      <span>{domain}</span>
+      <button type="button" title="复制域名" aria-label="复制域名" onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(domain)
+          Message.success('已复制域名')
+        } catch (error) {
+          Message.error(message(error))
+        }
+      }}><IconCopy /></button>
+      {href && <a href={href} target="_blank" rel="noopener noreferrer" aria-label="在新标签页访问" title="在新标签页访问"><IconLaunch /></a>}
+    </span>
+  )
 }
 export function Details({ items }: { items: [string, ReactNode][] }) {
   return (

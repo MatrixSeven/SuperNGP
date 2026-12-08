@@ -248,11 +248,13 @@ export default function Trends({
   sites,
   range,
   epoch,
+  onRange,
 }: {
   nodes: NodeRow[]
   sites: Site[]
   range: Range
   epoch: number
+  onRange: (range: Range) => void
 }) {
   const [group, setGroup] = useState<Group>('cluster')
   const [id, setId] = useState('')
@@ -328,6 +330,14 @@ export default function Trends({
         />
       </div>
       <ErrorBox error={query.error} />
+      {!points.length ? (
+        <section className="traffic-empty">
+          <p>{query.error ? '暂时无法读取趋势' : query.loading ? '正在读取访问采样…' :
+            '所选时间范围暂无访问采样。有流量经过受管 Worker 后会自动绘制请求、错误、延时和带宽趋势。'}</p>
+          {!query.error && range !== '24h' && <button className="link-button" type="button" onClick={() => onRange('24h')}>查看近 24 小时</button>}
+          {!query.error && range !== '7d' && <button className="link-button" type="button" onClick={() => onRange('7d')}>查看近 7 天</button>}
+        </section>
+      ) : <>
       <dl className="traffic-totals">
         <div><dt>请求</dt><dd>{points.length ? fmt(totalReqs) : '—'}</dd></div>
         <div><dt>5xx 错误</dt><dd className={total5xx > 0 ? 'danger-text' : ''}>{points.length ? fmt(total5xx) : '—'}</dd></div>
@@ -424,6 +434,7 @@ export default function Trends({
           />
         </div>
       )}
+      </>}
     </Panel>
   )
 }

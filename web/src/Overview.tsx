@@ -2,11 +2,13 @@ import { useMemo, useState } from 'react'
 import { IconBranch, IconDashboard, IconDesktop, IconThunderbolt } from '@arco-design/web-react/icon'
 import { fmt, ident, request, useResource } from './api'
 import { bytes } from './models'
-import type { Cert, NodeRow, Report, Site } from './models'
+import type { Cert, NodeRow, Report, Site, Upstream } from './models'
 import { Chip, ErrorBox, Grid, Heading, Panel, Refresh, Segments } from './ui'
 import { NodeSheet } from './node-ui'
 import Trends from './Trends'
 import OverviewAttention from './OverviewAttention'
+import Topology from './Topology'
+import { certificateHealth, freshMetrics } from './service-health'
 
 const windows = [
   ['1h', '近 1 小时'],
@@ -33,21 +35,28 @@ export default function Overview() {
 
   const inventory = useResource(
     async (s) => {
-      const [nodes, sites, certs] = await Promise.all([
+      const [nodes, sites, certs, upstreams] = await Promise.all([
         request<NodeRow[]>('/nodes', 'GET', undefined, s),
         request<Site[]>('/services', 'GET', undefined, s),
         request<Cert[]>('/certificates', 'GET', undefined, s),
+        request<Upstream[]>('/upstreams', 'GET', undefined, s),
       ])
-      return { nodes, sites, certs }
+      return { nodes, sites, certs, upstreams }
     },
     [],
     8000,
   )
-  const serviceReports = useResource(
-    (signal) => request<Report[]>('/reports?range=' + range + '&group=service', 'GET', undefined, signal),
-    [range],
+  const hourly = useResource(
+    (signal) => request<Report[]>('/reports?range=1h&group=service', 'GET', undefined, signal),
+    [],
     10000,
   )
+  const otherRange = useResource<Report[]>(
+    (signal) => range === '1h' ? Promise.resolve([]) : request('/reports?range=' + range + '&group=service', 'GET', undefined, signal),
+    [range],
+    range === '1h' ? 0 : 10000,
+  )
+  const serviceReports = range === '1h' ? hourly : otherRange
   const groupedReports = useResource<Report[]>(
     (signal) => group === 'service' ? Promise.resolve([]) : request('/reports?range=' + range + '&group=' + group, 'GET', undefined, signal),
     [range, group],
@@ -59,13 +68,21 @@ export default function Overview() {
     online = nodes.filter((n) => n.status === 'online'),
     offline = nodes.filter((n) => n.status === 'offline'),
     pending = nodes.length - online.length - offline.length,
-    sampled = online.filter((n) => n.metrics && Date.now() - Date.parse(n.metrics.time) < 120000),
+    sampled = online.filter((n) => freshMetrics(n)),
     focused = nodes.find((n) => n.id === focus)
   const rates = sampled.map((n) => n.requestsPerSecond).filter((v): v is number => v != null)
+  const certById = new Map((inventory.data?.certs || []).map((cert) => [cert.id, cert]))
+  const hasFailed = nodes.some((node) => node.applyError || (node.status === 'offline' &&
+    inventory.data?.sites.some((site) => site.enabled && site.nodeIds?.includes(node.id)))) ||
+    inventory.data?.sites.some((site) => site.enabled && certificateHealth(site, certById.get(site.certificateId || '')).tone === 'bad')
+  const hasWarnings = !!(offline.length || pending || nodes.some((node) => node.desiredRevision !== node.appliedRevision) ||
+    inventory.data?.sites.some((site) => site.enabled &&
+      (!site.nodeIds?.length || certificateHealth(site, certById.get(site.certificateId || '')).tone === 'warn')))
 
   const refresh = () => {
     inventory.reload()
-    serviceReports.reload()
+    hourly.reload()
+    if (range !== '1h') otherRange.reload()
     if (group !== 'service') groupedReports.reload()
     setEpoch((v) => v + 1)
   }
@@ -138,7 +155,14 @@ export default function Overview() {
         <Segments value={range} onChange={setRange} items={windows} />
         <Refresh click={refresh} loading={inventory.loading} />
       </Heading>
-      <ErrorBox error={inventory.error || serviceReports.error || reports.error} />
+      <ErrorBox error={inventory.error || hourly.error || serviceReports.error || reports.error} />
+      <div className={'health-banner overview-health' + (hasFailed ? ' bad' : hasWarnings ? ' warn' : '')}>
+        <span className="health-banner-title"><i className="pulse-dot" />
+          {!inventory.data ? inventory.error ? '无法读取集群状态' : '正在读取集群状态' : hasFailed ? '集群有异常' : hasWarnings ? '集群有待关注事项' : '集群运行正常'}
+        </span>
+        {!!offline.length && <a href="#nodes">{offline.length} 台 Worker 离线</a>}
+        {!!pending && <a href="#nodes">{pending} 台 Worker 待接入</a>}
+      </div>
 
       <section className="cluster-rollup" aria-label="当前集群状态">
         {stats.map(({ title, sub, value, icon: Icon, href }) => {
@@ -151,6 +175,8 @@ export default function Overview() {
         })}
       </section>
 
+      <Topology nodes={nodes} sites={inventory.data?.sites || []} upstreams={inventory.data?.upstreams || []}
+        certs={inventory.data?.certs || []} reports={hourly.data || []} ready={!!inventory.data} inspectNode={setFocus} />
       <div className="operations-overview">
         <OverviewAttention
           nodes={nodes}
@@ -161,7 +187,7 @@ export default function Overview() {
           ready={!!inventory.data && !!serviceReports.data && !inventory.error && !serviceReports.error}
           inspectNode={setFocus}
         />
-        <Trends nodes={nodes} sites={inventory.data?.sites || []} range={range} epoch={epoch} />
+        <Trends nodes={nodes} sites={inventory.data?.sites || []} range={range} epoch={epoch} onRange={setRange} />
       </div>
 
       <Panel

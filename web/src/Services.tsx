@@ -4,7 +4,7 @@ import { IconPlus } from '@arco-design/web-react/icon'
 import { ident, request, useResource } from './api'
 import { Chip, ErrorBox, Field, FormDialog, Grid, Heading, LinkButton, Panel, Refresh, Segments } from './ui'
 import { blankSite } from './models'
-import type { Cert, NodeRow, Site, Upstream } from './models'
+import type { Cert, NodeRow, Report, Site, Upstream } from './models'
 import { NodeChecks, NodeSheet, PublishDialog, Revisions } from './node-ui'
 import { usable } from './upstream-editor'
 import { RouteEditor } from './route-editor'
@@ -12,6 +12,7 @@ import { canReissue, certificateBusy, ReissueCertificate, ServiceCertificate } f
 import { CertSheet } from './Certificates'
 import ServiceDeployments, { useServiceDeployments } from './ServiceDeployments'
 import ServiceWorkspace from './ServiceWorkspace'
+import ServiceInventory from './ServiceInventory'
 import { ServiceIPAccess } from './service-ip-access'
 import Upstreams from './Upstreams'
 
@@ -359,7 +360,7 @@ export default function Services() {
     [renewId, setRenewId] = useState(''),
     [deployed, setDeployed] = useState(''),
     [selection, setSelection] = useState(() => new URLSearchParams(location.hash.split('?')[1]).get('site') || ''),
-    [workerFilter, setWorkerFilter] = useState(''),
+    [workerFilter, setWorkerFilter] = useState(() => new URLSearchParams(location.hash.split('?')[1]).get('worker') || ''),
     [siteFilter, setSiteFilter] = useState<SiteFilter>('all'),
     [upstreamFilter, setUpstreamFilter] = useState(
       () => new URLSearchParams(location.hash.split('?')[1]).get('upstream') || '',
@@ -374,6 +375,7 @@ export default function Services() {
       const qs = new URLSearchParams(location.hash.split('?')[1])
       setUpstreamFilter(qs.get('upstream') || '')
       setSearch(qs.get('q') || '')
+      setWorkerFilter(qs.get('worker') || '')
       setSelection(qs.get('site') || '')
     }
     window.addEventListener('hashchange', sync)
@@ -393,6 +395,11 @@ export default function Services() {
     [],
     12000,
   )
+  const reports = useResource<Report[]>(
+    (signal) => tab === 'sites' ? request('/reports?range=1h&group=service', 'GET', undefined, signal) : Promise.resolve([]),
+    [tab],
+    tab === 'sites' ? 12000 : 0,
+  )
   const nodes = (data?.nodes || []).filter((n) => n.status !== 'retired'),
     services = data?.sites || [],
     upstreams = data?.groups || [],
@@ -401,7 +408,7 @@ export default function Services() {
     selectedService = services.find((s) => s.id === deployed)
   const certificates = data?.certs || []
   const certById = new Map(certificates.map((cert) => [cert.id, cert]))
-  const plans = new Map(certificates.filter((cert) => cert.siteId).map((cert) => [cert.siteId, cert]))
+  const plans = new Map(certificates.flatMap((cert) => cert.siteId ? [[cert.siteId, cert] as const] : []))
   const focusedCert = certById.get(certFocus)
   const renew = certById.get(renewId)
 
@@ -434,6 +441,7 @@ export default function Services() {
   const refresh = () => {
     reload()
     deployment.reload()
+    if (tab === 'sites') reports.reload()
   }
 
   function selectService(id: string) {
@@ -444,11 +452,13 @@ export default function Services() {
     history.replaceState(null, '', '#services?' + query)
   }
 
-  function openCertificateAction() {
-    if (!current) return
-    if (attached && certificateBusy(attached)) setCertFocus(attached.id)
-    else if (attached && canReissue(attached)) setRenewId(attached.id)
-    else setIssue(current)
+  function openCertificateAction(service: Site) {
+    const linked = certById.get(service.certificateId || '')
+    const pending = plans.get(service.id)
+    if (pending?.autoPublish === 'pending') setCertFocus(pending.id)
+    else if (linked && certificateBusy(linked)) setCertFocus(linked.id)
+    else if (linked && canReissue(linked)) setRenewId(linked.id)
+    else setIssue(service)
   }
 
   return (
@@ -462,7 +472,7 @@ export default function Services() {
           </Button>
         )}
       </Heading>
-      <ErrorBox error={error} />
+      <ErrorBox error={error || (tab === 'sites' ? reports.error : undefined)} />
 
       {(failedNodes.length > 0 || syncingNodes.length > 0) && (
         <div className={'health-banner ' + (failedNodes.length ? 'bad' : 'warn')}>
@@ -528,56 +538,39 @@ export default function Services() {
           ]} />
         </Panel>
       ) : tab === 'sites' ? (
-        <div className="service-workbench">
-          <aside className="panel service-list" aria-label="服务清单">
-            <header className="service-list-header">
-              <h2>服务清单 <span>{visibleServices.length} / {services.length}</span></h2>
-              <input
-                type="search"
-                aria-label="搜索服务"
-                placeholder="搜索服务名或域名"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-              <div className="service-list-filters">
-                <select aria-label="服务状态筛选" value={siteFilter} onChange={(e) => setSiteFilter(e.target.value as SiteFilter)}>
-                  <option value="all">全部状态 ({counts.all})</option>
-                  <option value="enabled">已启用 ({counts.enabled})</option>
-                  <option value="disabled">已停用 ({counts.disabled})</option>
-                  <option value="unassigned">未分配 ({counts.unassigned})</option>
-                </select>
-                <select aria-label="筛选 Worker" value={workerFilter} onChange={(e) => setWorkerFilter(e.target.value)}>
-                  <option value="">全部 Worker</option>
-                  {nodes.map((n) => <option key={n.id} value={n.id}>{n.name}</option>)}
-                </select>
-              </div>
-              {upstreamFilter && (
-                <LinkButton onClick={() => {
-                  setUpstreamFilter('')
-                  const query = new URLSearchParams(location.hash.split('?')[1])
-                  query.delete('upstream')
-                  history.replaceState(null, '', '#services' + (query.size ? '?' + query : ''))
-                }}>
-                  引用 {filteredGroup?.name || '上游组'} · 清除
-                </LinkButton>
-              )}
-            </header>
-            {visibleServices.length > 0 && (
-              <>
-                <div className="service-list-items">
-                  {visibleServices.map((item) => (
-                    <button key={item.id} type="button" aria-pressed={current?.id === item.id} onClick={() => selectService(item.id)}>
-                      <span><strong>{item.name}</strong><small>{item.domains.join(' · ')}</small></span>
-                      <span className={'service-marker ' + (!item.enabled ? 'inactive' : !item.nodeIds?.length ? 'unassigned' : 'enabled')} aria-label={!item.enabled ? '已停用' : !item.nodeIds?.length ? '未分配' : '已启用'} />
-                    </button>
-                  ))}
-                </div>
-                <select className="service-list-mobile" aria-label="选择服务" value={current?.id || ''} onChange={(e) => selectService(e.target.value)}>
-                  {visibleServices.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-                </select>
-              </>
-            )}
-          </aside>
+        <>
+          <Panel title="服务清单" flush>
+            <div className="panel-toolbar">
+              <input className="compact-select" type="search" aria-label="搜索服务" placeholder="搜索服务名或域名"
+                value={search} onChange={(e) => setSearch(e.target.value)} />
+              <select className="compact-select" aria-label="服务状态筛选" value={siteFilter}
+                onChange={(e) => setSiteFilter(e.target.value as SiteFilter)}>
+                <option value="all">全部状态 ({counts.all})</option>
+                <option value="enabled">已启用 ({counts.enabled})</option>
+                <option value="disabled">已停用 ({counts.disabled})</option>
+                <option value="unassigned">未分配 ({counts.unassigned})</option>
+              </select>
+              <select className="compact-select" aria-label="筛选 Worker" value={workerFilter}
+                onChange={(e) => setWorkerFilter(e.target.value)}>
+                <option value="">全部 Worker</option>
+                {nodes.map((node) => <option key={node.id} value={node.id}>{node.name}</option>)}
+              </select>
+              {upstreamFilter && <LinkButton onClick={() => {
+                setUpstreamFilter('')
+                const query = new URLSearchParams(location.hash.split('?')[1])
+                query.delete('upstream')
+                history.replaceState(null, '', '#services' + (query.size ? '?' + query : ''))
+              }}>{filteredGroup?.name || '上游组'} · 清除筛选</LinkButton>}
+            </div>
+            <ServiceInventory services={visibleServices} nodes={nodes} reports={reports.data || []}
+              certificates={certById} plans={plans} current={current?.id} deployments={deployment}
+              select={(id) => {
+                selectService(id)
+                requestAnimationFrame(() => document.getElementById('service-workspace-detail')?.scrollIntoView({ block: 'nearest' }))
+              }}
+              edit={setSite} manage={(service) => setDeployed(service.id)} issue={openCertificateAction} inspect={setCertFocus}
+            />
+          </Panel>
           {current ? (
             <ServiceWorkspace
               key={current.id}
@@ -589,7 +582,7 @@ export default function Services() {
               edit={() => setSite(current)}
               manage={() => setDeployed(current.id)}
               access={() => setAccess(current)}
-              issue={plan?.autoPublish === 'pending' ? undefined : openCertificateAction}
+              issue={plan?.autoPublish === 'pending' ? undefined : () => openCertificateAction(current)}
               issueLabel={attached && certificateBusy(attached) ? '查看签发进度' : attached ? '重新申请' : '申请证书'}
               inspectCert={setCertFocus}
               inspectNode={setFocus}
@@ -601,7 +594,7 @@ export default function Services() {
               {data && !services.length && <Button type="primary" onClick={() => setSite(blankSite())}>新建服务</Button>}
             </section>
           )}
-        </div>
+        </>
       ) : (
         <Panel
           title="逐节点配置发布与同步状态"

@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react'
 import { Button } from '@arco-design/web-react'
 import { IconPlus } from '@arco-design/web-react/icon'
-import { request, time, useResource } from './api'
-import { ErrorBox, Grid, Heading, LinkButton, Panel, Refresh, Segments } from './ui'
+import { ago, fmt, ident, request, time, useResource } from './api'
+import { Chip, ErrorBox, Grid, Heading, LinkButton, MeterBar, Panel, Refresh, Segments } from './ui'
 import { JoinCommands } from './JoinCommands'
-import { NodeForm, NodeSheet, NodeStatus, Revisions } from './node-ui'
+import { NodeForm, NodeSheet, NodeStatus, rev } from './node-ui'
 import Migrations from './Migrations'
 import Releases from './Releases'
 import { hasUpgradePlatform, upgradeActive, WorkerUpgradeDialog } from './worker-upgrade'
 import type { Join, NodeRow, Site } from './models'
+import { freshMetrics } from './service-health'
 
 type NodeTab = 'list' | 'migrations' | 'releases'
 type StatusFilter = 'all' | 'online' | 'offline' | 'pending' | 'error'
@@ -180,6 +181,7 @@ export default function Nodes() {
           {view === 'worker' ? (
             <Grid
               rows={nodes}
+              className="worker-inventory"
               rowKey={(n) => n.id}
               empty="尚无匹配的 Worker"
               columns={[
@@ -187,29 +189,63 @@ export default function Nodes() {
                   title: 'Worker / 主机',
                   cell: (n) => (
                     <>
-                      <LinkButton onClick={() => setFocus(n.id)}>{n.name}</LinkButton>
-                      <small className="subline mono">{n.hostname || n.id}</small>
+                      <div className="inline-badges worker-line">
+                        <i className={'status-pin ' + (n.status === 'online' ? 'good' : n.status === 'offline' ? 'bad' : n.status === 'pending' ? 'warn' : 'idle')} />
+                        <LinkButton onClick={() => setFocus(n.id)}>{n.name}</LinkButton>
+                      </div>
+                      <small className="subline mono">{[n.hostname, n.address].filter(Boolean).join(' · ') || '—'}</small>
+                      {n.os && <Chip>{n.os}/{n.arch}{n.version ? ' · ' + n.version : ''}</Chip>}
                     </>
                   ),
                 },
-                { title: '状态', cell: (n) => <NodeStatus node={n} /> },
-                { title: '节点地址', cell: (n) => <span className="mono">{n.address || '—'}</span> },
+                { title: '状态', cell: (n) => <><NodeStatus node={n} /><small className="subline" title={time(n.lastSeen)}>{ago(n.lastSeen)}</small></> },
                 {
-                  title: '平台 / 版本',
-                  cell: (n) => (
-                    <>
-                      <span>{[n.os, n.arch].filter(Boolean).join(' / ') || '—'}</span>
-                      {n.version && <small className="subline mono">{n.version}</small>}
-                    </>
-                  ),
+                  title: '资源水位',
+                  cell: (n) => {
+                    const sample = freshMetrics(n)
+                    return <div className="meter-pair" title={time(sample?.time)}>
+                      <MeterBar label="CPU" value={sample?.cpuPercent} />
+                      <MeterBar label="MEM" value={sample?.memoryPercent} />
+                    </div>
+                  },
                 },
-                { title: '目标 / 生效', cell: (n) => <Revisions node={n} /> },
-                { title: '最近心跳', cell: (n) => time(n.lastSeen) },
+                {
+                  title: '实时负载',
+                  cell: (n) => {
+                    const sample = freshMetrics(n)
+                    return <><strong className="mono">{fmt(sample ? n.requestsPerSecond : undefined, 2)}</strong> QPS
+                      <small className="subline">活跃连接 {fmt(sample?.connections)}</small></>
+                  },
+                },
+                {
+                  title: '承载服务',
+                  cell: (n) => {
+                    const sites = (data?.sites || []).filter((site) => site.enabled && site.nodeIds?.includes(n.id))
+                    return <div className="worker-services">
+                      <a className="link-button" href={'#services?worker=' + ident(n.id)}><Chip tone="blue">{sites.length} 个服务</Chip></a>
+                      <div className="inline-badges">
+                        {sites.slice(0, 2).map((site) => <Chip key={site.id}>{site.name}</Chip>)}
+                      </div>
+                    </div>
+                  },
+                },
+                {
+                  title: '目标 / 生效',
+                  cell: (n) => <div className="worker-revision">
+                    <span className="mono">{rev(n.desiredRevision)} / {rev(n.appliedRevision)}</span>
+                    <div title={n.applyError || undefined}>
+                      {n.applyError ? <Chip tone="bad">失败</Chip>
+                        : n.desiredRevision !== n.appliedRevision ? <Chip tone="warn">待生效</Chip>
+                        : n.appliedRevision ? <Chip tone="good">已同步</Chip> : <Chip>未发布</Chip>}
+                    </div>
+                  </div>,
+                },
                 {
                   title: '操作',
                   cell: (n) => (
                     <div className="actions">
                       <LinkButton onClick={() => setFocus(n.id)}>详情与发布</LinkButton>
+                      {n.status !== 'retired' && <a className="link-button" href={'#logs?node=' + ident(n.id)}>日志</a>}
                       {hasUpgradePlatform(n) && (
                         <LinkButton onClick={() => setUpgrading(n.id)}>
                           {upgradeActive(n) ? '跟踪升级' : '升级'}
@@ -241,6 +277,23 @@ export default function Nodes() {
                 {
                   title: '在线 / 总数',
                   cell: (g) => g.filter((n) => n.status === 'online').length + ' / ' + g.length,
+                },
+                {
+                  title: '资源水位',
+                  cell: (g) => {
+                    const newest = g.flatMap((n) => freshMetrics(n) || []).sort((a, b) => Date.parse(b.time) - Date.parse(a.time))[0]
+                    return <div className="meter-pair" title={time(newest?.time)}>
+                      <MeterBar label="CPU" value={newest?.cpuPercent} />
+                      <MeterBar label="MEM" value={newest?.memoryPercent} />
+                    </div>
+                  },
+                },
+                {
+                  title: '实时负载',
+                  cell: (g) => {
+                    const rates = g.filter((node) => freshMetrics(node) && node.requestsPerSecond != null)
+                    return <strong className="mono">{fmt(rates.length ? rates.reduce((sum, node) => sum + node.requestsPerSecond!, 0) : undefined, 2)} QPS</strong>
+                  },
                 },
                 {
                   title: 'Worker',

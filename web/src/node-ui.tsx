@@ -29,7 +29,7 @@ export const stateNames: Record<string, string> = {
 }
 export function NodeStatus({ node }: { node: NodeRow }) {
   return (
-    <Chip tone={node.status === 'online' ? 'good' : node.status === 'pending' ? 'warn' : 'neutral'}>
+    <Chip tone={node.status === 'online' ? 'good' : node.status === 'pending' ? 'warn' : node.status === 'offline' ? 'bad' : 'neutral'}>
       {stateNames[node.status] || node.status}
     </Chip>
   )

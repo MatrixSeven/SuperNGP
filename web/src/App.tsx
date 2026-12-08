@@ -61,7 +61,7 @@ function Brand() {
       <img src="/ngp.svg" width={36} height={36} alt="" />
       <div>
         <b>Super NGP</b>
-        <small>Nginx 控制面</small>
+        <small>NGINX CONTROL PLANE</small>
       </div>
     </div>
   )
