@@ -4,7 +4,7 @@ import { Button, Modal } from '@arco-design/web-react'
 import hljs from 'highlight.js/lib/core'
 import bash from 'highlight.js/lib/languages/bash'
 import powershell from 'highlight.js/lib/languages/powershell'
-import { request } from './api'
+import { ident, request } from './api'
 import type { Join, NodeRow } from './models'
 import { KVCode, Segments } from './ui'
 
@@ -56,10 +56,9 @@ export function JoinCommands({
     let timer: number | undefined
     async function poll() {
       try {
-        const list = await request<NodeRow[]>('/nodes', 'GET', undefined, controller.signal)
-        const found = list.find((n) => n.id === info.id)
-        if (found) setLiveNode(found)
-        if (found?.status === 'online') return
+        const found = await request<NodeRow>('/nodes/' + ident(info.id), 'GET', undefined, controller.signal)
+        setLiveNode(found)
+        if (found.status === 'online') return
       } catch {
         // Ignore transient poll errors while waiting for join
       }
@@ -83,6 +82,14 @@ export function JoinCommands({
   )
   const group = useId(),
     panel = group + '-command'
+  function downloadScript() {
+    const url = URL.createObjectURL(new Blob([raw], { type: 'application/x-shellscript' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'super-ngp-' + mode + '.sh'
+    link.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
   function switchTab(e: KeyboardEvent<HTMLButtonElement>) {
     const other = os === 'linux' ? 'windows' : 'linux'
     const keys: Record<string, Platform> = {
@@ -145,9 +152,20 @@ export function JoinCommands({
             {os === 'linux' && mode !== 'rejoin' && ' Rocky、CentOS 等系统缺少 Nginx 时，会按本机架构安装。请使用 root 或具备免交互 sudo 的账户。'}
             {mode === 'background' && ' 收到首次心跳后，终端会提示安装完成。'}
           </p>
+          {os === 'linux' && mode === 'rejoin' && (
+            <p className="hint">
+              数据目录被占用时，先查 <code>systemctl show super-ngp-worker.service -p KillMode</code>。
+              用户级安装在 <code>systemctl</code> 后加 <code>--user</code>。确认 <code>KillMode=process</code> 后，
+              对同一个服务执行 <code>stop</code>，运行下方命令，再执行 <code>start</code>。
+            </p>
+          )}
           <KVCode label={platform.label + ' 命令'} value={raw}>
             <code className="join-highlight" dangerouslySetInnerHTML={{ __html: highlighted }} />
           </KVCode>
+          {os === 'linux' && <div className="actions">
+            <Button size="small" onClick={downloadScript}>下载 Bash 脚本</Button>
+            <small className="hint">可直接用 Bash 执行下载的文件。文件包含一次性接入令牌。</small>
+          </div>}
           {packages.length > 0 && (
             <section className="form-block">
               <h3>Nginx 安装包</h3>

@@ -32,7 +32,7 @@ export default function Upstreams({ embedded = false }: { embedded?: boolean }) 
   const { data, error, loading, reload } = useResource(async (signal) => {
     const [upstreams, nodes, sites] = await Promise.all([
       request<Upstream[]>('/upstreams', 'GET', undefined, signal),
-      request<NodeRow[]>('/nodes', 'GET', undefined, signal),
+      request<NodeRow[]>('/nodes?view=summary', 'GET', undefined, signal),
       request<Site[]>('/services?view=summary', 'GET', undefined, signal),
     ])
     return { upstreams, nodes, sites }

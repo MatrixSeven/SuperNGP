@@ -15,7 +15,7 @@ import (
 const accessPolicyKind = "access-policy"
 
 func (s *Server) accessPolicyRoutes() {
-	s.route("GET /api/access-policies", true, func(http.ResponseWriter, *http.Request) (any, error) {
+	s.conditionalRoute("GET /api/access-policies", func(http.ResponseWriter, *http.Request) (any, error) {
 		return list[protocol.AccessPolicy](s.db, accessPolicyKind)
 	})
 	s.route("POST /api/access-policies", true, s.saveAccessPolicy)

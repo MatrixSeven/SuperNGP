@@ -24,26 +24,34 @@ func domainOK(name string, wild bool) bool {
 	return len(name) <= 253 && domainPattern.MatchString(name)
 }
 func (s *Server) configRoutes() {
-	s.route("GET /api/services", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
+	s.route("GET /api/services", true, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		type serviceRow struct {
 			protocol.Site
 			RouteKinds []string `json:"routeKinds"`
 		}
 		sites, err := list[protocol.Site](s.db, "site")
+		if err != nil {
+			return nil, err
+		}
 		rows := make([]serviceRow, 0, len(sites))
+		summary := r.URL.Query().Get("view") == "summary"
 		for _, site := range sites {
 			kinds := worker.RouteKinds(site)
-			if r.URL.Query().Get("view") == "summary" {
+			if summary {
 				site.ManagedIngress = nil
+				site.LocalIngress = ""
 			}
 			rows = append(rows, serviceRow{site, kinds})
 		}
-		return rows, err
+		if summary {
+			return conditionalJSON(w, r, rows)
+		}
+		return rows, nil
 	})
 	s.route("GET /api/services/{id}", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return load[protocol.Site](s.db, "site", r.PathValue("id"))
 	})
-	s.route("GET /api/upstreams", true, func(http.ResponseWriter, *http.Request) (any, error) {
+	s.conditionalRoute("GET /api/upstreams", func(http.ResponseWriter, *http.Request) (any, error) {
 		return list[protocol.Upstream](s.db, "upstream")
 	})
 	for _, method := range []string{"POST", "PUT"} {

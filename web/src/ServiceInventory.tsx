@@ -1,15 +1,15 @@
+import { useState } from 'react'
+import { Button } from '@arco-design/web-react'
 import { fmt } from './api'
 import type { Cert, NodeRow, Report, Site } from './models'
-import { useServiceDeployments } from './ServiceDeployments'
+import { useDeploymentSummaries } from './ServiceDeployments'
+import type { DeploymentSummary, useServiceDeployments } from './ServiceDeployments'
 import { certificateDates, certificateHealth, routeFlags, siteStatus } from './service-health'
 import { Chip, DomainActions, Grid, LinkButton } from './ui'
 
 type DeploymentResource = ReturnType<typeof useServiceDeployments>
 
-function SyncCell({ site, nodes, resource }: { site: Site; nodes: NodeRow[]; resource?: DeploymentResource }) {
-  const own = useServiceDeployments(resource ? '' : site.id, 30000)
-  const status = (resource || own).data
-  const deployments = status?.serviceId === site.id ? status.deployments : []
+function SyncCell({ site, nodes, deployments = [] }: { site: Site; nodes: NodeRow[]; deployments?: DeploymentSummary[] }) {
   const base = siteStatus(site, nodes)
   if (base.tone !== 'good') return <Chip tone={base.tone}>{base.label}</Chip>
 
@@ -40,10 +40,17 @@ export default function ServiceInventory({
   select: (id: string) => void; edit: (site: Site) => void; manage: (site: Site) => void;
   issue: (site: Site) => void; inspect: (id: string) => void; switchCertificate: (site: Site) => void;
 }) {
+  const [page, setPage] = useState(0)
+  const pageSize = 15
+  const lastPage = Math.max(0, Math.ceil(services.length / pageSize) - 1)
+  const active = Math.min(page, lastPage)
+  const visible = services.slice(active * pageSize, (active + 1) * pageSize)
+  const summary = useDeploymentSummaries(visible.filter((site) => current !== site.id).map((site) => site.id))
   const reportMap = new Map(reports.map((item) => [item.id, item]))
   const targets = (site: Site) => nodes.filter((node) => site.nodeIds?.includes(node.id))
 
-  return <Grid rows={services} rowKey={(site) => site.id} className="service-inventory" empty="暂无匹配的服务" columns={[
+  return <>
+  <Grid rows={visible} rowKey={(site) => site.id} className="service-inventory" empty="暂无匹配的服务" paginate={false} columns={[
     { title: '服务 / 域名', cell: (site) => (
       <div className={'inventory-site' + (site.id === current ? ' selected' : '')}>
         <LinkButton onClick={() => select(site.id)}>{site.name}</LinkButton>
@@ -54,8 +61,8 @@ export default function ServiceInventory({
         </div>
       </div>
     ) },
-    { title: '运行与同步态', cell: (site) => <SyncCell key={site.id} site={site} nodes={targets(site)}
-      resource={site.id === current ? deployments : undefined} /> },
+    { title: '运行与同步态', cell: (site) => <SyncCell site={site} nodes={targets(site)}
+      deployments={site.id === current ? deployments.data?.deployments : summary.data?.get(site.id)} /> },
     { title: '协议与路由', cell: (site) => (
       <div className="inventory-protocol">
         <div className="inline-badges">
@@ -107,4 +114,10 @@ export default function ServiceInventory({
       </div>
     } },
   ]} />
+  {lastPage > 0 && <div className="panel-toolbar">
+    <span>{services.length} 个服务 · 第 {active + 1} / {lastPage + 1} 页</span>
+    <Button disabled={!active} onClick={() => setPage(active - 1)}>上一页</Button>
+    <Button disabled={active === lastPage} onClick={() => setPage(active + 1)}>下一页</Button>
+  </div>}
+  </>
 }

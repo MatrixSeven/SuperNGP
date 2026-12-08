@@ -17,7 +17,6 @@ import {
   IconSettings,
 } from '@arco-design/web-react/icon'
 import { ApiError, message, request, useResource } from './api'
-import type { NodeRow } from './models'
 import { ErrorBox } from './ui'
 import Overview from './Overview'
 import Services from './Services'
@@ -145,13 +144,11 @@ function resolvePage() {
 
 function GlobalPublishPill() {
   const { data } = useResource(
-    (s) => request<NodeRow[]>('/nodes', 'GET', undefined, s),
+    (s) => request<{ failed: number; syncing: number }>('/nodes?view=status', 'GET', undefined, s),
     [],
     15000,
   )
-  const active = (data || []).filter((n) => n.status !== 'retired')
-  const failed = active.filter((n) => n.applyError).length
-  const syncing = active.filter((n) => !n.applyError && n.desiredRevision !== n.appliedRevision).length
+  const { failed, syncing } = data || { failed: 0, syncing: 0 }
   if (!failed && !syncing) return null
   return (
     <a

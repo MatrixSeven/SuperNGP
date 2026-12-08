@@ -44,17 +44,21 @@ export default function Nodes() {
     return () => window.removeEventListener('hashchange', sync)
   }, [])
 
-  const { data, error, loading, reload } = useResource(
+  const siteCatalog = useResource((signal) => request<Site[]>('/services?view=summary', 'GET', undefined, signal), [])
+  const { data, error, loading, reload: reloadLive } = useResource(
     async (s) => {
-      const [nodes, sites] = await Promise.all([
-        request<NodeRow[]>('/nodes', 'GET', undefined, s),
-        request<Site[]>('/services?view=summary', 'GET', undefined, s),
+      const [nodes] = await Promise.all([
+        request<NodeRow[]>('/nodes?view=summary', 'GET', undefined, s),
       ])
-      return { nodes, sites }
+      return { nodes }
     },
     [],
     7000,
   )
+  const reload = () => {
+    reloadLive()
+    siteCatalog.reload()
+  }
   const scopedNodes = (data?.nodes || []).filter((n) => (scope === 'retired') === (n.status === 'retired'))
   const counts = {
     all: scopedNodes.length,
@@ -100,7 +104,7 @@ export default function Nodes() {
           </Button>
         )}
       </Heading>
-      <ErrorBox error={error} />
+      <ErrorBox error={error || siteCatalog.error} />
       <div className="tabs-line">
         <Segments
           value={tab}
@@ -220,7 +224,7 @@ export default function Nodes() {
                 {
                   title: '承载服务',
                   cell: (n) => {
-                    const sites = (data?.sites || []).filter((site) => site.enabled && site.nodeIds?.includes(n.id))
+                    const sites = (siteCatalog.data || []).filter((site) => site.enabled && site.nodeIds?.includes(n.id))
                     return <div className="worker-services">
                       <a className="link-button" href={'#services?worker=' + ident(n.id)}><Chip tone="blue">{sites.length} 个服务</Chip></a>
                       <div className="inline-badges">
@@ -333,7 +337,7 @@ export default function Nodes() {
       {focused && (
         <NodeSheet
           node={focused}
-          sites={data?.sites || []}
+          sites={siteCatalog.data || []}
           saved={reload}
           close={() => setFocus('')}
         />

@@ -37,41 +37,44 @@ export default function Overview() {
 
   const inventory = useResource(
     async (s) => {
-      const [nodes, sites, certs, upstreams] = await Promise.all([
-        request<NodeRow[]>('/nodes', 'GET', undefined, s),
+      const [sites, certs, upstreams] = await Promise.all([
         request<Site[]>('/services?view=summary', 'GET', undefined, s),
         request<Cert[]>('/certificates', 'GET', undefined, s),
         request<Upstream[]>('/upstreams', 'GET', undefined, s),
       ])
-      return { nodes, sites, certs, upstreams }
+      return { sites, certs, upstreams }
     },
     [],
-    8000,
+  )
+  const workerState = useResource(
+    (signal) => request<NodeRow[]>('/nodes?view=summary', 'GET', undefined, signal),
+    [],
+    20000,
   )
   const hourly = useResource(
     (signal) => request<Report[]>('/reports?range=1h&group=service', 'GET', undefined, signal),
     [],
-    10000,
+    30000,
   )
   const hostReports = useResource(
     (signal) => request<HostReport[]>('/reports?range=1h&group=host', 'GET', undefined, signal),
     [],
-    10000,
+    30000,
   )
   const otherRange = useResource<Report[]>(
     (signal) => range === '1h' ? Promise.resolve([]) : request('/reports?range=' + range + '&group=service', 'GET', undefined, signal),
     [range],
-    range === '1h' ? 0 : 10000,
+    range === '1h' ? 0 : 30000,
   )
   const serviceReports = range === '1h' ? hourly : otherRange
   const groupedReports = useResource<Report[]>(
     (signal) => group === 'service' ? Promise.resolve([]) : request('/reports?range=' + range + '&group=' + group, 'GET', undefined, signal),
     [range, group],
-    group === 'service' ? 0 : 10000,
+    group === 'service' ? 0 : 30000,
   )
   const reports = group === 'service' ? serviceReports : groupedReports
 
-  const nodes = inventory.data?.nodes.filter((n) => n.status !== 'retired') || [],
+  const nodes = workerState.data?.filter((n) => n.status !== 'retired') || [],
     online = nodes.filter((n) => n.status === 'online'),
     offline = nodes.filter((n) => n.status === 'offline'),
     pending = nodes.length - online.length - offline.length,
@@ -88,6 +91,7 @@ export default function Overview() {
 
   const refresh = () => {
     inventory.reload()
+    workerState.reload()
     hourly.reload()
     hostReports.reload()
     if (range !== '1h') otherRange.reload()
@@ -126,8 +130,8 @@ export default function Overview() {
   const stats = [
     {
       title: '在线 Worker',
-      value: inventory.data ? `${online.length} / ${nodes.length}` : '—',
-      sub: !inventory.data ? '正在读取' : offline.length || pending ? [offline.length ? offline.length + ' 台离线' : '', pending ? pending + ' 台待接入' : ''].filter(Boolean).join(' · ') : nodes.length ? '全部在用节点在线' : '尚未接入节点',
+      value: workerState.data ? `${online.length} / ${nodes.length}` : '—',
+      sub: !workerState.data ? '正在读取' : offline.length || pending ? [offline.length ? offline.length + ' 台离线' : '', pending ? pending + ' 台待接入' : ''].filter(Boolean).join(' · ') : nodes.length ? '全部在用节点在线' : '尚未接入节点',
       icon: IconDesktop,
       href: '#nodes',
     },
@@ -161,12 +165,12 @@ export default function Overview() {
     <>
       <Heading title="运行总览">
         <Segments value={range} onChange={setRange} items={windows} />
-        <Refresh click={refresh} loading={inventory.loading} />
+        <Refresh click={refresh} loading={inventory.loading || workerState.loading} />
       </Heading>
-      <ErrorBox error={inventory.error || hostReports.error || hourly.error || serviceReports.error || reports.error} />
+      <ErrorBox error={inventory.error || workerState.error || hostReports.error || hourly.error || serviceReports.error || reports.error} />
       <div className={'health-banner overview-health' + (hasFailed ? ' bad' : hasWarnings ? ' warn' : '')}>
         <span className="health-banner-title"><i className="pulse-dot" />
-          {!inventory.data ? inventory.error ? '无法读取集群状态' : '正在读取集群状态' : hasFailed ? '集群有异常' : hasWarnings ? '集群有待关注事项' : '集群运行正常'}
+          {!inventory.data || !workerState.data ? (inventory.error || workerState.error) ? '无法读取集群状态' : '正在读取集群状态' : hasFailed ? '集群有异常' : hasWarnings ? '集群有待关注事项' : '集群运行正常'}
         </span>
         {!!offline.length && <a href="#nodes">{offline.length} 台 Worker 离线</a>}
         {!!pending && <a href="#nodes">{pending} 台 Worker 待接入</a>}
@@ -184,7 +188,7 @@ export default function Overview() {
       </section>
 
       <Topology nodes={nodes} sites={inventory.data?.sites || []} upstreams={inventory.data?.upstreams || []}
-        certs={inventory.data?.certs || []} reports={hostReports.data || []} ready={!!inventory.data} inspectNode={setFocus} />
+        certs={inventory.data?.certs || []} reports={hostReports.data || []} ready={!!inventory.data && !!workerState.data} inspectNode={setFocus} />
       <div className="operations-overview">
         <OverviewAttention
           nodes={nodes}
@@ -192,7 +196,7 @@ export default function Overview() {
           certificates={inventory.data?.certs || []}
           reports={serviceReports.data || []}
           minutes={rangeMinutes[range]}
-          ready={!!inventory.data && !!serviceReports.data && !inventory.error && !serviceReports.error}
+          ready={!!inventory.data && !!workerState.data && !!serviceReports.data && !inventory.error && !workerState.error && !serviceReports.error}
           inspectNode={setFocus}
         />
         <Trends nodes={nodes} sites={inventory.data?.sites || []} range={range} epoch={epoch} onRange={setRange} />

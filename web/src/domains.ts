@@ -15,7 +15,7 @@ export function matchesRouteKind(site: Site, kind: RouteKindFilter) {
   return site.routeKinds?.includes(kind) ?? site.routes.some((route) => (route.type === 'static') === (kind === 'static'))
 }
 
-export function domainEnabled(site: Site, domain: string) {
+export function domainEnabled(site: Pick<Site, 'enabled' | 'disabledDomains'>, domain: string) {
   return site.enabled && !site.disabledDomains?.includes(domain)
 }
 

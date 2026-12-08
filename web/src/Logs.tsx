@@ -84,20 +84,20 @@ export default function Logs() {
     return () => window.removeEventListener('hashchange', sync)
   }, [])
 
+  const siteCatalog = useResource((signal) => request<Site[]>('/services?view=summary', 'GET', undefined, signal), [])
   const base = useResource(
     async (s) => {
-      const [nodes, sites] = await Promise.all([
-        request<NodeRow[]>('/nodes', 'GET', undefined, s),
-        request<Site[]>('/services?view=summary', 'GET', undefined, s),
+      const [nodes] = await Promise.all([
+        request<NodeRow[]>('/nodes?view=summary', 'GET', undefined, s),
       ])
-      return { nodes, sites }
+      return { nodes }
     },
     [],
     15000,
   )
   const nodes = base.data?.nodes.filter((n) => n.status !== 'retired') || [],
     machines = Array.from(new Set(nodes.map((n) => n.hostname || n.address || n.name)))
-  const targets = base.data?.sites.find((site) => site.id === service)?.nodeIds
+  const targets = siteCatalog.data?.find((site) => site.id === service)?.nodeIds
   const filtered = nodes.filter((n) => !machine || (n.hostname || n.address || n.name) === machine),
     node = filtered.find((n) => n.id === nodeId)
       || filtered.find((n) => n.status === 'online' && targets?.includes(n.id))
@@ -157,6 +157,7 @@ export default function Logs() {
 
   const refresh = () => {
     base.reload()
+    siteCatalog.reload()
     logs.reload()
   }
 
@@ -192,7 +193,7 @@ export default function Logs() {
         </Button>
         <Refresh click={refresh} loading={logs.loading} />
       </Heading>
-      <ErrorBox error={base.error || logs.error} />
+      <ErrorBox error={base.error || siteCatalog.error || logs.error} />
 
       <Panel title="查询条件">
         <div className="filter-grid">
@@ -241,7 +242,7 @@ export default function Logs() {
           <Field label="服务">
             <select value={service} onChange={(e) => setService(e.target.value)}>
               <option value="">全部服务</option>
-              {base.data?.sites.map((s) => (
+              {siteCatalog.data?.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
                 </option>
@@ -419,7 +420,7 @@ export default function Logs() {
                     {r.status || r.level || r.kind}
                   </span>
                   <span className="log-stream-host">
-                    {r.host || base.data?.sites.find((s) => s.id === r.siteId)?.name || '—'}
+                    {r.host || siteCatalog.data?.find((s) => s.id === r.siteId)?.name || '—'}
                   </span>
                   <span className="log-stream-msg">
                     {[r.method, logAddress(r)].filter(Boolean).join(' ') || r.message || '—'}
@@ -467,7 +468,7 @@ export default function Logs() {
               {
                 title: '服务 / 域名',
                 cell: (r) => {
-                  const label = r.host || base.data?.sites.find((s) => s.id === r.siteId)?.name
+                  const label = r.host || siteCatalog.data?.find((s) => s.id === r.siteId)?.name
                   return label ? (
                     <button
                       type="button"

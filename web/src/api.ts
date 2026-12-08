@@ -9,20 +9,35 @@ export class ApiError extends Error {
   }
 }
 
+const validators = new Map<string, { tag: string; data: unknown }>()
+let sessionGeneration = 0
+
+function resetValidators() {
+  validators.clear()
+  sessionGeneration++
+}
+
 export async function request<T>(
   path: string,
   method = 'GET',
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
+  if (path === '/login' || path === '/logout') resetValidators()
+  const generation = sessionGeneration
+  const previous = method === 'GET' ? validators.get(path) : undefined
   const multipart = body instanceof FormData
+  const headers = new Headers()
+  if (body !== undefined && !multipart) headers.set('Content-Type', 'application/json')
+  if (previous) headers.set('If-None-Match', previous.tag)
   const response = await fetch('/api' + path, {
     method,
     signal,
     credentials: 'same-origin',
-    headers: body === undefined || multipart ? {} : { 'Content-Type': 'application/json' },
+    headers,
     body: body === undefined ? undefined : multipart ? body : JSON.stringify(body),
   })
+  if (response.status === 304 && previous && generation === sessionGeneration) return previous.data as T
   const raw = await response.text()
   let result
   try {
@@ -31,9 +46,24 @@ export async function request<T>(
     throw new ApiError(response.status, 'Master 返回了无法读取的响应（HTTP ' + response.status + '）')
   }
   if (!response.ok) {
-    if (response.status === 401 && path !== '/login' && path !== '/session')
-      window.dispatchEvent(new Event('session-ended'))
+    if (response.status === 401 && generation === sessionGeneration) {
+      resetValidators()
+      if (path !== '/login' && path !== '/session') window.dispatchEvent(new Event('session-ended'))
+    }
     throw new ApiError(response.status, result?.error || response.statusText)
+  }
+  if (method === 'GET' && generation === sessionGeneration && !signal?.aborted) {
+    const tag = response.headers.get('ETag')
+    if (tag && response.headers.get('Cache-Control') === 'private, no-store') {
+      validators.delete(path)
+      validators.set(path, { tag, data: result })
+      if (validators.size > 64) {
+        const oldest = validators.keys().next().value
+        if (oldest !== undefined) validators.delete(oldest)
+      }
+    } else {
+      validators.delete(path)
+    }
   }
   return result as T
 }

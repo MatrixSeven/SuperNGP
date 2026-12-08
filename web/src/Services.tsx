@@ -437,29 +437,28 @@ export default function Services() {
 
   const { data, error, loading, reload } = useResource(
     async (s) => {
-      const [sites, groups, nodes, certs, policies] = await Promise.all([
+      const [sites, groups, certs, policies] = await Promise.all([
         request<Site[]>('/services?view=summary', 'GET', undefined, s),
         request<Upstream[]>('/upstreams', 'GET', undefined, s),
-        request<NodeRow[]>('/nodes', 'GET', undefined, s),
         request<Cert[]>('/certificates', 'GET', undefined, s),
         request<AccessPolicy[]>('/access-policies', 'GET', undefined, s),
       ])
-      return { sites, groups, nodes, certs, policies }
+      return { sites, groups, certs, policies }
     },
-    [],
-    12000,
+    [tab],
   )
+  const workerState = useResource((signal) => request<NodeRow[]>('/nodes?view=summary', 'GET', undefined, signal), [], 20000)
   const reports = useResource<Report[]>(
     (signal) => tab === 'sites' ? request('/reports?range=1h&group=service', 'GET', undefined, signal) : Promise.resolve([]),
     [tab],
-    tab === 'sites' ? 12000 : 0,
+    tab === 'sites' ? 30000 : 0,
   )
   const hostReports = useResource<HostReport[]>(
     (signal) => tab === 'domains' ? request('/reports?range=1h&group=host', 'GET', undefined, signal) : Promise.resolve([]),
     [tab],
-    tab === 'domains' ? 12000 : 0,
+    tab === 'domains' ? 30000 : 0,
   )
-  const nodes = (data?.nodes || []).filter((n) => n.status !== 'retired'),
+  const nodes = (workerState.data || []).filter((n) => n.status !== 'retired'),
     services = data?.sites || [],
     upstreams = data?.groups || [],
     filteredGroup = upstreams.find((u) => u.id === upstreamFilter),
@@ -501,6 +500,7 @@ export default function Services() {
   const deployment = useServiceDeployments(selectedService?.id || (tab === 'sites' ? current?.id : undefined) || '', 8000)
   const refresh = () => {
     reload()
+    workerState.reload()
     deployment.reload()
     if (tab === 'sites') reports.reload()
     if (tab === 'domains') hostReports.reload()
@@ -542,7 +542,7 @@ export default function Services() {
           </Button>
         )}
       </Heading>
-      <ErrorBox error={error || (tab === 'domains' ? hostReports.error : tab === 'sites' ? reports.error : undefined)} />
+      <ErrorBox error={error || workerState.error || (tab === 'domains' ? hostReports.error : tab === 'sites' ? reports.error : undefined)} />
 
       {(failedNodes.length > 0 || syncingNodes.length > 0) && (
         <div className={'health-banner ' + (failedNodes.length ? 'bad' : 'warn')}>

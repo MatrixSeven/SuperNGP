@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { fmt, request, time, useResource } from './api'
 import { bytes } from './models'
 import type { NodeRow, Site } from './models'
-import { ErrorBox, Panel, Segments } from './ui'
+import { ErrorBox, Panel, Refresh, Segments } from './ui'
 
 type Range = '1h' | '24h' | '7d' | '30d' | '90d'
 type Group = 'cluster' | 'node' | 'machine' | 'service'
@@ -259,6 +259,17 @@ export default function Trends({
   const [group, setGroup] = useState<Group>('cluster')
   const [id, setId] = useState('')
   const [viewMode, setViewMode] = useState<TrendView>('traffic')
+  const panel = useRef<HTMLDivElement>(null)
+  const [opened, setOpened] = useState(false)
+
+  useEffect(() => {
+    if (opened || !panel.current) return
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) setOpened(true)
+    })
+    observer.observe(panel.current)
+    return () => observer.disconnect()
+  }, [opened])
 
   const choices: [string, string][] =
     group === 'service'
@@ -275,12 +286,12 @@ export default function Trends({
 
   const query = useResource(
     (signal) => {
+      if (!opened || (group !== 'cluster' && !chosen)) return Promise.resolve([])
       const params = new URLSearchParams({ range, group })
       if (chosen) params.set('id', chosen)
       return request<SeriesPoint[]>('/metrics/series?' + params.toString(), 'GET', undefined, signal)
     },
-    [range, group, chosen, epoch],
-    10000,
+    [opened, range, group, chosen, epoch],
   )
 
   const points = query.data || []
@@ -297,7 +308,10 @@ export default function Trends({
   const last = points[points.length - 1]
 
   return (
-    <Panel title="流量与错误趋势">
+    <div ref={panel} className="overview-trends">
+    <Panel title="流量与错误趋势" tools={
+      <Refresh click={() => opened ? query.reload() : setOpened(true)} loading={opened && query.loading} />
+    }>
       <div className="trend-toolbar">
         <div className="actions">
           <select aria-label="趋势维度" value={group} onChange={(e) => {
@@ -330,7 +344,7 @@ export default function Trends({
         />
       </div>
       <ErrorBox error={query.error} />
-      {!points.length ? (
+      {!opened ? null : !points.length ? (
         <section className="traffic-empty">
           <p>{query.error ? '暂时无法读取趋势' : query.loading ? '正在读取访问采样…' :
             '所选时间范围暂无访问采样。有流量经过受管 Worker 后会自动绘制请求、错误、延时和带宽趋势。'}</p>
@@ -436,5 +450,6 @@ export default function Trends({
       )}
       </>}
     </Panel>
+    </div>
   )
 }

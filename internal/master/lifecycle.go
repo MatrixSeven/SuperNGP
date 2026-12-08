@@ -47,24 +47,31 @@ type retirement struct {
 }
 
 func (s *Server) lifecycleRoutes() {
-	s.route("GET /api/services/{id}/deployments", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
+	s.route("GET /api/services/deployments", true, s.deploymentSummaries)
+	s.route("GET /api/services/{id}/deployments", true, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var res serviceStatus
 		err := transaction(s.db, func(tx *sql.Tx) error {
 			var e error
 			res, e = deployments(tx, r.PathValue("id"))
 			return e
 		})
+		if err != nil {
+			return nil, err
+		}
 		if r.URL.Query().Get("view") == "summary" {
 			for _, row := range res.Deployments {
 				if row.AppliedSite != nil {
 					row.AppliedSite.ManagedIngress = nil
+					row.AppliedSite.LocalIngress = ""
 				}
 				if row.DesiredSite != nil {
 					row.DesiredSite.ManagedIngress = nil
+					row.DesiredSite.LocalIngress = ""
 				}
 			}
+			return conditionalJSON(w, r, res)
 		}
-		return res, err
+		return res, nil
 	})
 	s.route("POST /api/services/{id}/unpublish", true, s.unpublishService)
 	s.route("DELETE /api/services/{id}", true, s.deleteService)
@@ -180,7 +187,99 @@ func siteLocks(db queryer, siteID string) ([]string, error) {
 	}
 	return blockers, nil
 }
+
+type deploymentWorker struct {
+	node             Node
+	desired, applied protocol.Snapshot
+}
+
+func deploymentWorkers(db queryer) ([]deploymentWorker, error) {
+	nodes, err := list[Node](db, "node")
+	if err != nil {
+		return nil, err
+	}
+	workers := make([]deploymentWorker, 0, len(nodes))
+	for _, node := range nodes {
+		if node.RetiredAt != nil {
+			continue
+		}
+		d, a, err := revisionsForNode(db, node)
+		if err != nil {
+			return nil, err
+		}
+		workers = append(workers, deploymentWorker{node, d, a})
+	}
+	return workers, nil
+}
+
 func deployments(db queryer, id string) (serviceStatus, error) {
+	workers, err := deploymentWorkers(db)
+	if err != nil {
+		return serviceStatus{}, err
+	}
+	return serviceDeploymentStatus(db, id, workers)
+}
+
+func (s *Server) deploymentSummaries(w http.ResponseWriter, r *http.Request) (any, error) {
+	type rowSummary struct {
+		serviceDeployment
+		AppliedSite *domainDeploymentSite `json:"appliedSite,omitempty"`
+		DesiredSite *domainDeploymentSite `json:"desiredSite,omitempty"`
+	}
+	type summary struct {
+		ServiceID   string       `json:"serviceId"`
+		Deployments []rowSummary `json:"deployments"`
+	}
+	ids := strings.Split(r.URL.Query().Get("ids"), ",")
+	if len(ids) > 20 || slices.ContainsFunc(ids, func(id string) bool { return id == "" || len(id) > 64 }) {
+		return nil, problem(400, "请选择 1 到 20 个服务")
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	out := make([]summary, 0, len(ids))
+	err := transaction(s.db, func(tx *sql.Tx) error {
+		workers, err := deploymentWorkers(tx)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			status, err := serviceDeploymentStatus(tx, id, workers)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue // A service may have been deleted since the inventory loaded.
+			}
+			if err != nil {
+				return err
+			}
+			rows := make([]rowSummary, 0, len(status.Deployments))
+			for _, row := range status.Deployments {
+				if row.Assigned || row.DesiredPresent || row.AppliedPresent || row.Unconfirmed {
+					rows = append(rows, rowSummary{row, deploymentDomainState(row.AppliedSite), deploymentDomainState(row.DesiredSite)})
+				}
+			}
+			out = append(out, summary{id, rows})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return conditionalJSON(w, r, out)
+}
+
+type domainDeploymentSite struct {
+	Domains         []string `json:"domains"`
+	DisabledDomains []string `json:"disabledDomains,omitempty"`
+	Enabled         bool     `json:"enabled"`
+}
+
+func deploymentDomainState(site *protocol.Site) *domainDeploymentSite {
+	if site == nil {
+		return nil
+	}
+	return &domainDeploymentSite{Domains: site.Domains, DisabledDomains: site.DisabledDomains, Enabled: site.Enabled}
+}
+
+func serviceDeploymentStatus(db queryer, id string, workers []deploymentWorker) (serviceStatus, error) {
 	site, e := load[protocol.Site](db, "site", id)
 	if e != nil {
 		return serviceStatus{}, e
@@ -190,19 +289,9 @@ func deployments(db queryer, id string) (serviceStatus, error) {
 		return serviceStatus{}, e
 	}
 	result := serviceStatus{ServiceID: id, Enabled: site.Enabled, Blockers: locks, Deployments: []serviceDeployment{}}
-	nodes, e := list[Node](db, "node")
-	if e != nil {
-		return result, e
-	}
-	for _, n := range nodes {
-		if n.RetiredAt != nil {
-			continue
-		}
-		d, a, e := revisionsForNode(db, n)
-		if e != nil {
-			return result, e
-		}
-		d, a = siteProjection(d, id), siteProjection(a, id)
+	for _, entry := range workers {
+		n := entry.node
+		d, a := siteProjection(entry.desired, id), siteProjection(entry.applied, id)
 		row := serviceDeployment{
 			NodeID: n.ID, NodeName: n.Name, NodeStatus: nodeStatus(n).Status,
 			Assigned:        slices.Contains(site.NodeIDs, n.ID),

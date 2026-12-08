@@ -43,7 +43,7 @@ export default function CommandPalette({ open, close }: { open: boolean; close: 
     const controller = new AbortController()
     Promise.all([
       request<Site[]>('/services?view=summary', 'GET', undefined, controller.signal).catch(() => []),
-      request<NodeRow[]>('/nodes', 'GET', undefined, controller.signal).catch(() => []),
+      request<NodeRow[]>('/nodes?view=summary', 'GET', undefined, controller.signal).catch(() => []),
       request<Cert[]>('/certificates', 'GET', undefined, controller.signal).catch(() => []),
     ]).then(([sites, nodes, certs]) => {
       if (controller.signal.aborted) return

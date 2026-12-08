@@ -2,11 +2,12 @@ import { useEffect, useState } from 'react'
 import { Button, Message, Switch } from '@arco-design/web-react'
 import '@arco-design/web-react/es/Switch/style/css.js'
 import { IconCodeBlock, IconEdit } from '@arco-design/web-react/icon'
-import { fmt, ident, message, request, useResource } from './api'
+import { fmt, ident, message, request } from './api'
 import { domainEnabled, domainEntries, domainURL, hostReportKey, matchesRouteKind } from './domains'
 import type { RouteKindFilter } from './domains'
 import type { Cert, HostReport, NodeRow, Site, Upstream } from './models'
 import { certificateHealth, siteStatus } from './service-health'
+import { useDeploymentSummaries } from './ServiceDeployments'
 import type { Deployment } from './ServiceDeployments'
 import { Chip, DomainActions, Field, FormDialog, Grid, Panel, Segments } from './ui'
 
@@ -98,18 +99,7 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
   const lastPage = Math.max(0, Math.ceil(matching.length / pageSize) - 1)
   const active = Math.min(page, lastPage)
   const rows = matching.slice(active * pageSize, (active + 1) * pageSize)
-  const scope = [...new Set(rows.map((row) => row.site.id))].join(',')
-  const { data, reload } = useResource(async (signal) => {
-    const pairs = await Promise.all(scope.split(',').filter(Boolean).map(async (id) => {
-      try {
-        const response = await request<{ deployments: Deployment[] }>('/services/' + ident(id) + '/deployments?view=summary', 'GET', undefined, signal)
-        return [id, response.deployments] as const
-      } catch {
-        return [id, undefined] as const
-      }
-    }))
-    return new Map(pairs)
-  }, [scope], scope ? 15000 : 0)
+  const { data, reload, error } = useDeploymentSummaries(rows.map((row) => row.site.id))
   const applied = (site: Site, domain: string) => data?.get(site.id)
     ?.filter((row) => row.appliedPresent && row.appliedSite?.domains.includes(domain) && domainEnabled(row.appliedSite, domain)) || []
 
@@ -148,6 +138,7 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
 
   return <>
     <Panel title="域名入口" tools={<Button type="primary" onClick={() => setAdding(true)}>快速添加域名</Button>} flush>
+      {error && <p className="panel-toolbar danger-text">{error}</p>}
       <div className="panel-toolbar domain-filters">
         <div className="filter-pills" aria-label="根域名">
           <button type="button" aria-pressed={!root} className={'pill ' + (!root ? 'active' : '')} onClick={() => { setRoot(''); setPage(0) }}>全部 ({entries.length})</button>

@@ -42,11 +42,13 @@ else
   mkdir -p ./super-ngp
   tmp=$(mktemp ./super-ngp/worker.XXXXXX)
   trap 'rm -f "$tmp"' EXIT
-  case "$master" in
-    https://*) proto=https; allow=() ;;
-    http://*) proto=http; allow=(--allow-http) ;;
-    *) die 'Master 地址必须为 HTTP 或 HTTPS。' ;;
-  esac
+  proto=${master%%:*}
+  set --
+  if [ "$proto" = http ]; then
+    set -- --allow-http
+  elif [ "$proto" != https ]; then
+    die 'Master 地址必须为 HTTP 或 HTTPS。'
+  fi
   say "[2/4] 下载 Linux $arch Worker（以下为实际下载进度）"
   curl --fail --show-error --progress-bar --proto "=$proto" --connect-timeout 12 \
     --speed-limit 1024 --speed-time 30 --max-time 600 --retry 1 --retry-max-time 600 \
@@ -56,7 +58,7 @@ else
   mv -f "$tmp" "$worker"
   say "[2/4] 下载完成 ($(wc -c < "$worker") 字节)"
   say '[3/4] 准备 Nginx 并向 Master 注册'
-  "$worker" join --data-dir "$data" --master "$master" --token "$token" "${allow[@]}" --register-only ||
+  "$worker" join --data-dir "$data" --master "$master" --token "$token" "$@" --register-only ||
     die '准备 Nginx 或注册失败，请根据上方错误排查。'
 fi
 

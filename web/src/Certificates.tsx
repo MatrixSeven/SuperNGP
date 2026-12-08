@@ -454,19 +454,23 @@ export default function Certificates() {
     window.addEventListener('hashchange', sync)
     return () => window.removeEventListener('hashchange', sync)
   }, [])
-  const { data, error, loading, reload } = useResource(
+  const siteCatalog = useResource((signal) => request<Site[]>('/services?view=summary', 'GET', undefined, signal), [])
+  const { data, error, loading, reload: reloadLive } = useResource(
     async (s) => {
-      const [certs, domains, nodes, sites] = await Promise.all([
+      const [certs, domains, nodes] = await Promise.all([
         request<Cert[]>('/certificates', 'GET', undefined, s),
         request<Domain[]>('/domains', 'GET', undefined, s),
-        request<NodeRow[]>('/nodes', 'GET', undefined, s),
-        request<Site[]>('/services?view=summary', 'GET', undefined, s),
+        request<NodeRow[]>('/nodes?view=summary', 'GET', undefined, s),
       ])
-      return { certs, domains, nodes, sites }
+      return { certs, domains, nodes }
     },
     [],
     10000,
   )
+  const reload = () => {
+    reloadLive()
+    siteCatalog.reload()
+  }
   const active = data?.certs.find((c) => c.id === focus)
   const renew = data?.certs.find((c) => c.id === renewId)
   return (
@@ -483,7 +487,7 @@ export default function Certificates() {
           </Button>
         )}
       </Heading>
-      <ErrorBox error={error} />
+      <ErrorBox error={error || siteCatalog.error} />
       <div className="tabs-line">
         <Segments
           value={tab}
@@ -553,7 +557,7 @@ export default function Certificates() {
               {
                 title: '使用服务',
                 cell: (c) => {
-                  const bound = (data?.sites || []).filter((s) => s.certificateId === c.id)
+                  const bound = (siteCatalog.data || []).filter((s) => s.certificateId === c.id)
                   if (!bound.length) return <span className="entry-secondary">未绑定</span>
                   return <div className="cert-list-usage">
                     <span className="entry-clip" title={bound[0].name}>{bound[0].name}</span>
@@ -583,7 +587,7 @@ export default function Certificates() {
                         {c.status === 'failed' ? '重试签发' : '重新签发'}
                       </LinkButton>
                     )}
-                    {!certificateBusy(c) && !data?.sites.some((site) => site.certificateId === c.id) && (
+                    {!certificateBusy(c) && siteCatalog.data && !siteCatalog.data.some((site) => site.certificateId === c.id) && (
                       <LinkButton onClick={() => setDeleteCert(c)}>删除</LinkButton>
                     )}
                   </div>
@@ -625,7 +629,7 @@ export default function Certificates() {
       {active && data && (
         <CertSheet
           cert={active}
-          sites={data.sites}
+          sites={siteCatalog.data || []}
           nodes={data.nodes}
           close={() => setFocus('')}
           saved={reload}

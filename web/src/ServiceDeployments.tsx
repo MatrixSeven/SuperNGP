@@ -24,6 +24,11 @@ export interface Deployment {
   desiredSite?: Site
   appliedSite?: Site
 }
+type DomainState = Pick<Site, 'domains' | 'disabledDomains' | 'enabled'>
+export type DeploymentSummary = Omit<Deployment, 'desiredSite' | 'appliedSite'> & {
+  desiredSite?: DomainState
+  appliedSite?: DomainState
+}
 interface ServiceState {
   serviceId: string
   enabled: boolean
@@ -41,12 +46,21 @@ export const serviceDeploymentNames: Record<string, string> = {
 export function useServiceDeployments(id: string, interval = 5000) {
   const resource = useResource(
     (signal) => id
-      ? request<ServiceState>('/services/' + ident(id) + '/deployments', 'GET', undefined, signal)
+      ? request<ServiceState>('/services/' + ident(id) + '/deployments?view=summary', 'GET', undefined, signal)
       : Promise.resolve(undefined),
     [id],
     id ? interval : 0,
   )
   return { ...resource, data: resource.data?.serviceId === id ? resource.data : undefined }
+}
+export function useDeploymentSummaries(ids: string[]) {
+  const scope = [...new Set(ids)].sort().join(',')
+  return useResource(async (signal) => {
+    const rows = scope ? await request<{ serviceId: string; deployments: DeploymentSummary[] }[]>(
+      '/services/deployments?' + new URLSearchParams({ ids: scope }), 'GET', undefined, signal,
+    ) : []
+    return new Map(rows.map((row) => [row.serviceId, row.deployments]))
+  }, [scope], scope ? 30000 : 0)
 }
 export function relevantDeployments(rows?: Deployment[]) {
   return (rows || []).filter((r) => r.assigned || r.desiredPresent || r.appliedPresent || r.unconfirmed)

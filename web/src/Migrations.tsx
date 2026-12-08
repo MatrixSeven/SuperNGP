@@ -218,20 +218,24 @@ export default function Migrations({ embedded = false }: { embedded?: boolean })
     [focus, setFocus] = useState(''),
     [editChecks, setEditChecks] = useState<{ version: number; checks: MigrationChecks }>(),
     [action, setAction] = useState<'verify' | 'commit' | 'cancel' | 'retire'>()
-  const { data, error, loading, reload } = useResource(
+  const siteCatalog = useResource((signal) => request<Site[]>('/services?view=summary', 'GET', undefined, signal), [])
+  const { data, error, loading, reload: reloadLive } = useResource(
     async (s) => {
-      const [rows, nodes, sites] = await Promise.all([
+      const [rows, nodes] = await Promise.all([
         request<Migration[]>('/migrations', 'GET', undefined, s),
-        request<NodeRow[]>('/nodes', 'GET', undefined, s),
-        request<Site[]>('/services?view=summary', 'GET', undefined, s),
+        request<NodeRow[]>('/nodes?view=summary', 'GET', undefined, s),
       ])
-      return { rows, nodes, sites }
+      return { rows, nodes }
     },
     [],
     8000,
   )
+  const reload = () => {
+    reloadLive()
+    siteCatalog.reload()
+  }
   const active = data?.rows.find((m) => m.id === focus),
-    movingSites = (data?.sites || []).filter((s) => s.enabled && active?.siteIds?.includes(s.id)),
+    movingSites = (siteCatalog.data || []).filter((s) => s.enabled && active?.siteIds?.includes(s.id)),
     nodeName = (id: string) => data?.nodes.find((n) => n.id === id)?.name || id
   const done = (m: Migration) => ['committed', 'retired', 'canceled', 'cancelled'].includes(m.status)
   const state = (m: Migration) => (
@@ -253,7 +257,7 @@ export default function Migrations({ embedded = false }: { embedded?: boolean })
           </Button>
         </Heading>
       )}
-      <ErrorBox error={error} />
+      <ErrorBox error={error || siteCatalog.error} />
       <Panel
         title="迁移记录"
         tools={
@@ -288,7 +292,7 @@ export default function Migrations({ embedded = false }: { embedded?: boolean })
       {create && (
         <Create
           nodes={data?.nodes.filter((n) => n.status !== 'retired') || []}
-          sites={data?.sites || []}
+          sites={siteCatalog.data || []}
           close={() => setCreate(false)}
           saved={reload}
         />
@@ -304,7 +308,7 @@ export default function Migrations({ embedded = false }: { embedded?: boolean })
                 [
                   '涉及服务',
                   active.siteIds
-                    ?.map((id) => data?.sites.find((s) => s.id === id)?.name || id)
+                    ?.map((id) => siteCatalog.data?.find((s) => s.id === id)?.name || id)
                     .join('、'),
                 ],
                 ['目标配置版本', rev(active.targetRevision)],
@@ -335,7 +339,7 @@ export default function Migrations({ embedded = false }: { embedded?: boolean })
             <Details
               items={(active.siteIds || []).map((id) => {
                 const rule = active.healthChecks?.[id],
-                  site = data?.sites.find((s) => s.id === id)
+                  site = siteCatalog.data?.find((s) => s.id === id)
                 return [
                   site?.name || id,
                   rule

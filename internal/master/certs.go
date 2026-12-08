@@ -100,7 +100,7 @@ func usableCert(c certRecord, hosts []string) error {
 func (s *Server) certificateRoutes() {
 	s.route("GET /api/certificates/{id}/deployments", true, s.certificateDeployments)
 	s.route("POST /api/certificates/{id}/sync", true, s.syncIssuedCertificate)
-	s.route("GET /api/certificates", true, func(http.ResponseWriter, *http.Request) (any, error) {
+	s.conditionalRoute("GET /api/certificates", func(http.ResponseWriter, *http.Request) (any, error) {
 		cs, e := list[certRecord](s.db, "certificate")
 		for i := range cs {
 			cs[i] = cs[i].view()

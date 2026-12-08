@@ -24,8 +24,8 @@ func (s *Server) observationRoutes() {
 	s.route("GET /api/nodes/{id}/logs", true, s.requestLogs)
 	s.route("POST /api/nodes/{id}/logs/follow", true, s.requestLogs)
 	s.route("GET /api/nodes/{id}/metrics", true, s.nodeMetrics)
-	s.route("GET /api/metrics/series", true, s.metricsSeries)
-	s.route("GET /api/reports", true, s.reports)
+	s.conditionalRoute("GET /api/metrics/series", s.metricsSeries)
+	s.conditionalRoute("GET /api/reports", s.reports)
 	s.alertRoutes()
 	s.retentionRoutes()
 }
@@ -284,9 +284,9 @@ func (s *Server) metricsSeries(_ http.ResponseWriter, r *http.Request) (any, err
 	since := time.Now().Add(-d).UnixMilli()
 	var rows *sql.Rows
 	if group == "node" && targetID != "" {
-		rows, e = s.db.Query("SELECT worker,body FROM samples WHERE worker=? AND time>=? ORDER BY time", targetID, since)
+		rows, e = s.db.QueryContext(r.Context(), "SELECT worker,body FROM samples WHERE worker=? AND time>=? ORDER BY time", targetID, since)
 	} else {
-		rows, e = s.db.Query("SELECT worker,body FROM samples WHERE time>=? ORDER BY time", since)
+		rows, e = s.db.QueryContext(r.Context(), "SELECT worker,body FROM samples WHERE time>=? ORDER BY time", since)
 	}
 	if e != nil {
 		return nil, e

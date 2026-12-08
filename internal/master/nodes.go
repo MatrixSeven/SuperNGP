@@ -70,12 +70,51 @@ func validateAddress(a string) bool {
 }
 func (s *Server) nodeRoutes() {
 	s.recoveryRoutes()
-	s.route("GET /api/nodes", true, func(http.ResponseWriter, *http.Request) (any, error) {
+	s.route("GET /api/nodes", true, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		ns, e := list[Node](s.db, "node")
+		if e != nil {
+			return nil, e
+		}
 		for i := range ns {
 			ns[i] = nodeStatus(ns[i])
 		}
-		return ns, e
+		switch r.URL.Query().Get("view") {
+		case "status":
+			type publishStatus struct {
+				Failed  int `json:"failed"`
+				Syncing int `json:"syncing"`
+			}
+			var summary publishStatus
+			for _, node := range ns {
+				if node.Status == "retired" {
+					continue
+				}
+				if node.ApplyError != "" {
+					summary.Failed++
+				} else if node.DesiredRevision != node.AppliedRevision {
+					summary.Syncing++
+				}
+			}
+			return conditionalJSON(w, r, summary)
+		case "summary":
+			for i := range ns {
+				if ns[i].Metrics != nil {
+					ns[i].Metrics.Sites = nil
+					ns[i].Metrics.Hosts = nil
+				}
+			}
+			return conditionalJSON(w, r, ns)
+		default:
+			return ns, nil
+		}
+	})
+	s.conditionalRoute("GET /api/nodes/{id}", func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		node, err := load[Node](s.db, "node", r.PathValue("id"))
+		if err != nil {
+			return nil, err
+		}
+		node.Metrics = nil
+		return nodeStatus(node), nil
 	})
 	s.route("POST /api/nodes", true, s.createNode)
 	s.route("PUT /api/nodes/{id}", true, s.editNode)

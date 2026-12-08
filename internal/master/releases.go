@@ -201,7 +201,7 @@ func (s *Server) downloadRelease(w http.ResponseWriter, r *http.Request) (any, e
 	if s.releaseDelta(w, r, n, rel) {
 		return nil, nil
 	}
-	if r.Method == http.MethodGet && r.Header.Get("Range") == "" && acceptsReleaseGzip(r.Header.Get("Accept-Encoding")) {
+	if r.Method == http.MethodGet && r.Header.Get("Range") == "" && acceptsGzip(r.Header.Get("Accept-Encoding")) {
 		// Go Workers decompress this transport encoding before checking the signed size and SHA-256.
 		w.Header().Set("Content-Encoding", "gzip")
 		w.WriteHeader(http.StatusOK)
@@ -215,10 +215,9 @@ func (s *Server) downloadRelease(w http.ResponseWriter, r *http.Request) (any, e
 	return nil, nil
 }
 
-func acceptsReleaseGzip(value string) bool {
+func acceptsGzip(value string) bool {
 	for option := range strings.SplitSeq(value, ",") {
-		// Workers advertise the exact "gzip" token. Leave quality-weighted
-		// and range requests on the original representation.
+		// Opt in only when gzip is explicitly listed without qualification.
 		if strings.EqualFold(strings.TrimSpace(option), "gzip") {
 			return true
 		}
