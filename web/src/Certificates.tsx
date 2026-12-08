@@ -20,7 +20,7 @@ import { DomainForm, providers, Records } from './Dns'
 import type { Domain } from './Dns'
 import type { Cert, NodeRow, Site } from './models'
 import CertificateDeployments from './CertificateDeployments'
-import { AcmeFields, canReissue, certificateBusy, defaultAcme, defaultAcmeEmail, ReissueCertificate } from './acme-form'
+import { AcmeFields, canReissue, certificateBusy, defaultAcme, defaultAcmeEmail, matchedAcmeOptions, ReissueCertificate } from './acme-form'
 import SSLMonitors from './SSLMonitors'
 
 interface Check {
@@ -76,6 +76,11 @@ function CertState({ c }: { c: Cert }) {
     </Chip>
   )
 }
+
+function certFailureReasons(c: Cert) {
+  return [...new Set([c.lastError, c.autoPublishError].map((error) => error?.trim()).filter(Boolean))] as string[]
+}
+
 function Issue({
   domains,
   close,
@@ -95,11 +100,11 @@ function Issue({
     .trim()
     .split(/[\s,，]+/)
     .filter(Boolean)
-  const options = {
+    .map((value) => value.toLowerCase().replace(/\.$/, ''))
+  const options = matchedAcmeOptions({
     ...acme,
     email: acme.email || defaultAcmeEmail(namesList),
-    challenge: acme.challenge || (namesList.some((d) => d.startsWith('*.')) ? 'dns-01' : 'http-01'),
-  }
+  }, domains, namesList)
   return (
     <FormDialog
       title="申请或导入证书"
@@ -140,8 +145,10 @@ function Issue({
             ...next,
             email: next.email === options.email ? acme.email : next.email,
             challenge: next.challenge === options.challenge ? acme.challenge : next.challenge,
+            domainId: next.domainId === options.domainId ? acme.domainId : next.domainId,
           })}
           domains={domains}
+          names={namesList}
         />
       ) : (
         <>
@@ -296,7 +303,7 @@ export function CertSheet({
             ],
           ]}
         />
-        <ErrorBox error={cert.autoPublishError || cert.lastError} />
+        {certFailureReasons(cert).map((reason) => <ErrorBox key={reason} error={reason} />)}
         <div className="actions gap-top">
           {canReissue(cert) && (
             <Button disabled={certificateBusy(cert)} onClick={() => setRenew(true)}>
@@ -517,6 +524,15 @@ export default function Certificates() {
                   <>
                     <CertState c={c} />
                     {c.staging && <small className="subline">Staging</small>}
+                    {certFailureReasons(c).length > 0 && (
+                      <button type="button" className="cert-failure-reason" onClick={() => setFocus(c.id)}>
+                        <span>{certFailureReasons(c).join(' · ')}</span>
+                        <small>查看失败详情</small>
+                      </button>
+                    )}
+                    {['failed', 'error'].includes(c.status) && !certFailureReasons(c).length && (
+                      <small className="subline">暂无具体失败原因</small>
+                    )}
                   </>
                 ),
               },

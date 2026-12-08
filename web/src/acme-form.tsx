@@ -22,6 +22,29 @@ export const defaultAcme = (): AcmeOptions => ({
 export const defaultAcmeEmail = (domains: string[]) =>
   domains[0] ? 'admin@' + domains[0].replace(/^\*\./, '') : ''
 
+const normalizeDNSName = (name: string) => name.trim().toLowerCase().replace(/\.$/, '')
+const wildcardRequested = (names: string[]) => names.some((name) => normalizeDNSName(name).startsWith('*.'))
+
+function matchingDNSZones(zones: Domain[], names: string[]) {
+  const hosts = names.map((name) => normalizeDNSName(name).replace(/^\*\./, '')).filter(Boolean)
+  if (!hosts.length) return []
+  return zones.filter((zone) => {
+    const name = normalizeDNSName(zone.name)
+    return name && zone.hasCredentials && hosts.every((host) => host === name || host.endsWith('.' + name))
+  })
+}
+
+export function matchedAcmeOptions(value: AcmeOptions, zones: Domain[], names: string[]): AcmeOptions {
+  const challenge = wildcardRequested(names) ? 'dns-01' : value.challenge || 'http-01'
+  if (challenge !== 'dns-01') return { ...value, challenge, domainId: undefined }
+  const matches = matchingDNSZones(zones, names)
+  if (matches.some((zone) => zone.id === value.domainId)) return { ...value, challenge }
+
+  const mostSpecific = Math.max(0, ...matches.map((zone) => normalizeDNSName(zone.name).length))
+  const nearest = matches.filter((zone) => normalizeDNSName(zone.name).length === mostSpecific)
+  return { ...value, challenge, domainId: nearest.length === 1 ? nearest[0].id : undefined }
+}
+
 export const certificateBusy = (cert: Cert) =>
   ['queued', 'pending', 'issuing', 'renewing'].includes(cert.status) ||
   (cert.status === 'issued' && cert.autoPublish === 'pending')
@@ -66,15 +89,19 @@ export function AcmeFields({
   value,
   change,
   domains,
+  names,
   workerNames,
   productionOnly = false,
 }: {
   value: AcmeOptions
   change: (v: AcmeOptions) => void
   domains: Domain[]
+  names: string[]
   workerNames?: string[]
   productionOnly?: boolean
 }) {
+  const matches = matchingDNSZones(domains, names)
+  const wildcard = wildcardRequested(names)
   return (
     <>
       <div className="form-grid">
@@ -93,20 +120,22 @@ export function AcmeFields({
             value={value.challenge}
             onChange={(e) => change({ ...value, challenge: e.target.value, domainId: undefined })}
           >
-            <option value="http-01">HTTP-01 · Worker 验证</option>
+            <option value="http-01" disabled={wildcard}>HTTP-01 · Worker 验证</option>
             <option value="dns-01">DNS-01 · 托管 DNS 验证</option>
           </select>
         </Field>
       </div>
       {value.challenge === 'dns-01' ? (
-        <Field label="托管 DNS" hint="泛域名证书使用 DNS-01。可在 DNS 托管页管理账号。">
+        <Field label="托管 DNS" hint={
+          names.length && !matches.length ? '暂无能覆盖全部证书域名的托管 DNS' : '优先匹配最具体的托管域名'
+        }>
           <select
             required
             value={value.domainId || ''}
             onChange={(e) => change({ ...value, domainId: e.target.value })}
           >
             <option value="">选择托管域名</option>
-            {domains.map((d) => (
+            {matches.map((d) => (
               <option key={d.id} value={d.id}>
                 {d.name} · {providers[d.provider]}
               </option>
@@ -154,13 +183,15 @@ export function ServiceCertificate({
   const [acme, setAcme] = useState(() => ({
     ...defaultAcme(),
     email: previous?.email || defaultAcmeEmail(site.domains),
-    challenge: site.domains.some((d) => d.startsWith('*.')) ? 'dns-01' : 'http-01',
+    challenge: previous && canReissue(previous) ? previous.challenge : 'http-01',
+    domainId: previous?.domainId,
     staging: false,
   }))
   const [port, setPort] = useState(site.httpsPort || 443)
   const [http2, setH2] = useState(!!site.http2)
   const [redirect, setRedirect] = useState(site.redirectHttps)
   const dns = useResource((signal) => request<Domain[]>('/domains', 'GET', undefined, signal), [])
+  const options = matchedAcmeOptions(acme, dns.data || [], site.domains)
   const targets = nodes.filter((n) => site.nodeIds?.includes(n.id))
   const eligible = site.enabled && !!targets.length
   return (
@@ -171,7 +202,7 @@ export function ServiceCertificate({
       disabled={!eligible}
       submit={async () => {
         const cert = await request<Cert>('/services/' + ident(site.id) + '/issue-certificate', 'POST', {
-          ...acme,
+          ...options,
           httpsPort: port,
           http2,
           redirectHttps: redirect,
@@ -185,11 +216,15 @@ export function ServiceCertificate({
         <span>{site.domains.join('、')}</span>
       </div>
       {!eligible && <ErrorBox error="请在服务配置中启用服务并分配 Worker" />}
-      {acme.challenge === 'dns-01' && <ErrorBox error={dns.error} />}
+      {options.challenge === 'dns-01' && <ErrorBox error={dns.error} />}
       <AcmeFields
-        value={acme}
-        change={setAcme}
+        value={options}
+        change={(next) => setAcme({
+          ...next,
+          domainId: next.domainId === options.domainId ? acme.domainId : next.domainId,
+        })}
         domains={dns.data || []}
+        names={site.domains}
         workerNames={targets.map((n) => n.name)}
         productionOnly
       />

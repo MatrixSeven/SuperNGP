@@ -100,6 +100,7 @@ func (r *Runtime) capabilities() []string {
 	if runtime.GOOS == "linux" {
 		features = append(features, protocol.LocalIngressCapability)
 	}
+	features = append(features, protocol.ManagedIngressCapability)
 	if r.local().checkIPv6() == nil {
 		features = append(features, protocol.IPv6Capability)
 	}
@@ -352,6 +353,11 @@ func (r *Runtime) Apply(s protocol.Snapshot) error {
 		}
 	}
 	mounts := staticMounts(s)
+	profileMounts, err := managedIngressMounts(s, r.local())
+	if err != nil {
+		return err
+	}
+	mounts = append(mounts, profileMounts...)
 	if err := r.checkMounts(mounts); err != nil {
 		return err
 	}

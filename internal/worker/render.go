@@ -307,6 +307,9 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 	if err := renderIngressBundles(&b, s.Sites, local); err != nil {
 		return "", err
 	}
+	if err := renderManagedShared(&b, s.Sites, local); err != nil {
+		return "", err
+	}
 	up := map[string]protocol.Upstream{}
 	for _, u := range s.Upstreams {
 		if _, ok := up[u.ID]; ok {
@@ -387,14 +390,15 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 		if site.HTTPPort == 0 && site.HTTPSPort == 0 {
 			return "", fmt.Errorf("site %s needs a listener", site.ID)
 		}
-		if site.DefaultHTTP && (site.LocalIngress == "" || site.HTTPPort == 0 || defaultHTTP[site.HTTPPort]) {
-			return "", errors.New("each HTTP port can have one local ingress default")
+		customIngress := site.LocalIngress != "" || site.ManagedIngress != nil
+		if site.DefaultHTTP && (!customIngress || site.HTTPPort == 0 || defaultHTTP[site.HTTPPort]) {
+			return "", errors.New("each HTTP port can have one custom ingress default")
 		}
 		if site.DefaultHTTP {
 			defaultHTTP[site.HTTPPort] = true
 		}
-		if site.LocalIngress != "" && (site.RedirectHTTPS || site.HSTS) {
-			return "", errors.New("local ingress manages its own redirect and HSTS policy")
+		if customIngress && (site.RedirectHTTPS || site.HSTS) {
+			return "", errors.New("custom ingress manages its own redirect and HSTS policy")
 		}
 		if site.HSTS && site.HTTPSPort == 0 {
 			return "", errors.New("HSTS requires a TLS listener")
@@ -516,6 +520,18 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 			}
 			if !tlsPort {
 				writeChallenges(site.Domains)
+			}
+			if site.ManagedIngress != nil {
+				source := site.ManagedIngress.HTTP
+				if tlsPort {
+					source = site.ManagedIngress.HTTPS
+				}
+				config, _, err := checkedIngress(source, "server", local)
+				if err != nil {
+					return "", fmt.Errorf("site %s: %w", site.Name, err)
+				}
+				fmt.Fprintf(&b, "%s\n  }\n", config)
+				continue
 			}
 			if site.LocalIngress != "" {
 				bundle, name, _ := ingressProfile(site.LocalIngress)

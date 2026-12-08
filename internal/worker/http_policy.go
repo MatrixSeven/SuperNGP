@@ -21,7 +21,7 @@ func writeHTTPStorage(b *strings.Builder, s protocol.Snapshot, local localConfig
 	cache, externalTemp := false, false
 	for _, site := range s.Sites {
 		if site.Enabled {
-			externalTemp = externalTemp || site.MaxBodyMiB == -1 || site.LocalIngress != ""
+			externalTemp = externalTemp || site.MaxBodyMiB == -1 || site.LocalIngress != "" || site.ManagedIngress != nil
 			cache = cache || slices.ContainsFunc(site.Routes, func(r protocol.Route) bool { return r.CacheStatic })
 		}
 	}

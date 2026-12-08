@@ -27,6 +27,7 @@ const (
 	AccessControlCapability     = "access-control"
 	HostMetricsCapability       = "host-metrics"
 	LocalIngressCapability      = "local-ingress-profile"
+	ManagedIngressCapability    = "managed-ingress"
 )
 
 type JoinRequest struct {
@@ -86,25 +87,34 @@ type Upstream struct {
 }
 
 type Site struct {
-	LocalIngress        string    `json:"localIngress,omitempty"`
-	DefaultHTTP         bool      `json:"defaultHttp,omitempty"`
-	HSTS                bool      `json:"hsts,omitempty"`
-	RedirectHTTPSStatus int       `json:"redirectHttpsStatus,omitempty"`
-	ID                  string    `json:"id"`
-	Name                string    `json:"name"`
-	Domains             []string  `json:"domains"`
-	HTTPPort            int       `json:"httpPort"`
-	HTTPSPort           int       `json:"httpsPort"`
-	HTTP2               bool      `json:"http2,omitempty"`
-	IPv6                bool      `json:"ipv6,omitempty"`
-	MaxBodyMiB          int       `json:"maxBodyMiB,omitempty"`
-	CertificateID       string    `json:"certificateId,omitempty"`
-	RedirectHTTPS       bool      `json:"redirectHttps"`
-	Enabled             bool      `json:"enabled"`
-	Routes              []Route   `json:"routes"`
-	NodeIDs             []string  `json:"nodeIds,omitempty"`
-	IPAccess            *IPAccess `json:"ipAccess,omitempty"`
-	AccessPolicyID      string    `json:"accessPolicyId,omitempty"`
+	LocalIngress        string          `json:"localIngress,omitempty"`
+	ManagedIngress      *ManagedIngress `json:"managedIngress,omitempty"`
+	DefaultHTTP         bool            `json:"defaultHttp,omitempty"`
+	HSTS                bool            `json:"hsts,omitempty"`
+	RedirectHTTPSStatus int             `json:"redirectHttpsStatus,omitempty"`
+	ID                  string          `json:"id"`
+	Name                string          `json:"name"`
+	Domains             []string        `json:"domains"`
+	HTTPPort            int             `json:"httpPort"`
+	HTTPSPort           int             `json:"httpsPort"`
+	HTTP2               bool            `json:"http2,omitempty"`
+	IPv6                bool            `json:"ipv6,omitempty"`
+	MaxBodyMiB          int             `json:"maxBodyMiB,omitempty"`
+	CertificateID       string          `json:"certificateId,omitempty"`
+	RedirectHTTPS       bool            `json:"redirectHttps"`
+	Enabled             bool            `json:"enabled"`
+	Routes              []Route         `json:"routes"`
+	NodeIDs             []string        `json:"nodeIds,omitempty"`
+	IPAccess            *IPAccess       `json:"ipAccess,omitempty"`
+	AccessPolicyID      string          `json:"accessPolicyId,omitempty"`
+}
+
+// ManagedIngress contains server bodies. Listener, names, certificates and
+// active HTTP-01 tokens are rendered separately from the Site and Snapshot.
+type ManagedIngress struct {
+	HTTP   string `json:"http,omitempty"`
+	HTTPS  string `json:"https,omitempty"`
+	Shared string `json:"shared,omitempty"`
 }
 
 type AccessEntry struct {

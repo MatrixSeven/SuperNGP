@@ -47,15 +47,20 @@ function SiteForm({
   close: () => void
   saved: () => void
 }) {
-  const [site, setSite] = useState(() => ({ ...initial, maxBodyMiB: initial.maxBodyMiB || (initial.localIngress ? 0 : 1) })),
+  const [site, setSite] = useState(() => ({
+    ...initial, maxBodyMiB: initial.maxBodyMiB || (initial.localIngress || initial.managedIngress ? 0 : 1),
+  })),
     [domains, setDomains] = useState(initial.domains.join('\n')),
-    [publishNow, setPublishNow] = useState(false)
+    [publishNow, setPublishNow] = useState(false),
+    [listener, setListener] = useState<'http' | 'https'>(initial.httpsPort ? 'https' : 'http')
   function field<K extends keyof Site>(key: K, v: Site[K]) {
     setSite((p) => ({ ...p, [key]: v }))
   }
   const targets = site.nodeIds || []
+  const custom = !!(site.localIngress || site.managedIngress)
   const needs = [
     ...(site.localIngress ? ['local-ingress-profile'] : []),
+    ...(site.managedIngress ? ['managed-ingress'] : []),
     ...(site.http2 ? ['http2'] : []),
     ...(site.accessPolicyId || site.routes.some((route) => route.accessPolicyId) ? ['access-control'] : []),
     ...(site.ipv6 ? ['ipv6'] : []),
@@ -93,7 +98,11 @@ function SiteForm({
             .split(/[\s,，]+/)
             .filter(Boolean),
         }
-        if (!payload.domains.length || !site.routes.length) throw Error('请至少添加一个域名和一条路由')
+        if (!payload.domains.length || !site.routes.length && !site.managedIngress) throw Error('请至少添加一个域名和一条路由')
+        if (site.managedIngress && (
+          site.httpPort > 0 && !site.managedIngress.http?.trim() ||
+          site.httpsPort > 0 && !site.managedIngress.https?.trim()
+        )) throw Error('请填写已启用的监听对应的 Nginx 配置')
         for (const r of site.routes) {
           if (r.upstreamId && !upstreams.some((u) => u.id === r.upstreamId && usable(u, targets)))
             throw Error(r.path + ' 的上游组未覆盖所选 Worker')
@@ -154,7 +163,12 @@ function SiteForm({
       <section className="form-section">
         <div className="form-section-head">
           <h3>3. 路由规则</h3>
-          {!site.localIngress && <Button
+          {!custom && <div className="actions"><Button size="small" onClick={() => setSite({
+            ...site, hsts: false, redirectHttps: false, maxBodyMiB: 0,
+            managedIngress: {
+              http: '', https: '',
+            },
+          })}>使用自定义配置</Button><Button
             size="small"
             icon={<IconPlus />}
             onClick={() =>
@@ -162,9 +176,9 @@ function SiteForm({
             }
           >
             添加路由
-          </Button>}
+          </Button></div>}
         </div>
-        {!site.localIngress && (site.ipAccess && site.ipAccess.mode !== 'off' ? (
+        {!custom && (site.ipAccess && site.ipAccess.mode !== 'off' ? (
           <p className="hint">此站点启用了独立 IP 规则。关闭后可改用共享站点策略，单条路径仍可选择覆盖策略。</p>
         ) : <PolicySelect value={site.accessPolicyId} policies={policies} onChange={(id) => field('accessPolicyId', id || undefined)} />)}
         {missing.length > 0 && (
@@ -181,7 +195,23 @@ function SiteForm({
         {site.localIngress && <p className="note">
           路由由目标 Worker 上的 {site.localIngress} 配置管理。这里可更新域名、端口和证书。
         </p>}
-        {!site.localIngress && site.routes.map((r, i) => (
+        {site.managedIngress && <div className="form-block stack">
+          <div className="actions">
+            <Segments value={listener} onChange={setListener} items={[['http', 'HTTP 配置'], ['https', 'HTTPS 配置']]} />
+            {!initial.managedIngress && <LinkButton onClick={() => setSite({
+              ...site, managedIngress: undefined, hsts: initial.hsts, redirectHttps: initial.redirectHttps,
+              maxBodyMiB: initial.maxBodyMiB || 1,
+            })}>返回常规路由</LinkButton>}
+          </div>
+          <Field label={listener === 'https' ? 'HTTPS 自定义 Nginx 配置' : 'HTTP 自定义 Nginx 配置'}
+            hint="编辑 server 内部指令。location 配置路径，proxy_set_header 配置代理请求头，client_max_body_size 配置上传上限。">
+            <textarea className="nginx-config-field" rows={18} spellCheck={false}
+              value={site.managedIngress[listener] || ''}
+              onChange={(e) => field('managedIngress', { ...site.managedIngress, [listener]: e.target.value })} />
+          </Field>
+          <p className="hint">域名、监听和证书在服务表单中配置。发布后由 Worker 检查配置，再热加载。</p>
+        </div>}
+        {!custom && site.routes.map((r, i) => (
           <RouteEditor
             key={i}
             route={r}
@@ -267,7 +297,7 @@ function SiteForm({
         </Field>
       </section>
 
-      {!site.localIngress && <details className="form-section-collapse" open={hasAdvanced || undefined}>
+      {!custom && <details className="form-section-collapse" open={hasAdvanced || undefined}>
         <summary>5. 高级 HTTP 与安全策略（请求体上限、IPv6、跳转、HSTS、HTTP/2）</summary>
         <div className="stack">
           <div className="form-grid">

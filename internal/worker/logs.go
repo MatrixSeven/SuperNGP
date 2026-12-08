@@ -251,8 +251,9 @@ func (r *Runtime) rotate() (err error) {
 			}
 		}
 	}()
-	for _, kind := range []string{"access", "error", "worker", "startup"} {
+	for _, kind := range []string{"access", "error", "worker", "startup", "private-access"} {
 		base := r.logPath(kind)
+		nginxLog := kind == "access" || kind == "error" || kind == "private-access"
 		segments, e := logSegments(base)
 		if e != nil {
 			return e
@@ -262,7 +263,7 @@ func (r *Runtime) rotate() (err error) {
 			return e
 		}
 		rotateCurrent := e == nil && current.Size() >= int64(size)<<20
-		if current == nil && (kind == "error" || kind == "access" && policy.Enabled) {
+		if current == nil && nginxLog && (kind != "access" || policy.Enabled) {
 			// Retry reopen if a previous signal failed after renaming the file.
 			if _, e := os.Stat(base + ".1"); e == nil {
 				reopen = true
@@ -287,7 +288,7 @@ func (r *Runtime) rotate() (err error) {
 			if e := os.Rename(seg.path, fmt.Sprintf("%s.%d", base, seg.number+1)); e != nil {
 				return e
 			}
-			if seg.number == 0 && (kind == "access" || kind == "error") {
+			if seg.number == 0 && nginxLog {
 				reopen = true
 			}
 		}

@@ -94,6 +94,7 @@ export interface Site {
   nodeIds?: string[]
   ipAccess?: IPAccess
   localIngress?: string
+  managedIngress?: { http?: string; https?: string; shared?: string }
   defaultHttp?: boolean
 }
 export interface Backend {
@@ -125,6 +126,7 @@ export interface Cert {
   autoPublishError?: string
   challenge: string
   dnsProvider: string
+  domainId?: string
   staging: boolean
   status: string
   issuedAt?: string
