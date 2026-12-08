@@ -222,6 +222,9 @@ func Agent(ctx context.Context, dataDir, version string) error {
 	}
 	client := newAPI(id)
 	report := protocol.SyncRequest{NodeID: id.NodeID, Version: version, NginxVersion: r.Version, Capabilities: r.capabilities()}
+	report.Capabilities = append(report.Capabilities, protocol.CompactHeartbeatCapability)
+	nodeInfoTag := protocol.NodeInfoTag(report.Version, report.NginxVersion, report.Capabilities)
+	compactHeartbeat := false
 	var upgrade upgradeState
 	if err = loadUpgrade(dataDir, &upgrade); err != nil {
 		return err
@@ -292,9 +295,23 @@ func Agent(ctx context.Context, dataDir, version string) error {
 		var resp protocol.SyncResponse
 		pending := pendingOnlineCheck(dataDir, id.NodeID)
 		report.ConfirmOnline = pending.Nonce != "" && (pending.Nonce != onlineReceipt.Nonce || onlineReceipt.Error != "")
-		err = client.post(ctx, protocol.SyncPath, report, &resp)
+		path, payload := protocol.SyncPath, report
+		if compactHeartbeat {
+			path = protocol.HeartbeatPath
+			payload.NodeInfoTag = nodeInfoTag
+			payload.Version, payload.NginxVersion, payload.Capabilities = "", "", nil
+		}
+		err = client.post(ctx, path, payload, &resp)
 		if ctx.Err() != nil {
 			return nil
+		}
+		if compactHeartbeat {
+			var status *statusError
+			if (err == nil && resp.NeedNodeInfo) || (errors.As(err, &status) && status.code == http.StatusNotFound) {
+				// The pending metrics and task receipts are retried in the full sync.
+				compactHeartbeat = false
+				continue
+			}
 		}
 		if e := reportOnlineCheck(dataDir, pending, err, &onlineReceipt); e != nil {
 			r.note("warn", "write service readiness receipt: "+e.Error())
@@ -310,9 +327,15 @@ func Agent(ctx context.Context, dataDir, version string) error {
 			continue
 		}
 		lastNetwork = ""
+		if path == protocol.SyncPath {
+			compactHeartbeat = resp.CompactHeartbeat
+		}
 		report.Logs = nil
 		if report.Metrics != nil {
 			metricAck = report.Metrics.Time
+			// Offer the acknowledgement before the next poll so the metrics
+			// goroutine can advance the outbox during the normal poll delay.
+			meter.schedule(r, metricAck)
 		}
 		report.Metrics = nil
 		if resp.Snapshot != nil {

@@ -12,6 +12,7 @@ const (
 	JoinPath                    = "/api/worker/join"
 	RejoinPath                  = "/api/worker/rejoin"
 	SyncPath                    = "/api/worker/sync"
+	HeartbeatPath               = "/api/worker/heartbeat"
 	ReleasePath                 = "/api/worker/releases/"
 	CertificatePath             = "/api/worker/certificates/"
 	HTTP01Capability            = "acme-http01"
@@ -29,6 +30,7 @@ const (
 	LocalIngressCapability      = "local-ingress-profile"
 	ManagedIngressCapability    = "managed-ingress"
 	DomainStateCapability       = "domain-state"
+	CompactHeartbeatCapability  = "compact-heartbeat"
 )
 
 type JoinRequest struct {
@@ -299,8 +301,9 @@ type SyncRequest struct {
 	ConfirmOnline        bool           `json:"confirmOnline,omitempty"`
 	RevisionHighWater    int64          `json:"revisionHighWater,omitempty"`
 	NodeID               string         `json:"nodeId"`
-	Version              string         `json:"version"`
-	NginxVersion         string         `json:"nginxVersion"`
+	NodeInfoTag          string         `json:"nodeInfoTag,omitempty"`
+	Version              string         `json:"version,omitempty"`
+	NginxVersion         string         `json:"nginxVersion,omitempty"`
 	Capabilities         []string       `json:"capabilities,omitempty"`
 	AppliedRevision      int64          `json:"appliedRevision"`
 	AttemptedRevision    int64          `json:"attemptedRevision"`
@@ -312,11 +315,13 @@ type SyncRequest struct {
 }
 
 type SyncResponse struct {
-	UpgradeAttempt string          `json:"upgradeAttempt,omitempty"`
-	Snapshot       *Snapshot       `json:"snapshot,omitempty"`
-	LogQuery       *LogQuery       `json:"logQuery,omitempty"`
-	Release        *Release        `json:"release,omitempty"`
-	CertificateJob *CertificateJob `json:"certificateJob,omitempty"`
+	CompactHeartbeat bool            `json:"compactHeartbeat,omitempty"`
+	NeedNodeInfo     bool            `json:"needNodeInfo,omitempty"`
+	UpgradeAttempt   string          `json:"upgradeAttempt,omitempty"`
+	Snapshot         *Snapshot       `json:"snapshot,omitempty"`
+	LogQuery         *LogQuery       `json:"logQuery,omitempty"`
+	Release          *Release        `json:"release,omitempty"`
+	CertificateJob   *CertificateJob `json:"certificateJob,omitempty"`
 }
 
 type CertificateJob struct {

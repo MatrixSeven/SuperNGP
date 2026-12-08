@@ -13,6 +13,11 @@ import (
 	"super-ngp/internal/protocol"
 )
 
+const (
+	workerLongPoll      = 18 * time.Second
+	metricsCatchUpAfter = time.Minute
+)
+
 type Node struct {
 	Recovery          *nodeRecovery             `json:"recovery,omitempty"`
 	RetiredAt         *time.Time                `json:"retiredAt,omitempty"`
@@ -140,6 +145,7 @@ func (s *Server) nodeRoutes() {
 	s.route("POST "+protocol.JoinPath, false, s.join)
 	s.route("POST "+protocol.RejoinPath, false, s.join)
 	s.route("POST "+protocol.SyncPath, false, s.syncWorker)
+	s.route("POST "+protocol.HeartbeatPath, false, s.syncWorker)
 }
 func (s *Server) createNode(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var in struct{ Name, Address string }
@@ -332,9 +338,10 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 	if len(in.Version) > 128 || len(in.ApplyError) > 8192 || len(in.NginxVersion) > 512 {
 		return nil, problem(400, "回执过长")
 	}
+	compact := r.URL.Path == protocol.HeartbeatPath
 	var failedRevision int64
 	var failure string
-	var fastMetricAck bool
+	var fastMetricAck, needNodeInfo bool
 	err = transaction(s.db, func(tx *sql.Tx) error {
 		if _, e := workerIdentity(tx, r); e != nil {
 			return e
@@ -343,16 +350,24 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 		if err != nil {
 			return err
 		}
-		oldFailure, oldAttempt := n.ApplyError, n.AttemptedRevision
-		if len(in.Capabilities) > 64 {
-			return problem(400, "Worker 能力字段超长")
-		}
-		for _, v := range in.Capabilities {
-			if len(v) > 64 {
-				return problem(400, "Worker 能力名称过长")
+		if compact {
+			if !slices.Contains(n.Capabilities, protocol.CompactHeartbeatCapability) || in.NodeInfoTag != protocol.NodeInfoTag(n.Version, n.NginxVersion, n.Capabilities) {
+				needNodeInfo = true
+				return nil
 			}
+			in.Version, in.NginxVersion, in.Capabilities = n.Version, n.NginxVersion, n.Capabilities
+		} else {
+			if len(in.Capabilities) > 64 {
+				return problem(400, "Worker 能力字段超长")
+			}
+			for _, v := range in.Capabilities {
+				if len(v) > 64 {
+					return problem(400, "Worker 能力名称过长")
+				}
+			}
+			n.Version, n.NginxVersion, n.Capabilities = in.Version, in.NginxVersion, in.Capabilities
 		}
-		n.Capabilities = in.Capabilities
+		oldFailure, oldAttempt := n.ApplyError, n.AttemptedRevision
 		if err := recordRevisionReport(tx, &n, in); err != nil {
 			return err
 		}
@@ -360,7 +375,6 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 			failure, failedRevision = n.ApplyError, n.AttemptedRevision
 		}
 		n.LastSeen = time.Now().UTC()
-		n.Version, n.NginxVersion = in.Version, in.NginxVersion
 		if u := in.Upgrade; u != nil && u.ReleaseID != "" && u.ReleaseID == n.ReleaseID {
 			transfer := u.Transfer
 			if !transfer.Valid() {
@@ -388,7 +402,9 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 				return e
 			}
 			cutoff := n.LastSeen.AddDate(0, 0, -policy.Days)
-			fastMetricAck = n.LastSeen.Sub(m.Time) > 18*time.Second
+			// Fresh samples can age by one or two polls in the asynchronous
+			// outbox. Only a backlog needs an immediate reply to drain faster.
+			fastMetricAck = n.LastSeen.Sub(m.Time) > metricsCatchUpAfter
 			if m.Time.Before(cutoff) || m.Time.After(n.LastSeen.Add(2*time.Minute)) {
 				// Drop samples outside the time window, but acknowledge the message
 				// so a persistent queue cannot starve heartbeats or config receipts.
@@ -418,13 +434,17 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 	if err != nil {
 		return nil, err
 	}
+	if needNodeInfo {
+		return protocol.SyncResponse{NeedNodeInfo: true}, nil
+	}
 	if failure != "" {
 		s.notice("deploy:"+node+":"+strconv.FormatInt(failedRevision, 10), "deploy_failed", "配置发布失败", node+" "+failure)
 	}
 	if in.Logs != nil {
 		s.finishLog(node, *in.Logs)
 	}
-	timer := time.NewTimer(18 * time.Second)
+	advertiseCompact := !compact && slices.Contains(in.Capabilities, protocol.CompactHeartbeatCapability)
+	timer := time.NewTimer(workerLongPoll)
 	defer timer.Stop()
 	for {
 		changed := s.channel(node)
@@ -432,6 +452,7 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 			return nil, err
 		}
 		out, err := s.response(node, in)
+		out.CompactHeartbeat = advertiseCompact
 		if err != nil || out.Snapshot != nil || out.LogQuery != nil || out.Release != nil || out.CertificateJob != nil || fastMetricAck || in.ConfirmOnline {
 			return out, err
 		}
