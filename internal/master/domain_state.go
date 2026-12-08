@@ -79,7 +79,7 @@ func updatePublishedDomainState(tx *sql.Tx, siteID, domain string, enabled bool,
 		return err
 	}
 	for _, node := range nodes {
-		if node.RetiredAt != nil || node.DesiredRevision == 0 {
+		if node.RetiredAt != nil || node.DetachPending || node.DesiredRevision == 0 {
 			continue
 		}
 		snap, err := revision(tx, node.ID, node.DesiredRevision)

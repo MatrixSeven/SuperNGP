@@ -270,13 +270,17 @@ func resolveSnapshot(db queryer, node string, include func(protocol.Site) bool) 
 	if e != nil {
 		return snap, e
 	}
-	if p.WorkerProcesses != "" && p.WorkerProcesses != "1" && node != "" {
+	if p.WorkerProcesses != "1" && node != "" {
 		n, err := mappingNode(db, node)
 		if err != nil {
 			return snap, err
 		}
 		if n.OS == "windows" {
 			p.WorkerProcesses = "1"
+		} else if p.WorkerProcesses == "" && n.OS == "linux" && slices.Contains(n.Capabilities, protocol.RuntimeLimitsCapability) {
+			// Pin the Linux default in new snapshots. An empty field in old
+			// snapshots must keep its original meaning during rollback.
+			p.WorkerProcesses = "auto"
 		}
 	}
 	snap.LogPolicy = p

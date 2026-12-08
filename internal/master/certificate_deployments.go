@@ -189,6 +189,9 @@ func (s *Server) syncIssuedCertificate(_ http.ResponseWriter, r *http.Request) (
 			return err
 		}
 		for _, node := range nodes {
+			if node.RetiredAt != nil || node.DetachPending {
+				continue
+			}
 			snap, err := snapshotOrEmpty(tx, node.ID, node.DesiredRevision)
 			if err != nil {
 				return err

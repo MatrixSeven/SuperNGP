@@ -188,7 +188,7 @@ export default function UpstreamForm({
   const scoped = group.scope === 'workers',
     assigned = group.nodeIds || [],
     overrides = group.nodeServers || {}
-  const allowed = nodes.filter((n) => !scoped || assigned.includes(n.id))
+  const allowed = nodes.filter((n) => n.status !== 'retired' && !n.detachPending && (!scoped || assigned.includes(n.id)))
   const backupAllowed = group.algorithm !== 'ip_hash'
   const setOverride = (id: string, rows: Backend[] | undefined) => {
     const next = { ...overrides }

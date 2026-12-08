@@ -3,10 +3,7 @@ package worker
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"crypto/tls"
 	"encoding/hex"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -32,7 +29,6 @@ type runtimeState struct {
 	Revision                            int64
 	Current, Previous                   string
 	LogPolicy                           protocol.LogPolicy
-	TLSChecks                           []tlsCheck
 	StaticMounts                        []staticMount
 	DomainSites                         map[string]string
 	ActiveSince                         time.Time
@@ -328,10 +324,7 @@ func (r *Runtime) recover() error {
 	if err := r.checkMounts(r.state.StaticMounts); err != nil {
 		return err
 	}
-	if err := r.activate(r.state.Current, r.state.Revision); err != nil {
-		return err
-	}
-	return probeTLS(r.state.TLSChecks, r.local())
+	return r.activate(r.state.Current, r.state.Revision)
 }
 func (r *Runtime) Apply(s protocol.Snapshot) error {
 	if s.Revision <= 0 || s.Revision < r.state.Revision {
@@ -382,14 +375,7 @@ func (r *Runtime) Apply(s protocol.Snapshot) error {
 	if err = r.invoke(filepath.Join(dir, "nginx.conf"), "-t"); err != nil {
 		return err
 	}
-	checks, err := tlsExpectations(s)
-	if err != nil {
-		return err
-	}
 	err = r.activate(name, s.Revision)
-	if err == nil {
-		err = probeTLS(checks, r.local())
-	}
 	old := r.state
 	if err == nil {
 		next := old
@@ -397,7 +383,6 @@ func (r *Runtime) Apply(s protocol.Snapshot) error {
 		next.Current = name
 		next.Previous = old.Current
 		next.LogPolicy = s.LogPolicy
-		next.TLSChecks = checks
 		next.StaticMounts = mounts
 		next.ActiveSince = time.Now().UTC().Truncate(time.Second)
 		next.DomainSites = map[string]string{}
@@ -430,98 +415,6 @@ func (r *Runtime) Apply(s protocol.Snapshot) error {
 		_ = os.Remove(filepath.Join(r.Dir, "entry.conf"))
 	}
 	return err
-}
-
-type tlsCheck struct {
-	HTTP2, IPv6 bool
-	Domain      string
-	Port        int
-	Fingerprint string
-}
-
-func tlsExpectations(s protocol.Snapshot) ([]tlsCheck, error) {
-	fingerprints := map[string]string{}
-	for _, c := range s.Certificates {
-		block, _ := pem.Decode([]byte(c.ChainPEM))
-		if block == nil {
-			return nil, fmt.Errorf("cannot read certificate %s", c.ID)
-		}
-		digest := sha256.Sum256(block.Bytes)
-		fingerprints[c.ID] = hex.EncodeToString(digest[:])
-	}
-	var out []tlsCheck
-	for _, site := range s.Sites {
-		if !site.Enabled || site.HTTPSPort == 0 {
-			continue
-		}
-		for _, domain := range site.Domains {
-			out = append(out, tlsCheck{HTTP2: site.HTTP2, IPv6: site.IPv6, Domain: strings.Replace(domain, "*.", "ngp-probe.", 1), Port: site.HTTPSPort, Fingerprint: fingerprints[site.CertificateID]})
-		}
-	}
-	return out, nil
-}
-func probeTLS(checks []tlsCheck, local localConfig) error {
-	bindIP := local.IPv4
-	if bindIP == "" || bindIP == "0.0.0.0" {
-		bindIP = "127.0.0.1"
-	}
-	for _, check := range checks {
-		// Imported private CA chains are supported. Pin the exact deployed leaf
-		// and verify the SNI hostname, including when restoring a previous release.
-		conf := &tls.Config{ServerName: check.Domain, MinVersion: tls.VersionTLS12, InsecureSkipVerify: true, VerifyConnection: func(c tls.ConnectionState) error {
-			if check.HTTP2 && c.NegotiatedProtocol != "h2" {
-				return fmt.Errorf("HTTP/2 ALPN negotiated %q", c.NegotiatedProtocol)
-			}
-			if len(c.PeerCertificates) == 0 {
-				return errors.New("server returned no certificate")
-			}
-			leaf := c.PeerCertificates[0]
-			hash := sha256.Sum256(leaf.Raw)
-			if hex.EncodeToString(hash[:]) != check.Fingerprint {
-				return errors.New("served certificate differs from snapshot")
-			}
-			return leaf.VerifyHostname(check.Domain)
-		}}
-		if check.HTTP2 {
-			conf.NextProtos = []string{"h2", "http/1.1"}
-		}
-		dialer := &tls.Dialer{Config: conf, NetDialer: &net.Dialer{Timeout: 2 * time.Second}}
-		addresses := []string{bindIP}
-		if check.IPv6 {
-			addr := local.ipv6()
-			if addr == "::" {
-				addr = "::1"
-			}
-			addresses = append(addresses, addr)
-		}
-		for _, addr := range addresses {
-			if err := waitForTLS(dialer, net.JoinHostPort(addr, strconv.Itoa(check.Port))); err != nil {
-				return fmt.Errorf("SNI probe %s via %s: %w", check.Domain, addr, err)
-			}
-		}
-	}
-	return nil
-}
-
-func waitForTLS(dialer *tls.Dialer, address string) error {
-	// After reload, the revision probe can reach the new worker while another
-	// Nginx worker still accepts TLS connections with the previous certificate.
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	ticker := time.NewTicker(80 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		conn, err := dialer.DialContext(ctx, "tcp", address)
-		if err == nil {
-			_ = conn.Close()
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return err
-		case <-ticker.C:
-		}
-	}
 }
 
 // StopNginx is a local maintenance command for an already stopped Worker.

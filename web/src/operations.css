@@ -524,6 +524,21 @@
 .row-actions { display: flex; gap: 5px; align-items: center; white-space: nowrap; }
 .row-actions .arco-btn { padding-inline: 5px; }
 .menu-danger-start { border-top: 1px solid var(--line); margin-top: 4px; }
+.arco-dropdown-menu.row-action-menu {
+  width: max-content;
+  min-width: 172px;
+  max-height: calc(100dvh - 16px);
+  padding: 5px;
+  border-color: var(--line);
+  border-radius: 9px;
+}
+.row-action-menu .arco-dropdown-menu-item {
+  height: 31px;
+  padding-inline: 10px;
+  line-height: 31px;
+  border-radius: 4px;
+}
+.row-action-menu .menu-danger-start { border-radius: 0 0 4px 4px; }
 .worker-line, .inventory-primary-domain, .inventory-targets {
   display: flex; gap: 5px; align-items: center; min-width: 0; flex-wrap: nowrap;
 }

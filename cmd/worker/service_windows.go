@@ -82,6 +82,86 @@ func sameWindowsService(config mgr.Config, exe, dir string) bool {
 	args, err := windows.DecomposeCommandLine(config.BinaryPathName)
 	return err == nil && len(args) == 4 && strings.EqualFold(filepath.Clean(args[0]), filepath.Clean(exe)) && args[1] == "service" && args[2] == "--data-dir" && strings.EqualFold(filepath.Clean(args[3]), filepath.Clean(dir)) && config.StartType == mgr.StartAutomatic && strings.EqualFold(config.ServiceStartName, `NT AUTHORITY\LocalService`) && config.SidType == windows.SERVICE_SID_TYPE_UNRESTRICTED
 }
+
+func stopInstalledService(ctx context.Context, dir, launcher string) (func() error, error) {
+	if err := updateInstalledService(ctx, dir, launcher, false); err != nil {
+		return nil, err
+	}
+	return func() error { return updateInstalledService(ctx, dir, launcher, true) }, nil
+}
+
+func updateInstalledService(ctx context.Context, dir, launcher string, remove bool) error {
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(serviceName)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	config, err := s.Config()
+	if err != nil {
+		return err
+	}
+	if !sameWindowsService(config, launcher, dir) {
+		return errors.New("Windows 服务与指定接入程序或目录不匹配")
+	}
+	st, err := s.Query()
+	if err != nil {
+		return err
+	}
+	if remove {
+		if st.State != svc.Stopped {
+			return errors.New("Windows 接入服务仍在运行")
+		}
+		return s.Delete()
+	}
+	if st.State == svc.Stopped {
+		return nil
+	}
+	if st.State != svc.StopPending {
+		if _, err := s.Control(svc.Stop); err != nil {
+			return err
+		}
+	}
+	wait, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-wait.Done():
+			return fmt.Errorf("等待 Windows 接入服务停止: %w", wait.Err())
+		case <-ticker.C:
+			st, err := s.Query()
+			if err != nil || st.State == svc.Stopped {
+				return err
+			}
+		}
+	}
+}
+
+func removeLauncher(path string) error {
+	err := os.Remove(path)
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if !errors.Is(err, windows.ERROR_ACCESS_DENIED) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		return err
+	}
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	if err := windows.MoveFileEx(name, nil, windows.MOVEFILE_DELAY_UNTIL_REBOOT); err != nil {
+		return err
+	}
+	fmt.Println("正在执行的 Windows 程序文件将在下次开机时删除。")
+	return nil
+}
+
 func installService(ctx context.Context, dir string) error {
 	dir, err := filepath.Abs(dir)
 	if err != nil {

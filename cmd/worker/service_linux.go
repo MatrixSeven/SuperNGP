@@ -71,6 +71,60 @@ func installService(ctx context.Context, dir string) error {
 	}
 	return installSystemd(ctx, dir, exe, linuxService)
 }
+
+func systemdUnitLocation(name string) (path, target string, err error) {
+	if os.Geteuid() == 0 {
+		return filepath.Join("/etc/systemd/system", name), "multi-user.target", nil
+	}
+	conf, err := os.UserConfigDir()
+	return filepath.Join(conf, "systemd", "user", name), "default.target", err
+}
+
+func stopInstalledService(ctx context.Context, dir, launcher string) (func() error, error) {
+	path, _, err := systemdUnitLocation(linuxService)
+	if err != nil {
+		return nil, err
+	}
+	source, err := systemctl(ctx, "show", linuxService, "-p", "FragmentPath")
+	if err != nil {
+		return nil, err
+	}
+	if source != "FragmentPath="+path {
+		return nil, fmt.Errorf("未找到此安装的 systemd 服务文件 %s，请用原服务账户执行", path)
+	}
+	configured, err := systemctl(ctx, "cat", "--no-pager", linuxService)
+	if err != nil {
+		return nil, err
+	}
+	exe, err := unitArg(launcher)
+	if err != nil {
+		return nil, err
+	}
+	data, err := unitArg(dir)
+	if err != nil {
+		return nil, err
+	}
+	starts := regexp.MustCompile(`(?m)^[ \t]*ExecStart[ \t]*=.*$`).FindAllString(configured, -1)
+	if len(starts) != 1 || starts[0] != "ExecStart="+exe+" run --data-dir "+data {
+		return nil, errors.New("systemd 服务与指定接入程序或目录不匹配")
+	}
+	if _, err := systemctl(ctx, "stop", linuxService); err != nil {
+		return nil, err
+	}
+	return func() error {
+		if _, err := systemctl(ctx, "disable", linuxService); err != nil {
+			return err
+		}
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+		_, err := systemctl(ctx, "daemon-reload")
+		return err
+	}, nil
+}
+
+func removeLauncher(path string) error { return os.Remove(path) }
+
 func installSystemd(ctx context.Context, dir, exe, name string) error {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -79,15 +133,10 @@ func installSystemd(ctx context.Context, dir, exe, name string) error {
 	if _, err := os.Stat(filepath.Join(dir, "identity.json")); err != nil {
 		return fmt.Errorf("first enroll with join --register-only: %w", err)
 	}
-	units, target := "/etc/systemd/system", "multi-user.target"
-	if os.Geteuid() != 0 {
-		conf, err := os.UserConfigDir()
-		if err != nil {
-			return err
-		}
-		units, target = filepath.Join(conf, "systemd", "user"), "default.target"
+	path, target, err := systemdUnitLocation(name)
+	if err != nil {
+		return err
 	}
-	path := filepath.Join(units, name)
 	props, err := systemctl(ctx, "show", name, "-p", "FragmentPath", "-p", "DropInPaths")
 	if err != nil {
 		return fmt.Errorf("systemd 管理器不可用，请使用已运行的 systemd 或 systemd 用户会话：%w", err)
@@ -107,7 +156,7 @@ func installSystemd(ctx context.Context, dir, exe, name string) error {
 			}
 		}
 	}
-	if err := os.MkdirAll(units, 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
 	exe, err = unitArg(exe)

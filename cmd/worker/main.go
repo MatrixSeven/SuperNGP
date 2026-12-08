@@ -35,7 +35,7 @@ func main() {
 }
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: super-ngp-worker join|rejoin|run|install-service|version")
+		return errors.New("usage: super-ngp-worker join|rejoin|run|install-service|uninstall|version")
 	}
 	if args[0] == "version" || args[0] == "--version" {
 		fmt.Println(version)
@@ -44,6 +44,17 @@ func run(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	dir := f.String("data-dir", defaultDir(), "private directory for identity, certificates and managed nginx")
 	switch args[0] {
+	case "uninstall":
+		node := f.String("expect-node", "", "machine ID shown in the Master removal dialog")
+		launcher := f.String("launcher", "", "path to the installed launcher when running this command from a newer binary")
+		foreground := f.Bool("foreground", false, "the agent was run manually and is already stopped")
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		if f.NArg() != 0 {
+			return errors.New("unexpected uninstall arguments")
+		}
+		return uninstall(ctx, *dir, *node, *launcher, *foreground)
 	case "rejoin":
 		token := f.String("token", "", "one-time registration token for the original node")
 		if err := f.Parse(args[1:]); err != nil {

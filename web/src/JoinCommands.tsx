@@ -73,8 +73,10 @@ export function JoinCommands({
   }, [info.id])
   const commands: { mode: Mode; label: string; raw: string }[] = []
   if (rejoin) commands.push({ mode: 'rejoin', label: '原目录重新接入', raw: rejoin })
-  if (foreground) commands.push({ mode: 'background', label: '后台守护', raw: install })
-  commands.push({ mode: 'foreground', label: '前台调试', raw: foreground || install })
+  if (!info.rejoinOnly) {
+    if (foreground) commands.push({ mode: 'background', label: '后台守护', raw: install })
+    commands.push({ mode: 'foreground', label: '前台调试', raw: foreground || install })
+  }
   const { mode, raw } = commands.find((item) => item.mode === selected) || commands[0]
   const quick = os === 'linux' && mode !== 'rejoin'
     ? mode === 'foreground' ? info.linux_foreground_quick_command : info.linux_quick_command
@@ -112,7 +114,7 @@ export function JoinCommands({
   }
   return (
     <Modal
-      title={'接入 ' + info.name}
+      title={(info.rejoinOnly ? '重新接入 ' : '接入 ') + info.name}
       visible
       onCancel={close}
       footer={
@@ -141,14 +143,14 @@ export function JoinCommands({
           ))}
         </div>
         <div role="tabpanel" id={panel} aria-labelledby={group + '-' + os} className="stack">
-          <div className="join-mode">
+          {commands.length > 1 && <div className="join-mode">
             <span>{rejoin ? '接入方式' : '运行方式'}</span>
             <Segments
               value={mode}
               onChange={setSelected}
               items={commands.map((c) => [c.mode, c.label])}
             />
-          </div>
+          </div>}
           {rejoin && mode !== 'rejoin' && (
             <p className="hint">在新机器或全新目录安装并接管此节点身份。</p>
           )}
@@ -157,6 +159,7 @@ export function JoinCommands({
             {os === 'linux' && mode !== 'rejoin' && ' Rocky、CentOS 等系统缺少 Nginx 时，会按本机架构安装。请使用 root 或具备免交互 sudo 的账户。'}
             {mode === 'background' && ' 收到首次心跳后，终端会提示安装完成。'}
           </p>
+          {info.rejoinOnly && <p className="hint">机器重新上线后，可发布当前草稿，更新解除期间变更的配置和证书。</p>}
           {os === 'linux' && mode === 'rejoin' && (
             <p className="hint">
               数据目录被占用时，先查 <code>systemctl show super-ngp-worker.service -p KillMode</code>。
@@ -172,7 +175,7 @@ export function JoinCommands({
             <Button size="small" onClick={downloadScript}>下载 Bash 脚本</Button>
             <small className="hint">可直接用 Bash 执行下载的文件。文件包含一次性接入令牌。</small>
           </div>}
-          {packages.length > 0 && (
+          {!info.rejoinOnly && packages.length > 0 && (
             <section className="form-block">
               <h3>Nginx 安装包</h3>
               <p className="hint">

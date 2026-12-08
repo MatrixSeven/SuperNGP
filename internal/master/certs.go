@@ -352,7 +352,7 @@ func installInTransaction(tx *sql.Tx, c *certRecord) ([]string, error) {
 		return nil, err
 	}
 	for _, n := range nodes {
-		if n.DesiredRevision == 0 || n.RetiredAt != nil {
+		if n.DesiredRevision == 0 || n.RetiredAt != nil || n.DetachPending {
 			continue
 		}
 		snap, err := revision(tx, n.ID, n.DesiredRevision)
@@ -503,7 +503,7 @@ func (s *Server) checkCertificate(ctx context.Context, certID string, forcePubli
 	}
 	out := []certCheck{}
 	for _, n := range nodes {
-		if n.DesiredRevision == 0 {
+		if n.DesiredRevision == 0 || n.RetiredAt != nil || n.DetachPending {
 			continue
 		}
 		snap, e := revision(s.db, n.ID, n.DesiredRevision)

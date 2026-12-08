@@ -13,6 +13,7 @@ const (
 	RejoinPath                  = "/api/worker/rejoin"
 	SyncPath                    = "/api/worker/sync"
 	HeartbeatPath               = "/api/worker/heartbeat"
+	DetachPath                  = "/api/worker/detach"
 	ReleasePath                 = "/api/worker/releases/"
 	CertificatePath             = "/api/worker/certificates/"
 	HTTP01Capability            = "acme-http01"
@@ -31,6 +32,7 @@ const (
 	ManagedIngressCapability    = "managed-ingress"
 	DomainStateCapability       = "domain-state"
 	CompactHeartbeatCapability  = "compact-heartbeat"
+	DetachCapability            = "detach"
 )
 
 type JoinRequest struct {
@@ -315,6 +317,7 @@ type SyncRequest struct {
 }
 
 type SyncResponse struct {
+	Detach           bool            `json:"detach,omitempty"`
 	CompactHeartbeat bool            `json:"compactHeartbeat,omitempty"`
 	NeedNodeInfo     bool            `json:"needNodeInfo,omitempty"`
 	UpgradeAttempt   string          `json:"upgradeAttempt,omitempty"`

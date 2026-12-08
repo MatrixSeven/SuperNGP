@@ -29,6 +29,8 @@ export interface NodeRow {
   attemptedRevision: number
   applyError: string
   retiredAt?: string
+  detachPending?: boolean
+  detached?: boolean
   lastSeen: string
   releaseId?: string
   expectedVersion?: string
@@ -174,6 +176,7 @@ export interface Join {
   linux_rejoin_command?: string
   windows_rejoin_command?: string
   expiresInHours: number
+  rejoinOnly?: boolean
 }
 export interface Policy {
   workerProcesses?: string

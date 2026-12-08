@@ -107,7 +107,8 @@ func TestRealSiteHTTPPolicy(t *testing.T) {
 		return v
 	}
 	for _, path := range []string{"/file.JS?q=one", "/file.css.map", "/moved.js", "/redirect.js"} {
-		if hit("GET", host, path, nil) != hit("GET", host, path, nil) {
+		first := hit("GET", host, path, nil)
+		if hit("GET", host, path, nil) != first {
 			t.Errorf("%s was never cached", path)
 		}
 	}
@@ -124,7 +125,8 @@ func TestRealSiteHTTPPolicy(t *testing.T) {
 		}
 	}
 	for _, path := range []string{"/no-extension", "/set-cookie.js", "/private.png", "/no-store.css", "/error.js", "/partial.js", "/sse/stream.js", "/f/file.jpg"} {
-		if hit("GET", host, path, nil) == hit("GET", host, path, nil) {
+		first := hit("GET", host, path, nil)
+		if hit("GET", host, path, nil) == first {
 			t.Errorf("%s unexpectedly cached", path)
 		}
 	}
@@ -134,7 +136,8 @@ func TestRealSiteHTTPPolicy(t *testing.T) {
 	if res := fetch("GET", host, "/file.JS?q=one", map[string]string{"If-None-Match": `"etag"`}, nil); res.headers.Get("X-Origin-If-None-Match") != `"etag"` || res.headers.Get("X-Origin-Hit") == warm {
 		t.Fatal("conditional GET failed to reach upstream")
 	}
-	if hit("POST", host, "/write.js", nil) == hit("POST", host, "/write.js", nil) {
+	firstWrite := hit("POST", host, "/write.js", nil)
+	if hit("POST", host, "/write.js", nil) == firstWrite {
 		t.Fatal("POST was cached")
 	}
 	first := fetch("GET", host, "/range.png", map[string]string{"Range": "bytes=0-10"}, nil)

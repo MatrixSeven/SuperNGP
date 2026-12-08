@@ -3,12 +3,13 @@ import { useEffect, useState } from 'react'
 import { Button, Popconfirm } from '@arco-design/web-react'
 import { fmt, ident, message, request, time, useResource } from './api'
 import { Chip, Details, DiffView, ErrorBox, FormDialog, Grid, LinkButton, Panel, Refresh, Segments, Sheet } from './ui'
-import type { Join, Site } from './models'
+import type { Join, Policy, Site } from './models'
 import { RecoveryPanel, type RecoveryNode } from './node-recovery'
 import { hasUpgradePlatform, upgradeActive, WorkerUpgradeDialog } from './worker-upgrade'
 import { NodeStatus, Revisions, rev } from './node-ui'
-import { RetirementDialog } from './node-dialogs'
+import { RetirementDialog, type ExitMode } from './node-dialogs'
 import { navigate, useHashRoute } from './router'
+import { NginxPolicyDialog } from './SystemSettings'
 
 export type NodeTab = 'overview' | 'publish' | 'history' | 'danger'
 
@@ -29,13 +30,16 @@ export function NodeSheet({
 }) {
   const router = useHashRoute()
   const visibleTab = router.params.get('nodeTab')
-  const tab = (node.status === 'retired' ? visibleTab === 'history' || initialTab === 'history' ? 'history' : 'overview'
+  const unavailable = node.status === 'retired' || !!node.detachPending
+  const tab = (unavailable ? visibleTab === 'history' || initialTab === 'history' ? 'history' : 'overview'
     : visibleTab === 'overview' || visibleTab === 'publish' || visibleTab === 'history' || visibleTab === 'danger' ? visibleTab : initialTab)
   const path = '/nodes/' + ident(node.id)
   const [target, setTarget] = useState<number>()
   const [pending, setPending] = useState(false)
   const [publishError, setPublishError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [policy, setPolicy] = useState<Policy>()
+  const [loadingPolicy, setLoadingPolicy] = useState(false)
   const receipt = useResource((signal) => target !== undefined ? request<RecoveryNode>(path, 'GET', undefined, signal) : Promise.resolve(undefined),
     [target, path], pending ? 1500 : 0)
   const observed = receipt.data?.id === node.id ? receipt.data : node
@@ -50,7 +54,7 @@ export function NodeSheet({
   const
     [previewMode, setPreviewMode] = useState<'none' | 'diff' | 'full'>('diff'),
     [rollback, setRollback] = useState<number>()
-  const [retire, setRetire] = useState(false),
+  const [retire, setRetire] = useState<ExitMode>(),
     [reapply, setReapply] = useState(initialAction === 'reapply'),
     [upgrading, setUpgrading] = useState(false)
   const recovering = !!node.recovery && node.recovery.state !== 'complete'
@@ -77,12 +81,25 @@ export function NodeSheet({
             signal,
           )
         : Promise.resolve(null),
-    [node.id, tab, previewMode],
+    [node.id, node.appliedRevision, tab, previewMode],
   )
   const reload = () => {
     saved()
     history.reload()
     config.reload()
+  }
+  const appliedProcesses = config.data?.appliedConfig?.match(/^worker_processes (\S+);$/m)?.[1]
+  const draftProcesses = config.data?.config.match(/^worker_processes (\S+);$/m)?.[1]
+  async function editPolicy() {
+    setLoadingPolicy(true)
+    setPublishError('')
+    try {
+      setPolicy(await request<Policy>('/log-policy'))
+    } catch (error) {
+      setPublishError(message(error))
+    } finally {
+      setLoadingPolicy(false)
+    }
   }
   async function submit(action: 'publish' | 'rollback' | 'reapply', payload: object = {}) {
     setBusy(true)
@@ -104,9 +121,9 @@ export function NodeSheet({
           onChange={(nodeTab) => router.setParams({ nodeTab })}
           items={[
             ['overview', '概览与指标'],
-            ...(!retired ? ([['publish', '配置与发布']] as const) : []),
-            ['history', '版本历史'],
-            ...(!retired ? ([['danger', '运维与退役']] as const) : []),
+            ...(!unavailable ? ([['publish', '配置与发布']] as const) : []),
+            ['history', '配置历史'],
+            ...(!unavailable ? ([['danger', '运维操作']] as const) : []),
           ]}
         />
       </div>
@@ -124,9 +141,9 @@ export function NodeSheet({
           <Panel title="机器详情" tools={
             <>
               <NodeStatus node={node} />
-              {hasUpgradePlatform(node) && !recovering && (
+              {hasUpgradePlatform(node) && !recovering && !retired && !node.detachPending && (
                 <Button size="small" onClick={() => setUpgrading(true)}>
-                  {upgradeActive(node) ? '跟踪升级' : '程序版本'}
+                  {upgradeActive(node) ? '查看程序升级' : '接入程序版本'}
                 </Button>
               )}
             </>
@@ -137,7 +154,7 @@ export function NodeSheet({
                 ['机器 / 地址', [node.hostname, node.address].filter(Boolean).join(' · ') || '—'],
                 ['平台', [node.os, node.arch].filter(Boolean).join(' / ') || '—'],
                 ['最近心跳', time(node.lastSeen)],
-                ...(retired ? [['退役时间', time(node.retiredAt)] as [string, string]] : []),
+                ...(retired ? [['退出时间', time(node.retiredAt)] as [string, string]] : []),
                 [
                   '接入程序 / Nginx',
                   [node.version, node.nginxVersion].filter(Boolean).join(' / ') || '—',
@@ -168,7 +185,7 @@ export function NodeSheet({
                         .join('、')
                     : '尚未上报，使用新功能前请升级机器',
                 ],
-                ['目标版本 / 已生效版本', <Revisions node={node} />],
+                ['Nginx 配置 · 已发布 / 已生效', <Revisions node={node} />],
                 ['最后尝试', rev(node.attemptedRevision)],
                 [
                   '绑定服务',
@@ -228,7 +245,7 @@ export function NodeSheet({
           title="配置校验与发布"
           tools={
             <Popconfirm title={'将配置草稿发布到' + node.name + '？'} onOk={() => submit('publish').catch((error) => setPublishError(message(error)))}>
-              <Button type="primary" disabled={recovering || busy || pending || !!config.error} loading={busy}>
+                  <Button type="primary" disabled={recovering || node.detachPending || busy || pending || !!config.error} loading={busy}>
                 发布草稿到此机器
               </Button>
             </Popconfirm>
@@ -245,9 +262,19 @@ export function NodeSheet({
               ]}
             />
             <span className="hint push-right">
-              当前生效：{rev(node.appliedRevision)} · 目标：{rev(node.desiredRevision)}
+              已生效 {rev(node.appliedRevision)} · 已发布 {rev(node.desiredRevision)}
             </span>
           </div>
+          {node.os === 'linux' && !node.detachPending && (
+            <div className="actions gap-top">
+              <span className="hint">
+                Nginx 工作进程 · 已生效 <code>{appliedProcesses || '—'}</code> · 待发布 <code>{draftProcesses || '—'}</code>
+              </span>
+              <Button size="mini" type="text" loading={loadingPolicy} onClick={() => void editPolicy()}>
+                编辑运行策略
+              </Button>
+            </div>
+          )}
           {previewMode !== 'none' && (
             <>
               <ErrorBox error={config.error} />
@@ -264,6 +291,7 @@ export function NodeSheet({
           )}
         </Panel>
       )}
+      {policy && <NginxPolicyDialog initial={policy} close={() => setPolicy(undefined)} saved={config.reload} />}
 
       {tab === 'history' && (
         <Panel
@@ -301,7 +329,7 @@ export function NodeSheet({
               {
                 title: '操作',
                 cell: (r) =>
-                  retired || recovering ? (
+                  unavailable || recovering ? (
                     '—'
                   ) : (
                     <LinkButton onClick={() => setRollback(r.revision)}>回退至此版</LinkButton>
@@ -327,21 +355,21 @@ export function NodeSheet({
               </div>
             </div>
           </Panel>
-          <Panel title="节点退役（不可逆）">
+          <Panel title="退出管理">
             <div className="stack">
-              <p className="hint">
-                退役将撤销该机器的连接凭据并移入退役记录，执行前会检查是否仍有服务或签发任务绑定。
-              </p>
               <div>
-                <Button status="danger" onClick={() => setRetire(true)}>
-                  检查退役条件
-                </Button>
+                <Button disabled={node.detachPending || !node.os} onClick={() => setRetire('detach')}>解除管理</Button>
+                <p className="hint">保留现有 Nginx 服务，可从原安装目录重新接入。</p>
+              </div>
+              <div>
+                <Button disabled={node.detachPending} status="danger" onClick={() => setRetire('remove')}>彻底移除</Button>
+                <p className="hint">先排空业务，再停止托管 Nginx、卸载程序并移除接入权限。</p>
               </div>
             </div>
           </Panel>
         </>
       )}
-      {reapply && !retired && !recovering && (
+      {reapply && !unavailable && !recovering && (
         <FormDialog
           title="强制重应用已发布配置"
           ok="下发重应用版本"
@@ -360,14 +388,15 @@ export function NodeSheet({
       {retire && !retired && (
         <RetirementDialog
           node={node}
-          close={() => setRetire(false)}
+          mode={retire}
+          close={() => setRetire(undefined)}
           saved={() => {
             saved()
             close()
           }}
         />
       )}
-      {rollback !== undefined && !retired && !recovering && (
+      {rollback !== undefined && !unavailable && !recovering && (
         <FormDialog
           title={'回退至 ' + rev(rollback)}
           ok="创建回退版本"
@@ -380,7 +409,7 @@ export function NodeSheet({
           <p>使用此版快照内容重新发布到 {node.name}。</p>
         </FormDialog>
       )}
-      {rejoin && !retired && (
+      {rejoin && !unavailable && (
         <FormDialog
           title="重新生成接入命令"
           close={() => setRejoin(false)}

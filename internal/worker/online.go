@@ -23,11 +23,22 @@ type OnlineCheck struct {
 }
 
 func CheckEnrollment(dir, node, master string) error {
+	return checkEnrollment(dir, node, master, false)
+}
+
+func CheckUninstall(dir, node string) error {
+	if !identifier.MatchString(node) {
+		return errors.New("uninstall requires --expect-node with the original machine ID")
+	}
+	return checkEnrollment(dir, node, "", true)
+}
+
+func checkEnrollment(dir, node, master string, allowDetached bool) error {
 	var id identity
 	if err := readJSON(filepath.Join(dir, "identity.json"), &id); err != nil {
 		return fmt.Errorf("first enroll with join --register-only: %w", err)
 	}
-	if id.NodeID == "" || id.Token == "" {
+	if id.NodeID == "" || id.Master == "" || id.Token == "" && !allowDetached {
 		return errors.New("incomplete Worker enrollment")
 	}
 	if node != "" && node != id.NodeID {

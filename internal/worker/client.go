@@ -22,7 +22,10 @@ import (
 	"super-ngp/internal/protocol"
 )
 
-type identity struct{ Master, NodeID, Token, ReleasePublicKey, Nginx string }
+type identity struct {
+	Master, NodeID, Token, ReleasePublicKey, Nginx string
+	DetachPending                                  bool `json:",omitempty"`
+}
 type LocalOptions struct {
 	DataDir, Master, Token, Nginx, Version, BindIP, BindIPv6, LogsDir string
 	AllowHTTP                                                         bool
@@ -222,7 +225,7 @@ func Agent(ctx context.Context, dataDir, version string) error {
 	}
 	client := newAPI(id)
 	report := protocol.SyncRequest{NodeID: id.NodeID, Version: version, NginxVersion: r.Version, Capabilities: r.capabilities()}
-	report.Capabilities = append(report.Capabilities, protocol.CompactHeartbeatCapability)
+	report.Capabilities = append(report.Capabilities, protocol.CompactHeartbeatCapability, protocol.DetachCapability)
 	nodeInfoTag := protocol.NodeInfoTag(report.Version, report.NginxVersion, report.Capabilities)
 	compactHeartbeat := false
 	var upgrade upgradeState
@@ -241,6 +244,9 @@ func Agent(ctx context.Context, dataDir, version string) error {
 		if err := confirmUpgrade(dataDir, version); err != nil {
 			return err
 		}
+	}
+	if id.DetachPending || id.Token == "" {
+		return r.runDetached(ctx, id)
 	}
 	jobs := startCertificateJobs(ctx, dataDir, client, certificates.IssueHTTP)
 	defer jobs.close()
@@ -329,6 +335,18 @@ func Agent(ctx context.Context, dataDir, version string) error {
 		lastNetwork = ""
 		if path == protocol.SyncPath {
 			compactHeartbeat = resp.CompactHeartbeat
+		}
+		if resp.Detach {
+			id.DetachPending = true
+			if err := writeJSON(filepath.Join(dataDir, "identity.json"), id); err != nil {
+				return err
+			}
+			if download != nil {
+				download.cancel()
+			}
+			jobs.close()
+			stopMetrics()
+			return r.runDetached(ctx, id)
 		}
 		report.Logs = nil
 		if report.Metrics != nil {

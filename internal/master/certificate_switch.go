@@ -39,7 +39,7 @@ func (s *Server) serviceCertificateOptions(_ http.ResponseWriter, r *http.Reques
 			return err
 		}
 		for _, n := range nodes {
-			if n.DesiredRevision == 0 || n.RetiredAt != nil {
+			if n.DesiredRevision == 0 || n.RetiredAt != nil || n.DetachPending {
 				continue
 			}
 			snap, err := revision(tx, n.ID, n.DesiredRevision)
@@ -144,7 +144,7 @@ func switchPublishedCertificates(tx *sql.Tx, targets map[string]certRecord, upda
 		return err
 	}
 	for _, node := range nodes {
-		if node.DesiredRevision == 0 || node.RetiredAt != nil {
+		if node.DesiredRevision == 0 || node.RetiredAt != nil || node.DetachPending {
 			continue
 		}
 		snap, err := revision(tx, node.ID, node.DesiredRevision)

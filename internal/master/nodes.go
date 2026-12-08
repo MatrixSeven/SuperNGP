@@ -21,6 +21,8 @@ const (
 type Node struct {
 	Recovery          *nodeRecovery             `json:"recovery,omitempty"`
 	RetiredAt         *time.Time                `json:"retiredAt,omitempty"`
+	DetachPending     bool                      `json:"detachPending,omitempty"`
+	Detached          bool                      `json:"detached,omitempty"`
 	ID                string                    `json:"id"`
 	Name              string                    `json:"name"`
 	Address           string                    `json:"address"`
@@ -147,6 +149,7 @@ func (s *Server) nodeRoutes() {
 	s.route("POST "+protocol.RejoinPath, false, s.join)
 	s.route("POST "+protocol.SyncPath, false, s.syncWorker)
 	s.route("POST "+protocol.HeartbeatPath, false, s.syncWorker)
+	s.route("POST "+protocol.DetachPath, false, s.ackDetach)
 }
 func (s *Server) createNode(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var in struct{ Name, Address string }
@@ -196,9 +199,12 @@ func (s *Server) rejoinNode(_ http.ResponseWriter, r *http.Request) (any, error)
 	token := secret(32)
 	err := transaction(s.db, func(tx *sql.Tx) error {
 		var err error
-		n, err = activeNode(tx, r.PathValue("id"))
+		n, err = load[Node](tx, "node", r.PathValue("id"))
 		if err != nil {
 			return err
+		}
+		if n.DetachPending || n.RetiredAt != nil && !n.Detached {
+			return problem(409, "当前机器不能重新接入")
 		}
 		return setJoinToken(tx, n.ID, token)
 	})
@@ -207,6 +213,7 @@ func (s *Server) rejoinNode(_ http.ResponseWriter, r *http.Request) (any, error)
 		result["linux_rejoin_command"] = "./super-ngp/worker rejoin --data-dir ./super-ngp/data --token '" + token + "'"
 		result["windows_rejoin_command"] = "& .\\super-ngp\\worker.exe rejoin --data-dir .\\super-ngp\\data --token '" + token + "'"
 	}
+	result["rejoinOnly"] = n.Detached
 	return result, err
 }
 func (s *Server) joinInfo(r *http.Request, n Node, token string) map[string]any {
@@ -259,6 +266,9 @@ func (s *Server) join(_ http.ResponseWriter, r *http.Request) (any, error) {
 		if err != nil {
 			return err
 		}
+		if n.DetachPending || n.RetiredAt != nil && (!n.Detached || r.URL.Path != protocol.RejoinPath) {
+			return problem(409, "此机器只能从原安装目录重新接入，或已彻底移除")
+		}
 		if n.OS == "" {
 			label, e := load[string](tx, "restore-pending", node)
 			if e == nil {
@@ -273,7 +283,12 @@ func (s *Server) join(_ http.ResponseWriter, r *http.Request) (any, error) {
 			}
 		}
 		n.Hostname, n.OS, n.Arch, n.Version, n.LastSeen = in.Hostname, in.OS, in.Arch, in.Version, time.Now().UTC()
-		n.AppliedRevision, n.AttemptedRevision, n.ApplyError = 0, 0, ""
+		if n.Detached {
+			n.LastSeen = time.Time{} // Rejoining updates credentials; the next sync confirms liveness.
+		} else {
+			n.AppliedRevision, n.AttemptedRevision, n.ApplyError = 0, 0, ""
+		}
+		n.Detached, n.RetiredAt = false, nil
 		n.Capabilities = nil
 		if n.recovering() {
 			n.Recovery.State = "waiting"
@@ -455,7 +470,7 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 		}
 		out, err := s.response(node, in)
 		out.CompactHeartbeat = advertiseCompact
-		if err != nil || out.Snapshot != nil || out.LogQuery != nil || out.Release != nil || out.CertificateJob != nil || fastMetricAck || in.ConfirmOnline {
+		if err != nil || out.Detach || out.Snapshot != nil || out.LogQuery != nil || out.Release != nil || out.CertificateJob != nil || fastMetricAck || in.ConfirmOnline {
 			return out, err
 		}
 		select {
@@ -521,6 +536,13 @@ func (s *Server) response(node string, in protocol.SyncRequest) (protocol.SyncRe
 	if err != nil {
 		return out, err
 	}
+	if n.RetiredAt != nil {
+		return out, problem(401, "机器已退出管理")
+	}
+	if n.DetachPending {
+		out.Detach = true
+		return out, nil
+	}
 	if n.recovering() {
 		return s.recoveryResponse(node, in)
 	}
@@ -564,6 +586,9 @@ func revision(db queryer, node string, rev int64) (protocol.Snapshot, error) {
 	return snap, json.Unmarshal(b, &snap)
 }
 func saveRevision(tx *sql.Tx, n *Node, snap protocol.Snapshot) error {
+	if n.DetachPending {
+		return problem(409, "机器 %s 正在解除管理", n.Name)
+	}
 	if n.recovering() {
 		return problem(409, "Worker %s 正在恢复对账，请先确认恢复配置", n.Name)
 	}

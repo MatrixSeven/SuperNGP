@@ -72,7 +72,7 @@ func Rejoin(ctx context.Context, dir, token, version string) error {
 	}
 	// Preserve fields written by other Worker versions when updating this one credential.
 	for k := range fields {
-		if strings.EqualFold(k, "Token") {
+		if strings.EqualFold(k, "Token") || strings.EqualFold(k, "DetachPending") {
 			delete(fields, k)
 		}
 	}

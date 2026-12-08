@@ -9,7 +9,7 @@ interface HistoryRetention {
   keep: number
 }
 
-function NginxPolicyDialog({
+export function NginxPolicyDialog({
   initial,
   close,
   saved,
@@ -20,7 +20,7 @@ function NginxPolicyDialog({
 }) {
   const [draft, set] = useState(() => ({
     ...initial,
-    workerProcesses: initial.workerProcesses || '1',
+    workerProcesses: initial.workerProcesses || '',
     workerConnections: initial.workerConnections || 1024,
   }))
   return (
@@ -37,12 +37,12 @@ function NginxPolicyDialog({
         Message.success('运行与日志策略已保存，下次发布配置时生效')
       }}
     >
-      <p className="note">保存后作为草稿策略生效，将在下一次配置发布时下发到选中的机器。</p>
+      <p className="note">这是全局草稿。保存后，在下一次配置发布时下发到选中的机器。</p>
       <div className="form-grid">
-        <Field label="Nginx 工作进程数" hint="Linux 可填 auto 或 1–256；Windows 固定为 1。">
+        <Field label="Nginx 工作进程数" hint="留空使用默认值。Linux 可填 auto 或 1–256，Windows 固定为 1。">
           <input
-            required
             pattern="auto|[1-9][0-9]{0,2}"
+            placeholder="auto（Linux 默认）"
             value={draft.workerProcesses}
             onChange={(e) => set({ ...draft, workerProcesses: e.target.value })}
           />
@@ -137,7 +137,7 @@ export default function SystemSettings() {
         >
           <Details
             items={[
-              ['工作进程数 (worker_processes)', data?.policy.workerProcesses || '1'],
+              ['工作进程数 (worker_processes)', data?.policy.workerProcesses || 'auto（Linux 默认）'],
               ['每进程连接数 (worker_connections)', data?.policy.workerConnections || 1024],
               [
                 '访问日志',

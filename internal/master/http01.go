@@ -88,7 +88,7 @@ func matchesIngressDomain(pattern, domain string) bool {
 func challengeIngress(db queryer, c certRecord, nodes []Node) (map[string][]string, error) {
 	registered := map[string]bool{}
 	for _, n := range nodes {
-		registered[n.ID] = n.OS != "" && n.RetiredAt == nil && !n.recovering()
+		registered[n.ID] = n.OS != "" && n.RetiredAt == nil && !n.DetachPending && !n.recovering()
 	}
 	selected := map[string][]string{}
 	add := func(domain, node string) error {

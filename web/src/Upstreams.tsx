@@ -5,6 +5,7 @@ import { ident, request, useResource } from './api'
 import { blankUpstream } from './models'
 import type { Backend, NodeRow, Site, Upstream } from './models'
 import UpstreamForm, { algorithms, backendsFor, scopeLabel, usable } from './upstream-editor'
+import { bindingNodes } from './node-ui'
 import { Chip, ErrorBox, FormDialog, Grid, Heading, LinkButton, Panel, Refresh } from './ui'
 
 function BackendSummary({ rows }: { rows: Backend[] }) {
@@ -248,7 +249,8 @@ export default function Upstreams({ embedded = false }: { embedded?: boolean }) 
         />
       </Panel>
       {editor && (
-        <UpstreamForm initial={editor} nodes={nodes} close={() => setEditor(undefined)} saved={reload} />
+        <UpstreamForm initial={editor} nodes={bindingNodes(data?.nodes || [], [...(editor.nodeIds || []), ...Object.keys(editor.nodeServers || {})])}
+          close={() => setEditor(undefined)} saved={reload} />
       )}
       {deletion.length > 0 && (
         <FormDialog

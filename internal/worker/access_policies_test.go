@@ -46,14 +46,22 @@ func TestRealAccessPolicySitePathAndACME(t *testing.T) {
 			t.Fatal(err)
 		}
 		req.Host = site.Domains[0]
-		res, err := client.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer res.Body.Close()
-		response, err := io.ReadAll(res.Body)
-		if err != nil || res.StatusCode != want || expected != "" && string(response) != expected {
-			t.Fatalf("%s %s got %d %q, want %d %q (%v)", source, path, res.StatusCode, response, want, expected, err)
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			res, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := io.ReadAll(res.Body)
+			res.Body.Close()
+			if err == nil && res.StatusCode == want && (expected == "" || string(response) == expected) {
+				return
+			}
+			// New connections can briefly reach either generation during a reload.
+			if time.Now().After(deadline) {
+				t.Fatalf("%s %s got %d %q, want %d %q (%v)", source, path, res.StatusCode, response, want, expected, err)
+			}
+			time.Sleep(50 * time.Millisecond)
 		}
 	}
 	check("127.0.0.2", "/", 200, "upstream")

@@ -37,7 +37,7 @@ func (s *Server) saveIPAccess(_ http.ResponseWriter, r *http.Request) (any, erro
 				return err
 			}
 			for _, node := range nodes {
-				if node.RetiredAt != nil || node.DesiredRevision == 0 {
+				if node.RetiredAt != nil || node.DetachPending || node.DesiredRevision == 0 {
 					continue
 				}
 				snap, err := revision(tx, node.ID, node.DesiredRevision)

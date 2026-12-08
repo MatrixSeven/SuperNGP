@@ -88,7 +88,7 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
     } catch (err) { setError(message(err)) }
     finally { setBusy(false) }
   }
-  return <Sheet title={'程序版本 · ' + node.name} close={close}>
+  return <Sheet title={'接入程序版本 · ' + node.name} close={close}>
   {tracking ? (
       <>
         <Panel title="任务状态" tools={<><UpgradeStatus node={current} /><Refresh click={() => { live.reload(); saved() }} /></>}>

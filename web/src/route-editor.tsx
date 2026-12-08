@@ -118,7 +118,7 @@ export function RouteEditor({
               >
                 <option value="">选择迁移目标机器</option>
                 {nodes
-                  .filter((n) => !pathIds.includes(n.id))
+                  .filter((n) => n.status !== 'retired' && !n.detachPending && !pathIds.includes(n.id))
                   .map((n) => (
                     <option key={n.id} value={n.id}>
                       {n.name}

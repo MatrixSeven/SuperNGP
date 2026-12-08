@@ -88,7 +88,8 @@ export function RowMenu({ items }: {
 }) {
   if (!items.length) return null
   const danger = items.findIndex((item) => item.danger)
-  return <Dropdown trigger="click" position="br" droplist={<Menu onClickMenuItem={(key) => items[Number(key)]?.run()}>
+  return <Dropdown trigger="click" position="br" triggerProps={{ autoFitPosition: true }}
+    droplist={<Menu className="row-action-menu" onClickMenuItem={(key) => items[Number(key)]?.run()}>
     {items.map((item, index) => (
       <Menu.Item key={String(index)} disabled={item.disabled}
         className={item.danger ? 'danger-text' + (index === danger ? ' menu-danger-start' : '') : undefined}>
@@ -205,6 +206,7 @@ export function FormDialog({
   ok = '保存',
   disabled = false,
   wide = false,
+  danger = false,
   drawer = false,
   embedded = false,
   reset,
@@ -216,6 +218,7 @@ export function FormDialog({
   disabled?: boolean
   ok?: string
   wide?: boolean
+  danger?: boolean
   drawer?: boolean
   embedded?: boolean
   reset?: () => void
@@ -256,7 +259,7 @@ export function FormDialog({
       <Button disabled={busy} onClick={close}>
         取消
       </Button>
-      <Button type="primary" htmlType="submit" form={id} loading={busy} disabled={disabled}>
+      <Button type="primary" status={danger ? 'danger' : undefined} htmlType="submit" form={id} loading={busy} disabled={disabled}>
         {ok}
       </Button>
     </div>

@@ -19,7 +19,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -94,43 +93,6 @@ func testRuntime(t *testing.T) (*Runtime, string) {
 	return r, dir
 }
 
-func TestTLSProbeWaitsForReloadedCertificate(t *testing.T) {
-	const domain = "site.test"
-	old, next := testCert(t, domain), testCert(t, domain)
-	oldPair, err := tls.X509KeyPair([]byte(old.ChainPEM), []byte(old.KeyPEM))
-	if err != nil {
-		t.Fatal(err)
-	}
-	nextPair, err := tls.X509KeyPair([]byte(next.ChainPEM), []byte(next.KeyPEM))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var handshakes atomic.Int32
-	server := httptest.NewUnstartedServer(http.NotFoundHandler())
-	server.TLS = &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-		if handshakes.Add(1) == 1 {
-			return &oldPair, nil
-		}
-		return &nextPair, nil
-	}}
-	server.StartTLS()
-	defer server.Close()
-	port := server.Listener.Addr().(*net.TCPAddr).Port
-	checks, err := tlsExpectations(protocol.Snapshot{
-		Certificates: []protocol.Certificate{next},
-		Sites:        []protocol.Site{{Enabled: true, Domains: []string{domain}, HTTPSPort: port, CertificateID: next.ID}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := probeTLS(checks, localConfig{}); err != nil {
-		t.Fatal(err)
-	}
-	if handshakes.Load() < 2 {
-		t.Fatal("the probe should have retried after seeing the previous certificate")
-	}
-}
-
 func TestRealRuntimePublishRollbackAndColdRecovery(t *testing.T) {
 	r, dir := testRuntime(t)
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { fmt.Fprintf(w, "%s %s", req.URL.Path, req.Host) }))
@@ -158,16 +120,31 @@ func TestRealRuntimePublishRollbackAndColdRecovery(t *testing.T) {
 	if e := r.Apply(s); e != nil {
 		t.Fatal(e)
 	}
-	if code, _, h := getSite(t, port, "site.test", "/app/hello"); code != 308 || !strings.HasPrefix(h.Get("Location"), fmt.Sprintf("https://site.test:%d", s.Sites[0].HTTPSPort)) {
-		t.Fatalf("redirect %d %v", code, h)
+	redirect := fmt.Sprintf("https://site.test:%d", s.Sites[0].HTTPSPort)
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		code, _, h := getSite(t, port, "site.test", "/app/hello")
+		if code == 308 && strings.HasPrefix(h.Get("Location"), redirect) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("redirect %d %v", code, h)
+		}
 	}
+	certificate := s.Certificates[0]
 	s.Revision = 3
-	s.Certificates = []protocol.Certificate{testCert(t, "wrong.test")}
-	if e := r.Apply(s); e == nil || !strings.Contains(e.Error(), "SNI") {
-		t.Fatalf("expected mismatch: %v", e)
+	s.Certificates[0].KeyPEM = testCert(t, "site.test").KeyPEM
+	if e := r.Apply(s); e == nil || !strings.Contains(e.Error(), "private key does not match") {
+		t.Fatalf("a mismatched private key should be rejected before reload: %v", e)
 	}
-	if n, ok := r.actual(); !ok || n != 2 {
-		t.Fatalf("rolled back to %d", n)
+	s.Certificates[0] = certificate
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		n, ok := r.actual()
+		if ok && n == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("rolled back to %d", n)
+		}
 	}
 	if e := r.invoke("entry.conf", "-s", "quit"); e != nil {
 		t.Fatal(e)
@@ -190,13 +167,17 @@ func TestRealRuntimePublishRollbackAndColdRecovery(t *testing.T) {
 	if n, ok := restored.actual(); !ok || n != 2 {
 		t.Fatal("cold recovery failed")
 	}
-	wrong, e := tlsExpectations(s)
-	if e != nil {
-		t.Fatal(e)
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM([]byte(certificate.ChainPEM)) {
+		t.Fatal("could not load the installed site certificate")
 	}
-	if e := probeTLS(wrong, localConfig{}); e == nil {
-		t.Fatal("bad cert was served")
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 3 * time.Second}, "tcp4", fmt.Sprintf("127.0.0.1:%d", s.Sites[0].HTTPSPort), &tls.Config{
+		ServerName: "site.test", RootCAs: pool, MinVersion: tls.VersionTLS12,
+	})
+	if err != nil {
+		t.Fatalf("last confirmed certificate was not restored: %v", err)
 	}
+	conn.Close()
 	blocker, e := net.Listen("tcp4", "127.0.0.1:0")
 	if e != nil {
 		t.Fatal(e)

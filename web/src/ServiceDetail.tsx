@@ -15,8 +15,8 @@ import { useHashRoute } from './router'
 
 export type ServiceDetailTab = 'overview' | 'routes' | 'edit' | 'deploy'
 
-export default function ServiceDetail({ site, sites, nodes, groups, certificates, policies, inspectNode, saved, close }: {
-  site: Site; sites: Site[]; nodes: NodeRow[]; groups: Upstream[]; certificates: Cert[]; policies: AccessPolicy[]
+export default function ServiceDetail({ site, sites, nodes, allNodes = nodes, groups, certificates, policies, inspectNode, saved, close }: {
+  site: Site; sites: Site[]; nodes: NodeRow[]; allNodes?: NodeRow[]; groups: Upstream[]; certificates: Cert[]; policies: AccessPolicy[]
   inspectNode: (id: string) => void; saved: () => void; close: () => void
 }) {
   const { params, setParams } = useHashRoute()
@@ -63,7 +63,7 @@ export default function ServiceDetail({ site, sites, nodes, groups, certificates
       {tab === 'edit' && <>
         <ErrorBox error={editor.error} />
         {editor.loading && !editor.data && <p className="hint">正在读取完整配置…</p>}
-        {editor.data && <SiteForm initial={editor.data} nodes={nodes} upstreams={groups} certs={certificates} policies={policies}
+        {editor.data && <SiteForm initial={editor.data} nodes={allNodes} upstreams={groups} certs={certificates} policies={policies}
           embedded close={() => open('overview')} saved={(record, published) => {
             setDraft(published ? undefined : record)
             refresh()

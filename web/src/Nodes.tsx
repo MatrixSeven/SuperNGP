@@ -5,7 +5,7 @@ import { ago, fmt, ident, request, time, useResource } from './api'
 import { Chip, ErrorBox, Grid, Heading, LinkButton, MeterBar, Panel, Refresh, RowMenu, Segments } from './ui'
 import { JoinCommands } from './JoinCommands'
 import { NodeSheet, type NodeTab as SheetTab } from './NodeSheet'
-import { NodeForm, rejoinNode, RetirementDialog } from './node-dialogs'
+import { NodeForm, rejoinNode, RetirementDialog, type ExitMode } from './node-dialogs'
 import { NodeStatus, rev } from './node-ui'
 import Migrations from './Migrations'
 import Releases, { BatchRollout, newerUpgradeTargets } from './Releases'
@@ -28,7 +28,7 @@ export default function Nodes() {
   const [upgrading, setUpgrading] = useState('')
   const [bulkUpgrade, setBulkUpgrade] = useState(false)
   const [edit, setEdit] = useState<NodeRow | null>()
-  const [retiring, setRetiring] = useState<NodeRow>()
+  const [retiring, setRetiring] = useState<{ node: NodeRow; mode: ExitMode }>()
   const [info, setInfo] = useState<Join>()
   const [joining, setJoining] = useState('')
 
@@ -147,7 +147,7 @@ export default function Nodes() {
                 onChange={(e) => setParams({ scope: e.target.value, status: 'all' })}
               >
                 <option value="active">在用节点</option>
-                <option value="retired">退役记录</option>
+                <option value="retired">退出记录</option>
               </select>
               <input
                 type="search"
@@ -175,10 +175,10 @@ export default function Nodes() {
                       <div className="inline-badges worker-line">
                         <i className={'status-pin ' + (n.status === 'online' ? 'good' : n.status === 'offline' ? 'bad' : n.status === 'pending' ? 'warn' : 'idle')} />
                         <LinkButton onClick={() => open(n)}>{n.name}</LinkButton>
-                        {n.version && <small className="hint mono" title={[n.os, n.arch].join('/')}>{displayVersion(n.version)}</small>}
+                        {n.version && <small className="hint mono" title={'接入程序 · ' + [n.os, n.arch].join('/')}>{displayVersion(n.version)}</small>}
                       </div>
                       <div className="worker-line"><small className="subline mono" title={[n.hostname, n.address].filter(Boolean).join(' · ')}>{[n.hostname, n.address].filter(Boolean).join(' · ') || '—'}</small>
-                        {n.status !== 'retired' && (next && hasUpgradePlatform(n) && !upgradeActive(n)
+                        {n.status !== 'retired' && !n.detachPending && (next && hasUpgradePlatform(n) && !upgradeActive(n)
                           ? <button type="button" className="link-button machine-upgrade-link" onClick={() => setUpgrading(n.id)}>
                               <Chip tone="blue">升级到 {displayVersion(next.version)}</Chip>
                             </button>
@@ -215,33 +215,38 @@ export default function Nodes() {
                   },
                 },
                 {
-                  title: '目标 / 生效', width: '13%',
-                  cell: (n) => <div className="worker-revision">
-                    <span className="mono">{rev(n.desiredRevision)} / {rev(n.appliedRevision)}</span>
-                    <div title={n.applyError || undefined}>
-                      {n.applyError ? <Chip tone="bad">失败</Chip>
-                        : n.desiredRevision !== n.appliedRevision ? <Chip tone="warn">待生效</Chip>
-                        : n.appliedRevision ? <Chip tone="good">已同步</Chip> : <Chip>未发布</Chip>}
-                    </div>
+                  title: 'Nginx 配置版本', width: '13%',
+                  cell: (n) => <div className="worker-revision" title={n.applyError || undefined}>
+                    {n.appliedRevision > 0 && <Chip tone="good">{rev(n.appliedRevision)} 已生效</Chip>}
+                    {n.desiredRevision !== n.appliedRevision || !!n.applyError
+                      ? <small className={'subline' + (n.applyError ? ' danger-text' : '')}>
+                          发布 {rev(n.desiredRevision)} · {n.applyError ? '失败' : '待生效'}
+                        </small>
+                      : !n.appliedRevision ? <Chip>未发布</Chip> : null}
                   </div>,
                 },
                 {
                   title: '操作', width: 152,
                   cell: (n) => {
-                    if (n.status === 'retired') return <LinkButton onClick={() => open(n, 'history')}>查看历史</LinkButton>
+                    if (n.status === 'retired') return <div className="row-actions">
+                      {n.detached && <Button type="text" size="mini" loading={joining === n.id} onClick={() => void join(n)}>重新接入</Button>}
+                      <LinkButton onClick={() => open(n, 'history')}>配置历史</LinkButton>
+                      {n.detached && <RowMenu items={[{ label: '彻底移除…', danger: true, run: () => setRetiring({ node: n, mode: 'remove' }) }]} />}
+                    </div>
+                    if (n.detachPending) return <LinkButton onClick={() => open(n)}>查看详情</LinkButton>
                     const pending = n.status === 'pending', offline = n.status === 'offline'
                     const recovering = nodeRecovering(n)
                     const problem = !!n.applyError || n.desiredRevision !== n.appliedRevision
-                    const next = availableUpgrade(catalog.data || [], n)
                     const candidates = (catalog.data || []).filter((r) => matchesWorker(r, n))
                     const hasOther = candidates.some((r) => normalizeVersion(r.version) !== normalizeVersion(n.version))
                     const upgrade = hasUpgradePlatform(n) && (hasOther || upgradeActive(n))
-                      ? [{ label: upgradeActive(n) ? '跟踪升级' : next ? '升级到 ' + displayVersion(next.version) : '切换版本 / 回退', run: () => setUpgrading(n.id) }]
+                      ? [{ label: upgradeActive(n) ? '查看程序升级' : '接入程序版本', run: () => setUpgrading(n.id) }]
                       : []
-                    const history = { label: '查看版本历史', run: () => open(n, 'history') }
+                    const history = { label: 'Nginx 配置历史', run: () => open(n, 'history') }
                     const migration = { label: '机器迁移', run: () => navigate('nodes', { tab: 'migrations', source: n.id }) }
-                    const rejoin = { label: '重新生成接入命令', danger: true, run: () => void join(n) }
-                    const retire = { label: '退役检查', danger: true, run: () => setRetiring(n) }
+                    const rejoin = { label: '重新生成接入命令', run: () => void join(n) }
+                    const remove = { label: '彻底移除…', danger: true, run: () => setRetiring({ node: n, mode: 'remove' }) }
+                    const detach = { label: '解除管理…', danger: true, run: () => setRetiring({ node: n, mode: 'detach' }) }
                     return <div className="row-actions">
                       {pending || offline ? <><Button type="text" size="mini" loading={joining === n.id} onClick={() => void join(n)}>
                         {pending ? '接入命令' : '重新接入'}</Button>
@@ -252,13 +257,13 @@ export default function Nodes() {
                         <a className="link-button" href={routeURL('logs', { node: n.id })}>日志</a>
                       </>}
                       <RowMenu items={pending
-                        ? [{ label: '查看详情', run: () => open(n) }, rejoin, retire]
+                        ? [{ label: '查看详情', run: () => open(n) }, remove]
                         : [
                           ...(offline ? [{ label: '查看配置与发布', run: () => open(n, 'publish') }, history] : []),
                           ...upgrade, migration,
-                          ...(!offline ? [{ label: '编辑', run: () => setEdit(n) },
-                            { label: '强制重应用', disabled: recovering || !n.desiredRevision, run: () => open(n, 'danger', 'reapply') }] : []),
-                          ...(offline ? [] : [rejoin]), retire,
+                          ...(!offline ? [{ label: '编辑机器', run: () => setEdit(n) },
+                            ...(n.desiredRevision ? [{ label: '重应用已发布配置', disabled: recovering, run: () => open(n, 'danger', 'reapply') }] : []), rejoin] : []),
+                          detach, remove,
                         ]} />
                     </div>
                   },
@@ -275,8 +280,8 @@ export default function Nodes() {
           joined={setInfo}
         />
       )}
-      {retiring && <RetirementDialog node={retiring} close={() => setRetiring(undefined)} saved={() => { setRetiring(undefined); reload() }} />}
-      {info && <JoinCommands info={info} close={() => setInfo(undefined)} />}
+      {retiring && <RetirementDialog {...retiring} close={() => setRetiring(undefined)} saved={() => { setRetiring(undefined); reload() }} />}
+      {info && <JoinCommands info={info} defaultOS={data?.find((node) => node.id === info.id)?.os} close={() => setInfo(undefined)} />}
       {bulkUpgrade && <BatchRollout targets={upgradeTargets} preselect
         close={() => setBulkUpgrade(false)} saved={reload} />}
       {upgradeNode && (

@@ -250,14 +250,14 @@ export default function Services() {
         </>
       ) : <PublishCenter nodes={nodes} services={services} inspect={(id) => openNode(id, 'publish')} publish={startPublish} />}
 
-      {site && <SiteForm initial={site} nodes={nodes} upstreams={upstreams} certs={certificates}
+      {site && <SiteForm initial={site} nodes={workerState.data || []} upstreams={upstreams} certs={certificates}
         policies={data?.policies || []} close={() => setSite(undefined)} saved={(record, published) => {
           setSite(undefined); refresh()
           if (published) openSite(record, 'deploy')
           else setNewDraft(record)
         }} />}
       {current && <ServiceDetail key={current.id + ':' + (params.get('certificateAction') || '') + ':' + (params.get('serviceAction') || '')}
-        site={current} sites={services} nodes={nodes} groups={upstreams} certificates={certificates}
+        site={current} sites={services} nodes={nodes} allNodes={workerState.data || []} groups={upstreams} certificates={certificates}
         policies={data?.policies || []} inspectNode={openNode} saved={refresh}
         close={() => setParams({ site: undefined, serviceTab: undefined, certificateAction: undefined, serviceAction: undefined })} />}
       {focusedCert && (

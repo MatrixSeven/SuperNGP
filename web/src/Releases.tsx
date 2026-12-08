@@ -160,7 +160,7 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
             {upgradeActive(node) ? <LinkButton onClick={() => open(true)}>跟踪升级</LinkButton>
               : next && <Button type="primary" size="mini" onClick={() => open(false)}>升级到 {displayVersion(next.version)}</Button>}
             <RowMenu items={[
-              ...(!upgradeActive(node) && canSwitch ? [{ label: '切换版本 / 回退', run: () => open(false) }] : []),
+              ...(!upgradeActive(node) && canSwitch ? [{ label: '切换接入程序版本', run: () => open(false) }] : []),
               ...(!upgradeActive(node) && node.expectedVersion ? [{ label: '查看回报', run: () => open(true) }] : []),
             ]} />
           </div>

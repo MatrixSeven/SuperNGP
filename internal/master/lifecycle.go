@@ -88,12 +88,16 @@ func (s *Server) lifecycleRoutes() {
 		return res, err
 	})
 	s.route("POST /api/nodes/{id}/retire", true, s.retireNode)
+	s.route("POST /api/nodes/{id}/detach", true, s.detachNode)
 	s.route("PUT /api/certificates/{id}/ingress", true, s.editCertificateIngress)
 }
 func activeNode(db queryer, id string) (Node, error) {
 	n, e := load[Node](db, "node", id)
 	if e == nil && n.RetiredAt != nil {
 		return n, problem(409, "Worker %s 已退役", n.Name)
+	}
+	if e == nil && n.DetachPending {
+		return n, problem(409, "机器 %s 正在解除管理", n.Name)
 	}
 	return n, e
 }
@@ -388,7 +392,7 @@ func (s *Server) unpublishService(_ http.ResponseWriter, r *http.Request) (any, 
 			return e
 		}
 		for _, n := range nodes {
-			if n.RetiredAt != nil {
+			if n.RetiredAt != nil || n.DetachPending {
 				continue
 			}
 			d, a, e := revisionsForNode(tx, n)
@@ -430,10 +434,13 @@ func (s *Server) unpublishService(_ http.ResponseWriter, r *http.Request) (any, 
 	return map[string]any{"revisions": changes}, err
 }
 func retirementStatus(db queryer, n Node) (retirement, error) {
-	res := retirement{NodeID: n.ID, Retired: n.RetiredAt != nil, Blockers: []string{}}
+	res := retirement{NodeID: n.ID, Retired: n.RetiredAt != nil && !n.Detached, Blockers: []string{}}
 	if res.Retired {
 		res.CanRetire = true
 		return res, nil
+	}
+	if n.DetachPending {
+		res.Blockers = append(res.Blockers, "请先等待机器解除管理完成")
 	}
 	if n.recovering() {
 		res.Blockers = append(res.Blockers, "Worker 正在恢复对账，实际运行配置尚未确认")
@@ -452,23 +459,25 @@ func retirementStatus(db queryer, n Node) (retirement, error) {
 			}
 		}
 	}
-	d, a, e := revisionsForNode(db, n)
-	if e != nil {
-		return res, e
-	}
-	if len(d.Sites) > 0 || len(a.Sites) > 0 {
-		res.Blockers = append(res.Blockers, "节点目标配置或已生效配置仍在承载站点，请先下线或迁移并确认生效")
-	}
-	if len(d.Challenges) > 0 || len(a.Challenges) > 0 {
-		res.Blockers = append(res.Blockers, "节点仍在提供 HTTP-01 验证配置，请等待清理生效")
-	}
-	if len(d.Sites)+len(a.Sites)+len(d.Challenges)+len(a.Challenges) == 0 {
-		pending, e := outstandingRevision(db, n, "")
+	if !n.Detached {
+		d, a, e := revisionsForNode(db, n)
 		if e != nil {
 			return res, e
 		}
-		if pending {
-			res.Blockers = append(res.Blockers, "Worker 尚未确认历史下发的站点或验证配置已移除")
+		if len(d.Sites) > 0 || len(a.Sites) > 0 {
+			res.Blockers = append(res.Blockers, "节点目标配置或已生效配置仍在承载站点，请先下线或迁移并确认生效")
+		}
+		if len(d.Challenges) > 0 || len(a.Challenges) > 0 {
+			res.Blockers = append(res.Blockers, "节点仍在提供 HTTP-01 验证配置，请等待清理生效")
+		}
+		if len(d.Sites)+len(a.Sites)+len(d.Challenges)+len(a.Challenges) == 0 {
+			pending, e := outstandingRevision(db, n, "")
+			if e != nil {
+				return res, e
+			}
+			if pending {
+				res.Blockers = append(res.Blockers, "Worker 尚未确认历史下发的站点或验证配置已移除")
+			}
 		}
 	}
 	ups, e := list[protocol.Upstream](db, "upstream")
@@ -499,36 +508,51 @@ func retirementStatus(db queryer, n Node) (retirement, error) {
 			res.Blockers = append(res.Blockers, "调整证书 "+c.Name+" 的 HTTP-01 入口 Worker")
 		}
 	}
+	jobs, e := activeNodeCertificateJobs(db, n.ID)
+	for _, id := range jobs {
+		res.Blockers = append(res.Blockers, "请等待 HTTP-01 签发任务 "+id+" 完成")
+	}
+	res.CanRetire = len(res.Blockers) == 0
+	return res, e
+}
+
+func activeNodeCertificateJobs(db queryer, id string) ([]string, error) {
+	var ids []string
 	rows, e := db.Query("SELECT worker,body FROM http01_jobs WHERE status='active'")
 	if e != nil {
-		return res, e
+		return nil, e
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var signer string
 		var raw []byte
 		if e = rows.Scan(&signer, &raw); e != nil {
-			return res, e
+			return nil, e
 		}
 		var job http01Job
 		if e = json.Unmarshal(raw, &job); e != nil {
-			return res, e
+			return nil, e
 		}
-		involved := signer == n.ID
+		involved := signer == id
 		for _, ids := range job.Ingress {
-			if slices.Contains(ids, n.ID) {
+			if slices.Contains(ids, id) {
 				involved = true
 				break
 			}
 		}
 		if involved {
-			res.Blockers = append(res.Blockers, "请等待 HTTP-01 签发任务 "+job.ID+" 完成")
+			ids = append(ids, job.ID)
 		}
 	}
-	res.CanRetire = len(res.Blockers) == 0
-	return res, rows.Err()
+	return ids, rows.Err()
 }
 func (s *Server) retireNode(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var in struct{ LocalUninstalled bool }
+	if r.ContentLength != 0 {
+		if err := read(r, &in); err != nil {
+			return nil, err
+		}
+	}
 	var n Node
 	e := transaction(s.db, func(tx *sql.Tx) error {
 		var err error
@@ -536,8 +560,11 @@ func (s *Server) retireNode(_ http.ResponseWriter, r *http.Request) (any, error)
 		if err != nil {
 			return err
 		}
-		if n.RetiredAt != nil {
+		if n.RetiredAt != nil && !n.Detached {
 			return nil
+		}
+		if n.Detached && !in.LocalUninstalled {
+			return problem(409, "请先在已解除管理的机器上完成本机卸载")
 		}
 		res, e := retirementStatus(tx, n)
 		if e != nil {
@@ -551,6 +578,7 @@ func (s *Server) retireNode(_ http.ResponseWriter, r *http.Request) (any, error)
 		}
 		at := time.Now().UTC()
 		n.RetiredAt = &at
+		n.Detached = false
 		n.Status = "retired"
 		return put(tx, "node", n.ID, n)
 	})

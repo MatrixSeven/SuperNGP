@@ -4,7 +4,7 @@ import { IconPlus } from '@arco-design/web-react/icon'
 import { ident, message, request } from './api'
 import { Field, FormDialog, LinkButton, Segments } from './ui'
 import type { AccessPolicy, Cert, NodeRow, Site, Upstream } from './models'
-import { NodeChecks } from './node-ui'
+import { bindingNodes, NodeChecks } from './node-ui'
 import { usable } from './upstream-editor'
 import { RouteEditor } from './route-editor'
 import { PolicySelect } from './AccessPolicies'
@@ -38,6 +38,7 @@ export default function SiteForm({
     setSite((p) => ({ ...p, [key]: v }))
   }
   const targets = site.nodeIds || []
+  const options = bindingNodes(nodes, [...targets, ...site.routes.flatMap((route) => Object.keys(route.staticPaths || {}))])
   const custom = !!(site.localIngress || site.managedIngress)
   const needs = [
     ...(site.localIngress ? ['local-ingress-profile'] : []),
@@ -144,7 +145,7 @@ export default function SiteForm({
           <h3>2. 目标机器（可多选）</h3>
           <small className="hint">已选 {targets.length} 台</small>
         </div>
-        <NodeChecks nodes={nodes} value={targets} change={(v) => field('nodeIds', v)} />
+        <NodeChecks nodes={options} value={targets} change={(v) => field('nodeIds', v)} />
       </section>
 
       <section className="form-section">
@@ -203,7 +204,7 @@ export default function SiteForm({
             key={i}
             route={r}
             targetIds={targets}
-            nodes={nodes}
+            nodes={options}
             upstreams={upstreams}
             policies={policies}
             change={(v) =>
