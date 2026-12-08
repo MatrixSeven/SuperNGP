@@ -33,7 +33,7 @@ const pages = [
   { id: 'logs', name: '日志中心', icon: IconCodeBlock, view: Logs, group: '总览与观测' },
   { id: 'services', name: '流量与入口', icon: IconBranch, view: Services, group: '流量与证书' },
   { id: 'certificates', name: '证书与安全', icon: IconSafe, view: Certificates, group: '流量与证书' },
-  { id: 'nodes', name: '机器与 Worker', icon: IconDesktop, view: Nodes, group: '节点与运维' },
+  { id: 'nodes', name: '机器管理', icon: IconDesktop, view: Nodes, group: '节点与运维' },
   { id: 'alerts', name: '告警中心', icon: IconNotification, view: Settings, group: '告警与系统' },
   { id: 'system', name: '系统设置', icon: IconSettings, view: SystemSettings, group: '告警与系统' },
 ]

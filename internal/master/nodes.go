@@ -41,6 +41,21 @@ type Node struct {
 	Metrics           *protocol.Metrics         `json:"metrics,omitempty"`
 }
 
+func machineID(n Node) string {
+	for _, value := range []string{n.Hostname, n.Address} {
+		name := strings.TrimSuffix(strings.TrimSpace(value), ".")
+		switch strings.ToLower(name) {
+		case "", "localhost", "localhost.localdomain", "localhost6", "localhost6.localdomain6":
+			continue
+		}
+		ip := net.ParseIP(name)
+		if ip == nil || (!ip.IsLoopback() && !ip.IsUnspecified()) {
+			return name
+		}
+	}
+	return n.ID
+}
+
 func nodeStatus(n Node) Node {
 	if n.RetiredAt != nil {
 		n.Status = "retired"
@@ -78,8 +93,8 @@ func (s *Server) nodeRoutes() {
 		for i := range ns {
 			ns[i] = nodeStatus(ns[i])
 		}
-		switch r.URL.Query().Get("view") {
-		case "status":
+		view := r.URL.Query().Get("view")
+		if view == "status" {
 			type publishStatus struct {
 				Failed  int `json:"failed"`
 				Syncing int `json:"syncing"`
@@ -96,17 +111,17 @@ func (s *Server) nodeRoutes() {
 				}
 			}
 			return conditionalJSON(w, r, summary)
-		case "summary":
-			for i := range ns {
-				if ns[i].Metrics != nil {
-					ns[i].Metrics.Sites = nil
-					ns[i].Metrics.Hosts = nil
+		}
+		if view == "summary" {
+			for _, node := range ns {
+				if node.Metrics != nil {
+					node.Metrics.Sites = nil
+					node.Metrics.Hosts = nil
 				}
 			}
 			return conditionalJSON(w, r, ns)
-		default:
-			return ns, nil
 		}
+		return ns, nil
 	})
 	s.conditionalRoute("GET /api/nodes/{id}", func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		node, err := load[Node](s.db, "node", r.PathValue("id"))
@@ -120,6 +135,7 @@ func (s *Server) nodeRoutes() {
 	s.route("PUT /api/nodes/{id}", true, s.editNode)
 	s.route("POST /api/nodes/{id}/rejoin", true, s.rejoinNode)
 	s.route("GET /api/bootstrap/{os}/{arch}", false, s.bootstrapWorker)
+	s.route("GET /api/bootstrap/linux.sh", false, s.bootstrapLinuxScript)
 	s.route("GET /api/bootstrap/nginx/{package}", false, s.bootstrapNginx)
 	s.route("POST "+protocol.JoinPath, false, s.join)
 	s.route("POST "+protocol.RejoinPath, false, s.join)
@@ -190,11 +206,13 @@ func (s *Server) joinInfo(r *http.Request, n Node, token string) map[string]any 
 	base := s.baseURL(r)
 	return map[string]any{
 		"id": n.ID, "name": n.Name, "token": token, "expiresInHours": 24,
-		"nginx_packages":             s.availableNginxPackages(),
-		"linux_command":              makeLinuxBootstrap(base, n.ID, token, "service"),
-		"windows_command":            makeWindowsBootstrap(base, n.ID, token, "service"),
-		"linux_foreground_command":   makeLinuxBootstrap(base, n.ID, token, "foreground"),
-		"windows_foreground_command": makeWindowsBootstrap(base, n.ID, token, "foreground"),
+		"nginx_packages":                 s.availableNginxPackages(),
+		"linux_command":                  makeLinuxBootstrap(base, n.ID, n.Name, token, "service"),
+		"linux_quick_command":            makeLinuxQuickCommand(base, token, "service"),
+		"windows_command":                makeWindowsBootstrap(base, n.ID, token, "service"),
+		"linux_foreground_command":       makeLinuxBootstrap(base, n.ID, n.Name, token, "foreground"),
+		"linux_foreground_quick_command": makeLinuxQuickCommand(base, token, "foreground"),
+		"windows_foreground_command":     makeWindowsBootstrap(base, n.ID, token, "foreground"),
 	}
 }
 func (s *Server) join(_ http.ResponseWriter, r *http.Request) (any, error) {

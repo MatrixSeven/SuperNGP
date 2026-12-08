@@ -149,7 +149,7 @@ export default function ServiceDeployments({
           items={[
             ['配置状态', data ? (data.enabled ? '已启用' : '已停用') : '—'],
             [
-              '分配的 Worker',
+              '分配的 机器',
               data
                 ? rows
                     .filter((r) => r.assigned)
@@ -180,7 +180,7 @@ export default function ServiceDeployments({
           empty={loading ? '正在读取部署状态' : '暂无分配或运行此服务的节点'}
           columns={[
             {
-              title: 'Worker',
+              title: '机器',
               cell: (r) => (
                 <>
                   <LinkButton onClick={() => setExpanded(r.nodeId)}>{r.nodeName}</LinkButton>

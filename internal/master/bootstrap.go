@@ -13,16 +13,40 @@ import (
 
 // Downloads validate the short-lived enrollment token without consuming it.
 func (s *Server) authorizeBootstrap(r *http.Request) error {
+	_, _, err := s.bootstrapIdentity(r)
+	return err
+}
+
+func (s *Server) bootstrapIdentity(r *http.Request) (string, string, error) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || len(token) != 43 {
-		return problem(401, "接入凭据无效")
+		return "", "", problem(401, "接入凭据无效")
 	}
-	var valid int
-	err := s.db.QueryRow("SELECT 1 FROM auth WHERE join_hash=? AND expires>unixepoch()", hash(token)).Scan(&valid)
+	var machine string
+	err := s.db.QueryRow("SELECT worker FROM auth WHERE join_hash=? AND expires>unixepoch()", hash(token)).Scan(&machine)
 	if errors.Is(err, sql.ErrNoRows) {
-		return problem(401, "接入凭据无效或已使用")
+		return "", "", problem(401, "接入凭据无效或已使用")
 	}
-	return err
+	return machine, token, err
+}
+
+func (s *Server) bootstrapLinuxScript(w http.ResponseWriter, r *http.Request) (any, error) {
+	machine, token, err := s.bootstrapIdentity(r)
+	if err != nil {
+		return nil, err
+	}
+	mode := r.URL.Query().Get("mode")
+	if mode != "service" && mode != "foreground" {
+		return nil, problem(400, "无效的接入方式")
+	}
+	node, err := activeNode(s.db, machine)
+	if err != nil {
+		return nil, err
+	}
+	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
+	w.Header().Set("Content-Disposition", "attachment; filename=super-ngp.sh")
+	_, _ = w.Write([]byte(makeLinuxBootstrap(s.baseURL(r), node.ID, node.Name, token, mode)))
+	return nil, nil
 }
 
 func workerArtifactName(platform, arch string) string {
@@ -42,20 +66,24 @@ func (s *Server) bootstrapWorker(w http.ResponseWriter, r *http.Request) (any, e
 		return nil, problem(404, "未知平台")
 	}
 	name := workerArtifactName(platform, arch)
-	path := filepath.Join(s.opts.ArtifactsDir, name)
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		releases, e := list[protocol.Release](s.db, "release")
-		if e != nil {
-			return nil, e
-		}
-		for i := len(releases) - 1; i >= 0; i-- {
-			rel := releases[i]
-			if rel.OS == platform && rel.Arch == arch {
-				f, err = os.Open(filepath.Join(s.opts.DataDir, "releases", rel.ID))
+	releases, err := list[protocol.Release](s.db, "release")
+	if err != nil {
+		return nil, err
+	}
+	var f *os.File
+	for _, release := range releaseCatalog(releases) {
+		if release.OS == platform && release.Arch == arch {
+			f, err = os.Open(filepath.Join(s.opts.DataDir, "releases", release.ID))
+			if err == nil {
 				break
 			}
+			if !errors.Is(err, os.ErrNotExist) {
+				return nil, err
+			}
 		}
+	}
+	if f == nil {
+		f, err = os.Open(filepath.Join(s.opts.ArtifactsDir, name))
 	}
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, problem(404, "此平台未安装 Worker 包，请先上传发布包或配置 artifacts-dir")

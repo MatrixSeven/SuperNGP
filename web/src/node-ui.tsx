@@ -77,7 +77,7 @@ export function NodeChecks({
           </label>
         ))
       ) : (
-        <small className="hint">尚未登记 Worker</small>
+        <small className="hint">尚未接入机器</small>
       )}
     </div>
   )
@@ -97,7 +97,7 @@ export function NodeForm({
     [address, setAddress] = useState(node?.address || '')
   return (
     <FormDialog
-      title={node ? '编辑节点' : '登记 Worker'}
+      title={node ? '编辑节点' : '接入机器'}
       close={close}
       ok={node ? '保存' : '生成接入命令'}
       submit={async () => {
@@ -108,7 +108,7 @@ export function NodeForm({
         if (!node) joined(res)
       }}
     >
-      <Field label="节点名称">
+      <Field label="机器名称">
         <input
           required
           maxLength={128}
@@ -117,7 +117,7 @@ export function NodeForm({
           placeholder="例如 北京入口节点"
         />
       </Field>
-      <Field label="节点地址" hint="填写 Master 可访问的 IP 或主机名，供 TLS 探测与迁移验证使用。">
+      <Field label="机器地址" hint="填写 Master 可访问的 IP 或主机名，供 TLS 探测与迁移验证使用。">
         <input
           value={address}
           onChange={(e) => setAddress(e.target.value)}
@@ -145,7 +145,7 @@ export function PublishDialog({
       close={close}
       ok="创建发布版本"
       submit={async () => {
-        if (!ids.length) throw Error('请选择至少一个 Worker')
+        if (!ids.length) throw Error('请选择至少一个 机器')
         await request('/publish', 'POST', { nodeIds: ids })
         saved()
         close()
@@ -153,9 +153,9 @@ export function PublishDialog({
       }}
     >
       <p className="hint">
-        发布将包含选中节点的所有配置草稿。Worker 收到新版本后先校验配置，再启动或重载 Nginx。
+        发布将包含选中节点的所有配置草稿。机器 收到新版本后先校验配置，再启动或重载 Nginx。
       </p>
-      <h3>目标 Worker</h3>
+      <h3>目标 机器</h3>
       <NodeChecks nodes={nodes} value={ids} change={setIds} />
     </FormDialog>
   )
@@ -190,10 +190,10 @@ function RetirementDialog({
       submit={async () => {
         await request(path + '/retire', 'POST', {})
         saved()
-        Message.success('Worker 已退役，可在退役记录中查看')
+        Message.success('机器 已退役，可在退役记录中查看')
       }}
     >
-      <p>退役后将撤销此 Worker 的接入身份，并保留节点和版本历史。请先在机器上停止 Worker 进程。</p>
+      <p>退役后将撤销此 机器 的接入身份，并保留节点和版本历史。请先在机器上停止 接入进程。</p>
       <ErrorBox error={error} />
       {data?.blockers?.length ? (
         <div className="note">
@@ -279,12 +279,12 @@ export function NodeSheet({
 
       {tab === 'overview' && (
         <>
-          <Panel title="Worker 详情" tools={
+          <Panel title="机器 详情" tools={
             <>
               <NodeStatus node={node} />
               {hasUpgradePlatform(node) && !recovering && (
                 <Button size="small" onClick={() => setUpgrading(true)}>
-                  {upgradeActive(node) ? '跟踪升级' : '升级此 Worker'}
+                  {upgradeActive(node) ? '跟踪升级' : '升级此 机器'}
                 </Button>
               )}
             </>
@@ -297,11 +297,11 @@ export function NodeSheet({
                 ['最近心跳', time(node.lastSeen)],
                 ...(retired ? [['退役时间', time(node.retiredAt)] as [string, string]] : []),
                 [
-                  'Worker / Nginx',
+                  '接入程序 / Nginx',
                   [node.version, node.nginxVersion].filter(Boolean).join(' / ') || '—',
                 ],
                 [
-                  'Worker 能力',
+                  '接入能力',
                   node.capabilities?.length
                     ? node.capabilities
                         .map(
@@ -324,7 +324,7 @@ export function NodeSheet({
                             })[c] || c,
                         )
                         .join('、')
-                    : '尚未上报，使用新功能前请升级 Worker',
+                    : '尚未上报，使用新功能前请升级 机器',
                 ],
                 ['目标版本 / 已生效版本', <Revisions node={node} />],
                 ['最后尝试', rev(node.attemptedRevision)],
@@ -362,7 +362,7 @@ export function NodeSheet({
                   查看节点日志
                 </a>
                 <a className="link-button" href={'#nodes?tab=migrations&source=' + ident(node.id)}>
-                  从此节点迁移
+                  从此机器迁移
                 </a>
               </div>
             )}
@@ -486,7 +486,7 @@ export function NodeSheet({
           <Panel title="节点退役（不可逆）">
             <div className="stack">
               <p className="hint">
-                退役将撤销该 Worker 的连接凭据并移入退役记录，执行前会检查是否仍有服务或签发任务绑定。
+                退役将撤销该 机器 的连接凭据并移入退役记录，执行前会检查是否仍有服务或签发任务绑定。
               </p>
               <div>
                 <Button status="danger" onClick={() => setRetire(true)}>
@@ -514,7 +514,7 @@ export function NodeSheet({
           }}
         >
           <p>
-            将已发布版本 {rev(node.desiredRevision)} 的内容重新下发到 {node.name}。Worker
+            将已发布版本 {rev(node.desiredRevision)} 的内容重新下发到 {node.name}。机器
             会生成配置，运行 nginx -t 并重载。以生效回执确认结果。
           </p>
         </FormDialog>
@@ -562,7 +562,7 @@ export function NodeSheet({
             setRejoin(false)
           }}
         >
-          <p>之前尚未使用的接入令牌将失效。新 Worker 使用命令接入后将接管此节点身份。</p>
+          <p>之前尚未使用的接入令牌将失效。新 机器 使用命令接入后将接管此节点身份。</p>
         </FormDialog>
       )}
       {join && <JoinCommands info={join} defaultOS={node.os} close={() => setJoin(undefined)} />}

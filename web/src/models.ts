@@ -165,6 +165,8 @@ export interface Join {
   id: string
   name: string
   linux_command: string
+  linux_quick_command?: string
+  linux_foreground_quick_command?: string
   windows_command: string
   nginx_packages?: string[]
   linux_foreground_command?: string

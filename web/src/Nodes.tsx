@@ -25,8 +25,7 @@ function resolveNodeTab(): NodeTab {
 
 export default function Nodes() {
   const [tab, setTab] = useState<NodeTab>(resolveNodeTab)
-  const [view, setView] = useState<'worker' | 'machine'>('worker'),
-    [scope, setScope] = useState<'active' | 'retired'>('active'),
+  const [scope, setScope] = useState<'active' | 'retired'>('active'),
     [statusFilter, setStatusFilter] = useState<StatusFilter>('all'),
     [search, setSearch] = useState(''),
     [focus, setFocus] = useState(() => new URLSearchParams(location.hash.split('?')[1]).get('focus') || ''),
@@ -83,24 +82,18 @@ export default function Nodes() {
     )
 
   const upgradeNode = data?.nodes.find((n) => n.id === upgrading)
-  const focused = data?.nodes.find((n) => n.id === focus),
-    groups = Object.values(
-      nodes.reduce<Record<string, NodeRow[]>>((o, n) => {
-        ;(o[n.hostname || n.address || n.id] ??= []).push(n)
-        return o
-      }, {}),
-    )
+  const focused = data?.nodes.find((n) => n.id === focus)
 
   return (
     <>
       <Heading
-        title="机器与 Worker"
-        description="统一管理受管节点接入、运行状态、跨节点服务迁移与 Worker 版本升级。"
+        title="机器管理"
+        description="统一管理受管节点接入、运行状态、跨节点服务迁移与 机器 版本升级。"
       >
         {tab === 'list' && <Refresh click={reload} loading={loading} />}
         {tab === 'list' && (
           <Button type="primary" icon={<IconPlus />} onClick={() => setEdit(null)}>
-            登记 Worker
+            接入机器
           </Button>
         )}
       </Heading>
@@ -110,8 +103,8 @@ export default function Nodes() {
           value={tab}
           onChange={setTab}
           items={[
-            ['list', '节点清单'],
-            ['migrations', '节点迁移'],
+            ['list', '机器清单'],
+            ['migrations', '机器迁移'],
             ['releases', '版本与升级'],
           ]}
         />
@@ -122,20 +115,7 @@ export default function Nodes() {
       ) : tab === 'releases' ? (
         <Releases embedded />
       ) : (
-        <Panel
-          title="节点清单"
-          tools={
-            <Segments
-              value={view}
-              onChange={setView}
-              items={[
-                ['worker', '按 Worker'],
-                ['machine', '按机器'],
-              ]}
-            />
-          }
-          flush
-        >
+        <Panel title="机器清单" flush>
           <div className="panel-toolbar">
             {scope === 'active' && (
               <div className="filter-pills" role="group" aria-label="状态筛选">
@@ -182,15 +162,14 @@ export default function Nodes() {
               />
             </div>
           </div>
-          {view === 'worker' ? (
             <Grid
               rows={nodes}
               className="worker-inventory"
               rowKey={(n) => n.id}
-              empty="尚无匹配的 Worker"
+              empty="尚无匹配的 机器"
               columns={[
                 {
-                  title: 'Worker / 主机',
+                  title: '机器 / 主机名',
                   cell: (n) => (
                     <>
                       <div className="inline-badges worker-line">
@@ -263,57 +242,6 @@ export default function Nodes() {
                 },
               ]}
             />
-          ) : (
-            <Grid
-              rows={groups}
-              rowKey={(g) => g[0].id}
-              empty="暂无受管机器"
-              columns={[
-                { title: '主机', cell: (g) => g[0].hostname || g[0].address || g[0].name },
-                {
-                  title: '地址',
-                  cell: (g) => (
-                    <span className="mono">
-                      {[...new Set(g.map((n) => n.address).filter(Boolean))].join('、') || '—'}
-                    </span>
-                  ),
-                },
-                {
-                  title: '在线 / 总数',
-                  cell: (g) => g.filter((n) => n.status === 'online').length + ' / ' + g.length,
-                },
-                {
-                  title: '资源水位',
-                  cell: (g) => {
-                    const newest = g.flatMap((n) => freshMetrics(n) || []).sort((a, b) => Date.parse(b.time) - Date.parse(a.time))[0]
-                    return <div className="meter-pair" title={time(newest?.time)}>
-                      <MeterBar label="CPU" value={newest?.cpuPercent} />
-                      <MeterBar label="MEM" value={newest?.memoryPercent} />
-                    </div>
-                  },
-                },
-                {
-                  title: '实时负载',
-                  cell: (g) => {
-                    const rates = g.filter((node) => freshMetrics(node) && node.requestsPerSecond != null)
-                    return <strong className="mono">{fmt(rates.length ? rates.reduce((sum, node) => sum + node.requestsPerSecond!, 0) : undefined, 2)} QPS</strong>
-                  },
-                },
-                {
-                  title: 'Worker',
-                  cell: (g) => (
-                    <div className="actions">
-                      {g.map((n) => (
-                        <LinkButton key={n.id} onClick={() => setFocus(n.id)}>
-                          {n.name}
-                        </LinkButton>
-                      ))}
-                    </div>
-                  ),
-                },
-              ]}
-            />
-          )}
         </Panel>
       )}
       {edit !== undefined && (

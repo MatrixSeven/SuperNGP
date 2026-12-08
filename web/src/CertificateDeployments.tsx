@@ -51,7 +51,7 @@ export default function CertificateDeployments({ id }: { id: string }) {
   const selected = data?.find((r) => r.nodeId === expanded)
   return (
     <Panel
-      title="Worker 生效回报"
+      title="机器 生效回报"
       tools={
         <>
           <Refresh click={reload} loading={loading} />
@@ -68,10 +68,10 @@ export default function CertificateDeployments({ id }: { id: string }) {
       <Grid
         rows={data}
         rowKey={(r) => r.nodeId}
-        empty={loading ? '正在读取部署回报' : '等待证书绑定并发布到 Worker'}
+        empty={loading ? '正在读取部署回报' : '等待证书绑定并发布到 机器'}
         columns={[
           {
-            title: 'Worker',
+            title: '机器',
             cell: (r) => (
               <>
                 <LinkButton onClick={() => setExpanded(r.nodeId)}>{r.nodeName}</LinkButton>
@@ -138,13 +138,13 @@ export default function CertificateDeployments({ id }: { id: string }) {
             reload()
             Message.success(
               result.updated
-                ? '已更新 ' + result.updated + ' 个 Worker 的目标版本，请查看生效回报'
+                ? '已更新 ' + result.updated + ' 个 机器 的目标版本，请查看生效回报'
                 : '已发布的目标配置均已包含当前证书',
             )
           }}
         >
           <p>
-            将 Master 当前证书同步到已发布配置中引用它的 Worker。收到新版本后，Worker 会校验并重载 Nginx。
+            将 Master 当前证书同步到已发布配置中引用它的 机器。收到新版本后，机器 会校验并重载 Nginx。
           </p>
         </FormDialog>
       )}

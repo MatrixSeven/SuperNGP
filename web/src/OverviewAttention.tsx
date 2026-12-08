@@ -102,7 +102,7 @@ export default function OverviewAttention({
           </p>
         )}
       </Panel>
-      <Panel title="Worker 状态" tools={<a className="link-button" href="#nodes">节点清单 <IconArrowRight /></a>} flush>
+      <Panel title="机器 状态" tools={<a className="link-button" href="#nodes">机器清单 <IconArrowRight /></a>} flush>
         {nodes.length ? (
           <ul className="overview-workers">
             {nodes.slice(0, 6).map((node) => (
@@ -119,7 +119,7 @@ export default function OverviewAttention({
               </li>
             ))}
           </ul>
-        ) : <p className="workspace-empty">{ready ? '尚未接入 Worker' : '正在读取节点状态…'}</p>}
+        ) : <p className="workspace-empty">{ready ? '尚未接入 机器' : '正在读取节点状态…'}</p>}
       </Panel>
     </aside>
   )

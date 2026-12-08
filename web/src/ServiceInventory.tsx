@@ -94,7 +94,7 @@ export default function ServiceInventory({
         </Chip></div>
       </div>
     } },
-    { title: '目标 Worker', cell: (site) => {
+    { title: '目标 机器', cell: (site) => {
       const workers = targets(site)
       return workers.length ? <div className="inventory-targets">
         {workers.slice(0, 2).map((node) => <span key={node.id} className="target-worker" title={node.name}><i className={'status-pin ' + (node.status === 'online' ? 'good' : node.status === 'offline' ? 'bad' : 'warn')} />{node.name}</span>)}

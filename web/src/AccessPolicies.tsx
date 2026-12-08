@@ -36,7 +36,7 @@ function PolicyEditor({ initial, close, reload }: {
   return <FormDialog drawer title={initial.id ? '编辑访问策略' : '新建访问策略'} close={close} ok="保存策略草稿"
     submit={async () => {
       await request('/access-policies' + (policy.id ? '/' + ident(policy.id) : ''), policy.id ? 'PUT' : 'POST', policy)
-      Message.success('已保存，发布关联 Worker 后生效')
+      Message.success('已保存，发布关联 机器 后生效')
       reload()
       close()
     }}>
@@ -51,7 +51,7 @@ function PolicyEditor({ initial, close, reload }: {
         </select>
       </Field>
     </div>
-    <p className="hint">规则使用 Nginx 看到的客户端地址。经过 CDN 或外部代理时，请核对 Worker 实际收到的来源 IP。</p>
+    <p className="hint">规则使用 Nginx 看到的客户端地址。经过 CDN 或外部代理时，请核对 机器 实际收到的来源 IP。</p>
     {policy.entries.map((entry, i) => <div className="acl-entry" key={i}>
       <Field label={'IP / CIDR ' + (i + 1)}>
         <input required value={entry.cidr} placeholder="203.0.113.10/32" onChange={(e) => {

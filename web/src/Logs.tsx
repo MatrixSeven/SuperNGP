@@ -60,8 +60,7 @@ export default function Logs() {
     [preset, setPreset] = useState<QuickPreset>(() => logLocation().get('preset') === '5xx' ? '5xx' : 'all'),
     [viewMode, setViewMode] = useState<'table' | 'stream'>('table'),
     [tail, setTail] = useState(false),
-    [active, setActive] = useState<LogRow>(),
-    [machine, setMachine] = useState('')
+    [active, setActive] = useState<LogRow>()
 
   useEffect(() => {
     const sync = () => {
@@ -74,7 +73,6 @@ export default function Logs() {
       setPreset(errorsOnly ? '5xx' : 'all')
       setLimit(errorsOnly ? 500 : 100)
       setKind('access')
-      setMachine('')
       setSearch(query.get('q') || '')
       setFilter(query.get('q') || '')
       setStatus('')
@@ -95,13 +93,11 @@ export default function Logs() {
     [],
     15000,
   )
-  const nodes = base.data?.nodes.filter((n) => n.status !== 'retired') || [],
-    machines = Array.from(new Set(nodes.map((n) => n.hostname || n.address || n.name)))
+  const nodes = base.data?.nodes.filter((n) => n.status !== 'retired') || []
   const targets = siteCatalog.data?.find((site) => site.id === service)?.nodeIds
-  const filtered = nodes.filter((n) => !machine || (n.hostname || n.address || n.name) === machine),
-    node = filtered.find((n) => n.id === nodeId)
-      || filtered.find((n) => n.status === 'online' && targets?.includes(n.id))
-      || filtered.find((n) => n.status === 'online') || filtered[0]
+  const node = nodes.find((n) => n.id === nodeId)
+    || nodes.find((n) => n.status === 'online' && targets?.includes(n.id))
+    || nodes.find((n) => n.status === 'online') || nodes[0]
   const supportsFollow = !!node?.capabilities?.includes('log-follow')
   const following = tail && supportsFollow
   const filters = new URLSearchParams({ kind })
@@ -183,7 +179,7 @@ export default function Logs() {
     <>
       <Heading
         title="日志中心"
-        description="从受管 Worker 实时读取 Access / Error / Worker 日志，支持快捷异常过滤、点击下钻与增量跟随。"
+        description="从受管 机器 实时读取 访问日志、错误日志和接入程序日志，支持快捷异常过滤、点击下钻与增量跟随。"
       >
         <a className="link-button" href="#system">
           <IconSettings /> 日志轮转策略 →
@@ -199,27 +195,13 @@ export default function Logs() {
         <div className="filter-grid">
           <Field label="机器">
             <select
-              value={machine}
-              onChange={(e) => {
-                setMachine(e.target.value)
-                setNode('')
-              }}
-            >
-              <option value="">全部机器</option>
-              {machines.map((m) => (
-                <option key={m}>{m}</option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Worker">
-            <select
               value={node?.id || ''}
               onChange={(e) => {
                 setNode(e.target.value)
               }}
             >
-              {!filtered.length && <option value="">暂无 Worker</option>}
-              {filtered.map((n) => (
+              {!nodes.length && <option value="">暂无 机器</option>}
+              {nodes.map((n) => (
                 <option key={n.id} value={n.id}>
                   {n.name} {n.status === 'online' ? '' : '（离线）'}
                 </option>
@@ -236,7 +218,7 @@ export default function Logs() {
             >
               <option value="access">Access 访问日志</option>
               <option value="error">Error 错误日志</option>
-              <option value="worker">Worker 运行日志</option>
+              <option value="worker">接入程序日志</option>
             </select>
           </Field>
           <Field label="服务">
@@ -349,7 +331,7 @@ export default function Logs() {
                   </button>
                 ))}
               </div>
-              {preset === '5xx' && <span className="hint">按 Worker 最近返回的日志筛选</span>}
+              {preset === '5xx' && <span className="hint">按 机器 最近返回的日志筛选</span>}
               {filter && (
                 <LinkButton
                   onClick={() => {
@@ -394,10 +376,10 @@ export default function Logs() {
         )}
 
         {node?.status === 'online' && !supportsFollow && (
-          <p className="note log-follow-note">当前 Worker 支持手动查询。升级后可开启实时跟随。</p>
+          <p className="note log-follow-note">当前 机器 支持手动查询。升级后可开启实时跟随。</p>
         )}
         {following && node?.status !== 'online' && (
-          <p className="note log-follow-note">实时跟随已暂停，Worker 恢复在线后继续读取。</p>
+          <p className="note log-follow-note">实时跟随已暂停，机器 恢复在线后继续读取。</p>
         )}
         {following && logs.gap && (
           <p className="note log-follow-note" role="status">
@@ -435,9 +417,9 @@ export default function Logs() {
             <div className="panel-body">
               <p className="hint">
                 {!node
-                  ? '先登记并接入 Worker'
+                  ? '先登记并接入 机器'
                   : node.status !== 'online'
-                    ? 'Worker 尚未在线，无法读取本机日志'
+                    ? '机器 尚未在线，无法读取本机日志'
                     : '当前条件没有匹配的日志'}
               </p>
             </div>
@@ -450,9 +432,9 @@ export default function Logs() {
             loading={logs.loading && !logs.data}
             empty={
               !node
-                ? '先登记并接入 Worker'
+                ? '先登记并接入 机器'
                 : node.status !== 'online'
-                  ? 'Worker 尚未在线，无法读取本机日志'
+                  ? '机器 尚未在线，无法读取本机日志'
                   : '当前条件没有匹配的日志'
             }
             columns={[

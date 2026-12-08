@@ -7,6 +7,22 @@ import (
 	"super-ngp/internal/protocol"
 )
 
+func TestMachineGroupingFallsBackForLocalhost(t *testing.T) {
+	a := Node{ID: "one", Hostname: "localhost", Address: "192.0.2.10"}
+	b := Node{ID: "two", Hostname: "LOCALHOST.", Address: "192.0.2.20"}
+	if machineID(a) != a.Address || machineID(b) != b.Address {
+		t.Fatal("generic hostnames grouped distinct addresses")
+	}
+	a.Address = "127.0.0.1"
+	if machineID(a) != a.ID {
+		t.Fatal("loopback address should fall back to machine record")
+	}
+	a.Hostname, b.Hostname = "shared-host", "shared-host"
+	if machineID(a) != machineID(b) {
+		t.Fatal("a shared named host should retain its existing reporting group")
+	}
+}
+
 func TestHostReportsSeparateAliasesAndMatchWildcards(t *testing.T) {
 	f := newFixture(t)
 	worker := f.joined("edge-host")

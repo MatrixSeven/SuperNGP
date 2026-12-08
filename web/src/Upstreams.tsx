@@ -73,7 +73,7 @@ export default function Upstreams({ embedded = false }: { embedded?: boolean }) 
   return (
     <>
       {!embedded && (
-        <Heading title="上游服务" description="为反向代理配置后端、负载均衡和 Worker 使用范围。">
+        <Heading title="上游服务" description="为反向代理配置后端、负载均衡和 机器 使用范围。">
           <Refresh click={reload} loading={loading} />
           <Button type="primary" icon={<IconPlus />} onClick={create}>
             新建上游组
@@ -116,17 +116,17 @@ export default function Upstreams({ embedded = false }: { embedded?: boolean }) 
           >
             <option value="">全部范围</option>
             <option value="shared">共享上游</option>
-            <option value="workers">指定 Worker</option>
+            <option value="workers">指定 机器</option>
           </select>
           <select
-            aria-label="筛选 Worker"
+            aria-label="筛选 机器"
             value={worker}
             onChange={(event) => {
               setWorker(event.target.value)
               setSelected([])
             }}
           >
-            <option value="">全部 Worker</option>
+            <option value="">全部 机器</option>
             {nodes.map((node) => (
               <option key={node.id} value={node.id}>
                 {node.name}
@@ -190,14 +190,14 @@ export default function Upstreams({ embedded = false }: { embedded?: boolean }) 
               cell: (group) => (
                 <>
                   <Chip tone={group.scope === 'workers' ? 'neutral' : 'blue'}>
-                    {group.scope === 'workers' ? '指定 Worker' : '共享'}
+                    {group.scope === 'workers' ? '指定 机器' : '共享'}
                   </Chip>
                   {group.scope === 'workers' && <small className="subline">{scopeLabel(group, nodes)}</small>}
                 </>
               ),
             },
             {
-              title: worker ? '当前 Worker 的后端' : '后端配置',
+              title: worker ? '当前 机器 的后端' : '后端配置',
               cell: (group) => {
                 const overrides = Object.keys(group.nodeServers || {}).length
                 return (
@@ -208,7 +208,7 @@ export default function Upstreams({ embedded = false }: { embedded?: boolean }) 
                         {group.nodeServers?.[worker] ? '节点专用' : '沿用默认'}
                       </small>
                     ) : (
-                      overrides > 0 && <small className="subline">{overrides} 台 Worker 有专用后端</small>
+                      overrides > 0 && <small className="subline">{overrides} 台 机器 有专用后端</small>
                     )}
                   </>
                 )

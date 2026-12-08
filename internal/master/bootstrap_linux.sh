@@ -3,6 +3,7 @@ set -eu
 umask 077
 master=@MASTER@
 node=@NODE@
+name=@NAME@
 token=@TOKEN@
 mode=@MODE@
 worker=./super-ngp/worker
@@ -11,7 +12,7 @@ data=./super-ngp/data
 say() { printf '%s\n' "$*"; }
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
-say '[1/4] 检查本机和运行权限'
+say "[1/4] 接入机器：$name（$node），检查本机和运行权限"
 case "$(uname -m)" in
   x86_64|amd64) arch=amd64 ;;
   aarch64|arm64) arch=arm64 ;;

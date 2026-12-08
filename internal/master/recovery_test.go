@@ -272,7 +272,7 @@ func TestDeleteReleaseGuardsAssignedAndRunningVersions(t *testing.T) {
 	candidate := protocol.Release{ID: id(), OS: "linux", Arch: "amd64", Version: "next"}
 	current := protocol.Release{ID: id(), OS: "linux", Arch: "amd64", Version: "v1"}
 	unused := protocol.Release{ID: id(), OS: "linux", Arch: "amd64", Version: "unused"}
-	for _, r := range []protocol.Release{candidate, current, unused} {
+	for _, r := range []protocol.Release{unused, current, candidate} {
 		if e := put(f.core.db, "release", r.ID, r); e != nil {
 			t.Fatal(e)
 		}

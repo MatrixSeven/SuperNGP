@@ -249,7 +249,7 @@ export default function Topology({ sites, nodes, upstreams, certs, reports, read
     onClick={() => { setShow(!show); clearFocus() }}>{show ? '折叠' : '展开拓扑'}</button>}>
     {show && (!ready ? <p className="hint">正在读取链路…</p> : !entries.length && !nodes.length ? (
       <div className="topology-onboard">
-        <a href="#nodes"><IconDesktop /> 登记 Worker</a>
+        <a href="#nodes"><IconDesktop /> 接入机器</a>
         <a href="#services"><IconBranch /> 新建服务与路由</a>
         <a href="#services?tab=publish"><IconLink /> 发布生效</a>
       </div>
@@ -267,8 +267,8 @@ export default function Topology({ sites, nodes, upstreams, certs, reports, read
             <option value="">全部根域名</option>
             {allRoots.map((zone) => <option key={zone}>{zone}</option>)}
           </select>
-          <select className="compact-select" aria-label="按 Worker 筛选拓扑" value={source} onChange={(e) => { setWorker(e.target.value); clearFocus() }}>
-            <option value="">按 Worker 筛选</option>
+          <select className="compact-select" aria-label="按 机器 筛选拓扑" value={source} onChange={(e) => { setWorker(e.target.value); clearFocus() }}>
+            <option value="">按 机器 筛选</option>
             {nodes.map((node) => <option key={node.id} value={node.id}>{node.name}</option>)}
           </select>
         </div>
@@ -347,7 +347,7 @@ export default function Topology({ sites, nodes, upstreams, certs, reports, read
             </div>
           </section>
           <section className="topology-column">
-            <h3><IconDesktop /> Worker 节点</h3>
+            <h3><IconDesktop /> 机器</h3>
             <div className="topology-scroll">
               {nodeCards.map((node) => {
                 const metric = freshMetrics(node)

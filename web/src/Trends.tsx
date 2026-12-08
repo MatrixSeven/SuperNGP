@@ -5,7 +5,7 @@ import type { NodeRow, Site } from './models'
 import { ErrorBox, Panel, Refresh, Segments } from './ui'
 
 type Range = '1h' | '24h' | '7d' | '30d' | '90d'
-type Group = 'cluster' | 'node' | 'machine' | 'service'
+type Group = 'cluster' | 'node' | 'service'
 type TrendView = 'traffic' | 'errors' | 'latency' | 'resource'
 
 interface SeriesPoint {
@@ -241,7 +241,6 @@ function InteractiveChart({
   )
 }
 
-const machine = (n: NodeRow) => n.hostname || n.address || n.id
 
 export default function Trends({
   nodes,
@@ -274,13 +273,11 @@ export default function Trends({
   const choices: [string, string][] =
     group === 'service'
       ? sites.map((s) => [s.id, s.name])
-      : group === 'machine'
-        ? [...new Set(nodes.map(machine))].map((m) => [m, m])
-        : group === 'node'
-          ? [...nodes]
-              .sort((a, b) => Number(b.status === 'online') - Number(a.status === 'online'))
-              .map((n) => [n.id, n.name])
-          : []
+      : group === 'node'
+        ? [...nodes]
+            .sort((a, b) => Number(b.status === 'online') - Number(a.status === 'online'))
+            .map((n) => [n.id, n.name])
+        : []
 
   const chosen = group === 'cluster' ? '' : choices.find(([k]) => k === id)?.[0] || choices[0]?.[0] || ''
 
@@ -321,8 +318,7 @@ export default function Trends({
             if (next === 'service' && viewMode === 'resource') setViewMode('traffic')
           }}>
             <option value="cluster">全集群汇总</option>
-            <option value="node">按 Worker</option>
-            <option value="machine">按机器</option>
+            <option value="node">按机器</option>
             <option value="service">按服务</option>
           </select>
           {group !== 'cluster' && (
@@ -347,7 +343,7 @@ export default function Trends({
       {!opened ? null : !points.length ? (
         <section className="traffic-empty">
           <p>{query.error ? '暂时无法读取趋势' : query.loading ? '正在读取访问采样…' :
-            '所选时间范围暂无访问采样。有流量经过受管 Worker 后会自动绘制请求、错误、延时和带宽趋势。'}</p>
+            '所选时间范围暂无访问采样。有流量经过受管 机器 后会自动绘制请求、错误、延时和带宽趋势。'}</p>
           {!query.error && range !== '24h' && <button className="link-button" type="button" onClick={() => onRange('24h')}>查看近 24 小时</button>}
           {!query.error && range !== '7d' && <button className="link-button" type="button" onClick={() => onRange('7d')}>查看近 7 天</button>}
         </section>

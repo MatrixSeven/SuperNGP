@@ -533,15 +533,6 @@ func (s *Server) reports(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	return res, nil
 }
-func machineID(n Node) string {
-	if n.Hostname != "" {
-		return n.Hostname
-	}
-	if n.Address != "" {
-		return n.Address
-	}
-	return n.ID
-}
 func history(db *sql.DB, table string) ([]json.RawMessage, error) {
 	switch table {
 	case "notices", "deliveries":

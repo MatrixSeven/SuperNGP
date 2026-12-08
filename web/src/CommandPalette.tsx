@@ -22,9 +22,9 @@ const staticPages: Item[] = [
   { id: 'p-certs', group: '页面导航', title: '证书与安全', subtitle: 'ACME 证书申请、续期与核验', href: '#certificates', keywords: 'certificates 证书 tls ssl acme' },
   { id: 'p-dns', group: '页面导航', title: 'DNS 托管', subtitle: '阿里云 / 腾讯云 DNS 凭据与解析', href: '#certificates?tab=dns', keywords: 'dns 域名 解析' },
   { id: 'p-monitors', group: '页面导航', title: 'SSL 到期监控', subtitle: '独立 HTTPS 域名证书到期探测', href: '#certificates?tab=monitors', keywords: 'ssl monitors 到期 监控' },
-  { id: 'p-nodes', group: '页面导航', title: '机器与 Worker', subtitle: '节点状态、接入命令与版本历史', href: '#nodes', keywords: 'nodes worker 节点 机器' },
-  { id: 'p-migrations', group: '页面导航', title: '节点迁移', subtitle: '跨 Worker 迁移站点并健康验证', href: '#nodes?tab=migrations', keywords: 'migrations 迁移' },
-  { id: 'p-releases', group: '页面导航', title: '版本与升级', subtitle: '上传 Worker 二进制并滚动升级', href: '#nodes?tab=releases', keywords: 'releases 升级 版本' },
+  { id: 'p-nodes', group: '页面导航', title: '机器管理', subtitle: '节点状态、接入命令与版本历史', href: '#nodes', keywords: 'nodes worker 节点 机器' },
+  { id: 'p-migrations', group: '页面导航', title: '机器迁移', subtitle: '跨 机器 迁移站点并健康验证', href: '#nodes?tab=migrations', keywords: 'migrations 迁移' },
+  { id: 'p-releases', group: '页面导航', title: '版本与升级', subtitle: '上传 机器 二进制并滚动升级', href: '#nodes?tab=releases', keywords: 'releases 升级 版本' },
   { id: 'p-alerts', group: '页面导航', title: '告警中心', subtitle: 'Bark / Webhook 渠道与投递记录', href: '#alerts', keywords: 'alerts webhook bark 告警 通知' },
   { id: 'p-system', group: '页面导航', title: '系统设置', subtitle: 'Nginx 并发、日志轮转与数据保留', href: '#system', keywords: 'system settings 设置 保留 策略' },
 ]
@@ -60,7 +60,7 @@ export default function CommandPalette({ open, close }: { open: boolean; close: 
           .filter((n) => n.status !== 'retired')
           .map((n) => ({
             id: 'node-' + n.id,
-            group: 'Worker 节点',
+            group: '机器',
             title: n.name,
             subtitle: [n.hostname || n.address, n.status === 'online' ? '在线' : n.status].filter(Boolean).join(' · '),
             href: '#nodes?focus=' + ident(n.id),
@@ -117,7 +117,7 @@ export default function CommandPalette({ open, close }: { open: boolean; close: 
           <input
             ref={inputRef}
             value={query}
-            placeholder="搜索页面、服务域名、Worker 节点或证书…"
+            placeholder="搜索页面、服务域名、机器或证书…"
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'ArrowDown') {

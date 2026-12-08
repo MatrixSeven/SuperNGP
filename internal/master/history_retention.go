@@ -141,35 +141,49 @@ func (s *Server) deleteRelease(_ http.ResponseWriter, r *http.Request) (any, err
 		if e != nil {
 			return e
 		}
-		for _, n := range nodes {
-			if n.RetiredAt != nil {
-				continue
-			}
-			if (n.ReleaseID == id && n.UpgradeStatus != "failed") ||
-				(n.OS == release.OS && n.Arch == release.Arch && n.Version == release.Version) {
-				return problem(409, "Worker %s 仍在使用或已分配此升级包", n.Name)
-			}
-			if n.recovering() && n.OS == release.OS && n.Arch == release.Arch {
-				return problem(409, "同平台 Worker %s 正在恢复对账", n.Name)
-			}
-			if n.ReleaseID == id {
-				// A failed assignment no longer downloads. Drop its stale reference with the package.
-				n.ReleaseID, n.ExpectedVersion, n.UpgradeAttempt, n.UpgradeStatus, n.UpgradeError = "", "", "", "", ""
-				n.UpgradeTransfer = nil
-				if e = put(tx, "node", n.ID, n); e != nil {
-					return e
-				}
-			}
+		if err := releaseInUse(nodes, release); err != nil {
+			return err
 		}
-		if e = put(tx, "release-gc", id, id); e != nil {
-			return e
-		}
-		return remove(tx, "release", id)
+		return queueReleaseRemoval(tx, nodes, release.ID)
 	})
 	if e != nil {
 		return nil, e
 	}
 	return ok(), s.unlinkRelease(id)
+}
+
+func releaseInUse(nodes []Node, release protocol.Release) error {
+	for _, n := range nodes {
+		if n.RetiredAt != nil {
+			continue
+		}
+		samePlatform := n.OS == release.OS && n.Arch == release.Arch
+		if (n.ReleaseID == release.ID && n.UpgradeStatus != "failed") || (samePlatform && n.Version == release.Version) {
+			return problem(409, "Worker %s 仍在使用或已分配此升级包", n.Name)
+		}
+		if samePlatform && n.recovering() {
+			return problem(409, "同平台 Worker %s 正在恢复对账", n.Name)
+		}
+	}
+	return nil
+}
+
+func queueReleaseRemoval(tx *sql.Tx, nodes []Node, id string) error {
+	for _, n := range nodes {
+		if n.RetiredAt != nil || n.ReleaseID != id {
+			continue
+		}
+		// A failed assignment no longer downloads. Drop its stale reference with the package.
+		n.ReleaseID, n.ExpectedVersion, n.UpgradeAttempt, n.UpgradeStatus, n.UpgradeError = "", "", "", "", ""
+		n.UpgradeTransfer = nil
+		if err := put(tx, "node", n.ID, n); err != nil {
+			return err
+		}
+	}
+	if err := put(tx, "release-gc", id, id); err != nil {
+		return err
+	}
+	return remove(tx, "release", id)
 }
 func (s *Server) unlinkRelease(id string) error {
 	if e := os.Remove(filepath.Join(s.opts.DataDir, "releases", id)); e != nil && !errors.Is(e, os.ErrNotExist) {

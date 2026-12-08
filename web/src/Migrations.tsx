@@ -70,7 +70,7 @@ function Create({
   const assigned = sites.filter((s) => s.nodeIds?.includes(source))
   return (
     <FormDialog
-      title="创建节点迁移"
+      title="创建机器迁移"
       close={close}
       ok="下发到目标节点"
       submit={async () => {
@@ -85,7 +85,7 @@ function Create({
       }}
     >
       <div className="form-grid">
-        <Field label="源 Worker">
+        <Field label="源 机器">
           <select
             required
             value={source}
@@ -103,7 +103,7 @@ function Create({
             ))}
           </select>
         </Field>
-        <Field label="目标 Worker">
+        <Field label="目标 机器">
           <select required value={target} onChange={(e) => setTarget(e.target.value)}>
             <option value="">选择目标节点</option>
             {nodes
@@ -137,7 +137,7 @@ function Create({
         </details>
       )}
       <p className="hint">
-        请在服务路由中预设目标 Worker 的静态目录，确认该节点在上游组的适用范围内，并核对其专用后端。
+        请在服务路由中预设目标 机器 的静态目录，确认该节点在上游组的适用范围内，并核对其专用后端。
       </p>
       <label className="check">
         <input type="checkbox" checked={local} onChange={(e) => setLocal(e.target.checked)} />
@@ -250,7 +250,7 @@ export default function Migrations({ embedded = false }: { embedded?: boolean })
   return (
     <>
       {!embedded && (
-        <Heading title="节点迁移" description="复制源节点的受管配置，验证目标 Worker 后转移服务分配。">
+        <Heading title="机器迁移" description="复制源节点的受管配置，验证目标 机器 后转移服务分配。">
           <Refresh click={reload} loading={loading} />
           <Button type="primary" icon={<IconPlus />} onClick={() => setCreate(true)}>
             创建迁移
@@ -275,10 +275,10 @@ export default function Migrations({ embedded = false }: { embedded?: boolean })
         <Grid
           rows={data?.rows}
           rowKey={(m) => m.id}
-          empty="暂无节点迁移"
+          empty="暂无机器迁移"
           columns={[
-            { title: '源 Worker', cell: (m) => nodeName(m.sourceId) },
-            { title: '目标 Worker', cell: (m) => nodeName(m.targetId) },
+            { title: '源 机器', cell: (m) => nodeName(m.sourceId) },
+            { title: '目标 机器', cell: (m) => nodeName(m.targetId) },
             { title: '状态', cell: state },
             { title: '创建时间', cell: (m) => time(m.createdAt) },
             { title: '失败原因', cell: (m) => m.lastError || '—' },

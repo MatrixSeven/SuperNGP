@@ -11,10 +11,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -45,7 +47,10 @@ func releaseKey(tx *sql.Tx) (signingKey, error) {
 var versionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$`)
 
 func (s *Server) releaseRoutes() {
-	s.route("GET /api/releases", true, func(http.ResponseWriter, *http.Request) (any, error) { return list[protocol.Release](s.db, "release") })
+	s.conditionalRoute("GET /api/releases", func(http.ResponseWriter, *http.Request) (any, error) {
+		releases, err := list[protocol.Release](s.db, "release")
+		return releaseCatalog(releases), err
+	})
 	s.route("DELETE /api/releases/{id}", true, s.deleteRelease)
 	s.route("POST /api/releases", true, s.uploadRelease)
 	s.route("POST /api/nodes/{id}/update", true, s.targetRelease)
@@ -108,6 +113,7 @@ func (s *Server) uploadRelease(w http.ResponseWriter, r *http.Request) (any, err
 	if err = os.Rename(tmp, path); err != nil {
 		return nil, err
 	}
+	var retired []string
 	err = transaction(s.db, func(tx *sql.Tx) error {
 		rs, e := list[protocol.Release](tx, "release")
 		if e != nil {
@@ -118,17 +124,31 @@ func (s *Server) uploadRelease(w http.ResponseWriter, r *http.Request) (any, err
 				return problem(409, "此平台与版本已经发布")
 			}
 		}
+		if slices.ContainsFunc(rs, func(old protocol.Release) bool { return old.Version == rel.Version }) &&
+			!slices.Contains(recentReleaseVersions(rs), rel.Version) {
+			return problem(409, "此版本已退出最近两个发布版本")
+		}
 		k, e := releaseKey(tx)
 		if e != nil {
 			return e
 		}
 		rel.Sign(ed25519.PrivateKey(k))
-		return put(tx, "release", rel.ID, rel)
+		if err := put(tx, "release", rel.ID, rel); err != nil {
+			return err
+		}
+		retired, err = retireStaleReleases(tx, append(rs, rel))
+		return err
 	})
 	if err != nil {
 		_ = os.Remove(path)
+		return nil, err
 	}
-	return rel, err
+	for _, id := range retired {
+		if err := s.unlinkRelease(id); err != nil {
+			log.Printf("remove retired release %s: %v", id, err)
+		}
+	}
+	return rel, nil
 }
 func (s *Server) targetRelease(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var in struct {
@@ -153,6 +173,13 @@ func (s *Server) targetRelease(_ http.ResponseWriter, r *http.Request) (any, err
 		}
 		if rel.OS != n.OS || rel.Arch != n.Arch {
 			return problem(409, "Worker 平台不匹配")
+		}
+		releases, e := list[protocol.Release](tx, "release")
+		if e != nil {
+			return e
+		}
+		if !slices.Contains(recentReleaseVersions(releases), rel.Version) {
+			return problem(409, "请选择最近两个已发布的 Worker 版本")
 		}
 		n.ReleaseID, n.ExpectedVersion, n.UpgradeStatus, n.UpgradeError = rel.ID, rel.Version, "pending", ""
 		n.UpgradeTransfer = nil

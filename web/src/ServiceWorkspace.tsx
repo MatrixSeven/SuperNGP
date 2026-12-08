@@ -96,7 +96,7 @@ export default function ServiceWorkspace({
         </div>
       </section>
 
-      <Panel title="Worker 生效回报" tools={<Button onClick={manage}>部署与下线</Button>} flush>
+      <Panel title="机器 生效回报" tools={<Button onClick={manage}>部署与下线</Button>} flush>
         <ErrorBox error={error} />
         {deployments.length ? (
           <ul className="service-worker-list">
@@ -129,7 +129,7 @@ export default function ServiceWorkspace({
               )
             })}
           </ul>
-        ) : <p className="workspace-empty">{loading ? '正在读取部署回报…' : error ? '部署回报暂不可用' : '尚无分配或运行此服务的 Worker'}</p>}
+        ) : <p className="workspace-empty">{loading ? '正在读取部署回报…' : error ? '部署回报暂不可用' : '尚无分配或运行此服务的 机器'}</p>}
       </Panel>
 
       <Panel title="路由与证书" tools={
@@ -145,7 +145,7 @@ export default function ServiceWorkspace({
               {shown.routes.map((route, index) => {
                 const upstream = groups.find((item) => item.id === route.upstreamId)
                 const backend = route.type === 'static'
-                  ? (selected && route.staticPaths?.[selected.nodeId]) || route.staticPath || '由 Worker 指定目录'
+                  ? (selected && route.staticPaths?.[selected.nodeId]) || route.staticPath || '由 机器 指定目录'
                   : route.upstreamId
                     ? upstream?.name || route.upstreamId
                     : route.target || '尚未配置上游'

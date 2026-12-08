@@ -69,7 +69,7 @@ export function ReissueCertificate({
       disabled={certificateBusy(cert)}
       submit={async () => {
         await request('/certificates/' + ident(cert.id) + '/renew', 'POST', {})
-        Message.success('已提交签发，签发成功后会同步至使用此证书的 Worker')
+        Message.success('已提交签发，签发成功后会同步至使用此证书的 机器')
         submitted()
       }}
     >
@@ -80,7 +80,7 @@ export function ReissueCertificate({
       <p>
         沿用 {cert.challenge.toUpperCase()} · {cert.staging ? 'Staging' : 'Production'} · {cert.email}
       </p>
-      <p className="hint">签发成功后，所有使用这张证书的 Worker 会校验配置并热重载 Nginx。离线节点重连后同步。</p>
+      <p className="hint">签发成功后，所有使用这张证书的 机器 会校验配置并热重载 Nginx。离线节点重连后同步。</p>
     </FormDialog>
   )
 }
@@ -120,7 +120,7 @@ export function AcmeFields({
             value={value.challenge}
             onChange={(e) => change({ ...value, challenge: e.target.value, domainId: undefined })}
           >
-            <option value="http-01" disabled={wildcard}>HTTP-01 · Worker 验证</option>
+            <option value="http-01" disabled={wildcard}>HTTP-01 · 机器 验证</option>
             <option value="dns-01">DNS-01 · 托管 DNS 验证</option>
           </select>
         </Field>
@@ -148,7 +148,7 @@ export function AcmeFields({
           <span>
             {workerNames?.length
               ? workerNames.join('、') + ' · TCP 80'
-              : '按域名使用服务绑定的 Worker · TCP 80'}
+              : '按域名使用服务绑定的 机器 · TCP 80'}
           </span>
         </div>
       )}
@@ -215,7 +215,7 @@ export function ServiceCertificate({
         <strong>{site.name}</strong>
         <span>{site.domains.join('、')}</span>
       </div>
-      {!eligible && <ErrorBox error="请在服务配置中启用服务并分配 Worker" />}
+      {!eligible && <ErrorBox error="请在服务配置中启用服务并分配 机器" />}
       {options.challenge === 'dns-01' && <ErrorBox error={dns.error} />}
       <AcmeFields
         value={options}
@@ -231,7 +231,7 @@ export function ServiceCertificate({
       <p className="hint">
         {previous
           ? '当前使用导入的 PEM。新证书签发成功后才会替换此服务的证书绑定。'
-          : '签发正式证书后自动绑定服务，Worker 校验、热重载并回报生效结果。'}
+          : '签发正式证书后自动绑定服务，机器 校验、热重载并回报生效结果。'}
       </p>
       <details className="cert-options">
         <summary>HTTPS 设置 · 端口 {port}</summary>

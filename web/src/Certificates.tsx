@@ -190,7 +190,7 @@ function TLSResults({
   const rows = checks.filter((c) => (publicEntry ? c.scope === 'public' : c.scope === 'node'))
   return (
     <div className="cert-probe-group">
-      <h3>{publicEntry ? '公网入口 · 浏览器看到' : 'Worker 源站 · Nginx 提供'}</h3>
+      <h3>{publicEntry ? '公网入口 · 浏览器看到' : '机器 源站 · Nginx 提供'}</h3>
       {!rows.length ? (
         <p className="hint">暂无探测记录</p>
       ) : (
@@ -344,7 +344,7 @@ export function CertSheet({
       >
         <ErrorBox error={probeError || checks.error} />
         {differentEdge && (
-          <p className="note">公网入口与 Worker 使用了不同证书。浏览器显示公网入口一侧的证书。</p>
+          <p className="note">公网入口与 机器 使用了不同证书。浏览器显示公网入口一侧的证书。</p>
         )}
         <div className="cert-probes">
           <TLSResults checks={rows} publicEntry={false} nodes={nodes} />
@@ -376,7 +376,7 @@ export function CertSheet({
             setChain('')
             setKey('')
             saved()
-            Message.success('已保存证书，使用该证书的 Worker 会同步并重载')
+            Message.success('已保存证书，使用该证书的 机器 会同步并重载')
           }}
         >
           <Field label="完整证书链 PEM">
@@ -475,7 +475,7 @@ export default function Certificates() {
   const renew = data?.certs.find((c) => c.id === renewId)
   return (
     <>
-      <Heading title="证书与安全" description="托管证书用于部署到 Worker。SSL 到期监控通过 HTTPS 地址检查实际对外提供的证书。">
+      <Heading title="证书与安全" description="托管证书用于部署到 机器。SSL 到期监控通过 HTTPS 地址检查实际对外提供的证书。">
         {tab !== 'monitors' && <Refresh click={reload} loading={loading} />}
         {tab !== 'monitors' && (
           <Button

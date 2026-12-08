@@ -108,7 +108,7 @@ function SiteForm({
         )) throw Error('请填写已启用的监听对应的 Nginx 配置')
         for (const r of site.routes) {
           if (r.upstreamId && !upstreams.some((u) => u.id === r.upstreamId && usable(u, targets)))
-            throw Error(r.path + ' 的上游组未覆盖所选 Worker')
+            throw Error(r.path + ' 的上游组未覆盖所选 机器')
           if (r.type === 'static' && !r.path.endsWith('/')) throw Error('静态目录路径前缀应以 / 结尾')
         }
         await request('/services' + (site.id ? '/' + ident(site.id) : ''), site.id ? 'PUT' : 'POST', payload)
@@ -116,7 +116,7 @@ function SiteForm({
           await request('/publish', 'POST', { nodeIds: targets })
           Message.success('服务已保存并下发发布版本，请查看节点生效状态')
         } else {
-          Message.success('服务草稿已保存（需发布后在 Worker 生效）')
+          Message.success('服务草稿已保存（需发布后在 机器 生效）')
         }
         saved()
         close()
@@ -157,7 +157,7 @@ function SiteForm({
 
       <section className="form-section">
         <div className="form-section-head">
-          <h3>2. 目标 Worker（可多选）</h3>
+          <h3>2. 目标 机器（可多选）</h3>
           <small className="hint">已选 {targets.length} 台</small>
         </div>
         <NodeChecks nodes={nodes} value={targets} change={(v) => field('nodeIds', v)} />
@@ -192,11 +192,11 @@ function SiteForm({
                   n.name + '（缺少 ' + needs.filter((key) => !n.capabilities?.includes(key)).join('、') + '）',
               )
               .join('；')}
-            。可先保存草稿，发布前请升级或接入支持这些功能的 Worker。
+            。可先保存草稿，发布前请升级或接入支持这些功能的 机器。
           </p>
         )}
         {site.localIngress && <p className="note">
-          路由由目标 Worker 上的 {site.localIngress} 配置管理。这里可更新域名、端口和证书。
+          路由由目标 机器 上的 {site.localIngress} 配置管理。这里可更新域名、端口和证书。
         </p>}
         {site.managedIngress && <div className="form-block stack">
           <div className="actions">
@@ -212,7 +212,7 @@ function SiteForm({
               value={site.managedIngress[listener] || ''}
               onChange={(e) => field('managedIngress', { ...site.managedIngress, [listener]: e.target.value })} />
           </Field>
-          <p className="hint">域名、监听和证书在服务表单中配置。发布后由 Worker 检查配置，再热加载。</p>
+          <p className="hint">域名、监听和证书在服务表单中配置。发布后由 机器 检查配置，再热加载。</p>
         </div>}
         {!custom && site.routes.map((r, i) => (
           <RouteEditor
@@ -387,7 +387,7 @@ function SiteForm({
               disabled={missing.length > 0}
               onChange={(e) => setPublishNow(e.target.checked)}
             />
-            <strong>保存后立即发布到已选的 {targets.length} 台 Worker</strong>
+            <strong>保存后立即发布到已选的 {targets.length} 台 机器</strong>
           </label>
           <small className="hint">
             不勾选则仅保存为草稿，稍后可在顶部「批量发布」或「配置发布」页统一校验与下发。
@@ -549,8 +549,8 @@ export default function Services() {
           <span className="health-banner-title">
             <i className="pulse-dot" />
             {failedNodes.length
-              ? `${failedNodes.length} 台 Worker 发布失败`
-              : `${syncingNodes.length} 台 Worker 正在等待配置生效回报`}
+              ? `${failedNodes.length} 台 机器 发布失败`
+              : `${syncingNodes.length} 台 机器 正在等待配置生效回报`}
           </span>
           <span>
             {(failedNodes.length ? failedNodes : syncingNodes).map((n) => n.name).join('、')}
@@ -587,7 +587,7 @@ export default function Services() {
           {accessView === 'shared' ? <AccessPolicies policies={data?.policies || []} services={services} reload={refresh} /> : (
         <Panel title="Nginx IP 黑白名单" flush>
           <div className="panel-toolbar">
-            <span className="hint">选择服务配置 IPv4、IPv6 或 CIDR，保存规则后可立即下发并查看 Worker 回报。</span>
+            <span className="hint">选择服务配置 IPv4、IPv6 或 CIDR，保存规则后可立即下发并查看 机器 回报。</span>
           </div>
           <Grid rows={services} rowKey={(s) => s.id} empty="尚无服务" columns={[
             {
@@ -638,9 +638,9 @@ export default function Services() {
                 <option value="static">静态资源</option>
                 <option value="proxy">反向代理</option>
               </select>
-              <select className="compact-select" aria-label="筛选 Worker" value={workerFilter}
+              <select className="compact-select" aria-label="筛选 机器" value={workerFilter}
                 onChange={(e) => setWorkerFilter(e.target.value)}>
-                <option value="">全部 Worker</option>
+                <option value="">全部 机器</option>
                 {nodes.map((node) => <option key={node.id} value={node.id}>{node.name}</option>)}
               </select>
               {policyFilter && <LinkButton onClick={() => {
@@ -704,10 +704,10 @@ export default function Services() {
           <Grid
             rows={nodes}
             rowKey={(n) => n.id}
-            empty="尚未接入 Worker 节点"
+            empty="尚未接入 机器"
             columns={[
               {
-                title: '目标 Worker',
+                title: '目标 机器',
                 cell: (n) => (
                   <>
                     <LinkButton onClick={() => setFocus(n.id)}>{n.name}</LinkButton>

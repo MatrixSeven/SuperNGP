@@ -205,7 +205,7 @@ export default function SettingsPage() {
             ['通知状态', data ? (data.settings.enabled ? '启用' : '暂停') : '—'],
             ['Bark', channel(data?.settings.barkConfigured)],
             ['通用 Webhook', channel(data?.settings.webhookConfigured)],
-            ['告警事件', '证书到期、TLS 检查异常、签发或续期失败、配置部署失败、Worker 离线'],
+            ['告警事件', '证书到期、TLS 检查异常、签发或续期失败、配置部署失败、机器 离线'],
           ]}
         />
         <div className="actions gap-top">

@@ -127,7 +127,7 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
         if (failed) throw Error(failed.nodeName + ' · ' + failed.applyError)
         await new Promise((resolve) => window.setTimeout(resolve, 1000))
       }
-      Message.info('入口状态已下发，等待 Worker 生效')
+      Message.info('入口状态已下发，等待 机器 生效')
       reload()
     } catch (err) {
       Message.error(message(err))
@@ -154,8 +154,8 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
           <Segments value={mode} onChange={(value) => { setMode(value); setPage(0) }} items={[
             ['all', '全部'], ['issues', '异常或待同步'], ['expiring', '证书即将到期'], ['http', '仅 HTTP'],
           ]} />
-          <select className="compact-select" aria-label="筛选入口 Worker" value={worker} onChange={(e) => { setWorker(e.target.value); setPage(0) }}>
-            <option value="">全部 Worker</option>
+          <select className="compact-select" aria-label="筛选入口 机器" value={worker} onChange={(e) => { setWorker(e.target.value); setPage(0) }}>
+            <option value="">全部 机器</option>
             {nodes.map((node) => <option key={node.id} value={node.id}>{node.name}</option>)}
           </select>
           <select className="compact-select" aria-label="入口类型筛选" value={kind} onChange={(e) => { setKind(e.target.value as RouteKindFilter); setPage(0) }}>
@@ -180,7 +180,7 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
                 disabled={!site.enabled || !!changing} onChange={(value) => void toggleDomain(site, domain, value)} />
             </div>
             <button type="button" className="link-button entry-clip" title={site.name} onClick={() => edit(site)}>{site.name}</button>
-            {site.enabled && !!changed?.length && <small className="entry-secondary" title={failure?.applyError}>{failure ? '入口同步失败' : '等待 Worker 生效'}</small>}
+            {site.enabled && !!changed?.length && <small className="entry-secondary" title={failure?.applyError}>{failure ? '入口同步失败' : '等待 机器 生效'}</small>}
           </div>
         } },
         { title: '协议与端口', width: 158, cell: ({ site }) => {
@@ -209,7 +209,7 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
               aria-label={`查看证书 ${cert.name}，${health.label}`} onClick={() => inspect(cert.id)}>{badge}</button> : badge}</span>
           </div>
         } },
-        { title: '生效 Worker / 目标', width: 196, cell: ({ site, domain }) => {
+        { title: '生效 机器 / 目标', width: 196, cell: ({ site, domain }) => {
           const list = applied(site, domain)
           const node = list.find((row) => row.nodeStatus === 'online') || list[0]
           const workerNames = list.map((row) => row.nodeName + (row.nodeStatus === 'online' ? '（在线）' : '（离线回报）')).join('、')
@@ -220,7 +220,7 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
               (paths.length > 1 ? ` +${paths.length - 1}` : '')
             : upstreams.find((item) => item.id === route?.upstreamId)?.name || route?.target
           return <div className="entry-cell">
-            <span className="entry-cell-label">Worker / 目标</span>
+            <span className="entry-cell-label">机器 / 目标</span>
             {node ? <div className="entry-workers" title={workerNames}>
               <span className="entry-worker"><i className={'status-pin ' + (node.nodeStatus === 'online' ? 'good' : 'bad')} />
                 <span className="entry-clip">{node.nodeName}</span>

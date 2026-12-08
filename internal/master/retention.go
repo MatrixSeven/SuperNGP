@@ -89,6 +89,9 @@ func (s *Server) maintainNodes() {
 	if _, err := s.pruneHistory(); err != nil {
 		log.Printf("revision retention: %v", err)
 	}
+	if err := s.retireOldReleases(); err != nil {
+		log.Printf("release retention: %v", err)
+	}
 	if pending, err := list[string](s.db, "release-gc"); err == nil {
 		for _, id := range pending {
 			if err := s.unlinkRelease(id); err != nil {

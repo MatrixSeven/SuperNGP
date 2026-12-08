@@ -28,7 +28,7 @@ function errorRate(r: Report) {
 
 export default function Overview() {
   const [range, setRange] = useState<Range>('1h'),
-    [group, setGroup] = useState<'node' | 'machine' | 'service'>('service'),
+    [group, setGroup] = useState<'node' | 'service'>('service'),
     [sortKey, setSortKey] = useState<SortKey>('requests'),
     [sortAsc, setSortAsc] = useState(false),
     [epoch, setEpoch] = useState(0),
@@ -129,7 +129,7 @@ export default function Overview() {
 
   const stats = [
     {
-      title: '在线 Worker',
+      title: '在线 机器',
       value: workerState.data ? `${online.length} / ${nodes.length}` : '—',
       sub: !workerState.data ? '正在读取' : offline.length || pending ? [offline.length ? offline.length + ' 台离线' : '', pending ? pending + ' 台待接入' : ''].filter(Boolean).join(' · ') : nodes.length ? '全部在用节点在线' : '尚未接入节点',
       icon: IconDesktop,
@@ -172,8 +172,8 @@ export default function Overview() {
         <span className="health-banner-title"><i className="pulse-dot" />
           {!inventory.data || !workerState.data ? (inventory.error || workerState.error) ? '无法读取集群状态' : '正在读取集群状态' : hasFailed ? '集群有异常' : hasWarnings ? '集群有待关注事项' : '集群运行正常'}
         </span>
-        {!!offline.length && <a href="#nodes">{offline.length} 台 Worker 离线</a>}
-        {!!pending && <a href="#nodes">{pending} 台 Worker 待接入</a>}
+        {!!offline.length && <a href="#nodes">{offline.length} 台 机器 离线</a>}
+        {!!pending && <a href="#nodes">{pending} 台 机器 待接入</a>}
       </div>
 
       <section className="cluster-rollup" aria-label="当前集群状态">
@@ -210,8 +210,7 @@ export default function Overview() {
             onChange={(value) => { setGroup(value); setTraffic(undefined) }}
             items={[
               ['service', '按服务'],
-              ['node', '按 Worker'],
-              ['machine', '按机器'],
+              ['node', '按机器'],
             ]}
           />
         }
@@ -233,7 +232,7 @@ export default function Overview() {
           empty="此维度尚无访问统计"
           columns={[
             {
-              title: group === 'node' ? 'Worker' : group === 'machine' ? '机器' : '服务',
+              title: group === 'node' ? '机器' : '服务',
               cell: (r) => group === 'service' && inventory.data?.sites.some((site) => site.id === r.id)
                 ? <a className="link-button" href={'#services?site=' + ident(r.id)}>{r.name || r.id}</a>
                 : <strong>{r.name || r.id}</strong>,

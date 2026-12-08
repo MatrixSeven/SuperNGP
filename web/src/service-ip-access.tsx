@@ -27,7 +27,7 @@ export function ServiceIPAccess({ site, close, saved }: {
           { policy: mode === 'off' ? null : { mode, addresses: rows(addresses), sourceHeader: source, trustedProxies: rows(proxies) }, publish },
         )
         const count = Object.keys(result.revisions).length
-        Message.success(count ? '规则已下发给 ' + count + ' 台 Worker，等待生效回报' : '规则草稿已保存')
+        Message.success(count ? '规则已下发给 ' + count + ' 台 机器，等待生效回报' : '规则草稿已保存')
         saved(count > 0)
         close()
       }}
@@ -63,9 +63,9 @@ export function ServiceIPAccess({ site, close, saved }: {
       )}
       <label className="check">
         <input type="checkbox" checked={publish} onChange={(e) => setPublish(e.target.checked)} />
-        立即下发给本服务已发布的 Worker
+        立即下发给本服务已发布的 机器
       </label>
-      <p className="hint">Worker 校验并热重载后，新请求按新规则处理。可在部署详情看生效回报。</p>
+      <p className="hint">机器 校验并热重载后，新请求按新规则处理。可在部署详情看生效回报。</p>
     </FormDialog>
   )
 }

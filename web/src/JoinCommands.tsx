@@ -27,9 +27,9 @@ type Mode = 'background' | 'foreground' | 'rejoin'
 
 function instructions(os: Platform, mode: Mode) {
   if (mode === 'rejoin')
-    return '先停止原 Worker 进程，保留 Nginx 运行。在原安装位置执行命令后，重新启动原 Worker 服务。若使用自定义数据目录，请核对命令中的路径。'
+    return '先停止原 接入进程，保留 Nginx 运行。在原安装位置执行命令后，重新启动原 接入服务。若使用自定义数据目录，请核对命令中的路径。'
   if (mode === 'foreground')
-    return '在目标机器的终端运行，下载进度和 Worker 日志会在终端显示。调试期间保持终端打开。'
+    return '在目标机器的终端运行，下载进度和 机器 日志会在终端显示。调试期间保持终端打开。'
   return os === 'windows'
     ? '用管理员身份打开 PowerShell。下载进度会在终端显示，接入后将安装并启动 Windows 服务，随系统开机运行。'
     : '在目标机器的 Bash 中运行并查看下载进度。root 安装 systemd 系统服务。普通用户安装用户服务，脚本会尝试启用 lingering，以便开机后无需登录即可运行。'
@@ -50,6 +50,7 @@ export function JoinCommands({
   const install = os === 'linux' ? info.linux_command : info.windows_command
   const packages = nginxPackages[os].filter((pkg) => info.nginx_packages?.includes(pkg.file))
   const [selected, setSelected] = useState<Mode>()
+  const [format, setFormat] = useState<'quick' | 'script'>('quick')
   const [liveNode, setLiveNode] = useState<NodeRow>()
   useEffect(() => {
     const controller = new AbortController()
@@ -75,10 +76,14 @@ export function JoinCommands({
   if (foreground) commands.push({ mode: 'background', label: '后台守护', raw: install })
   commands.push({ mode: 'foreground', label: '前台调试', raw: foreground || install })
   const { mode, raw } = commands.find((item) => item.mode === selected) || commands[0]
+  const quick = os === 'linux' && mode !== 'rejoin'
+    ? mode === 'foreground' ? info.linux_foreground_quick_command : info.linux_quick_command
+    : undefined
+  const command = quick && format === 'quick' ? quick : raw
   const platform = os === 'linux' ? platforms[0] : platforms[1]
   const highlighted = useMemo(
-    () => hljs.highlight(raw, { language: platform.language, ignoreIllegals: true }).value,
-    [raw, platform.language],
+    () => hljs.highlight(command, { language: platform.language, ignoreIllegals: true }).value,
+    [command, platform.language],
   )
   const group = useId(),
     panel = group + '-command'
@@ -159,7 +164,8 @@ export function JoinCommands({
               对同一个服务执行 <code>stop</code>，运行下方命令，再执行 <code>start</code>。
             </p>
           )}
-          <KVCode label={platform.label + ' 命令'} value={raw}>
+          {quick && <Segments value={format} onChange={setFormat} items={[['quick', '一键执行'], ['script', '完整脚本']]} />}
+          <KVCode label={platform.label + ' 命令'} value={command}>
             <code className="join-highlight" dangerouslySetInnerHTML={{ __html: highlighted }} />
           </KVCode>
           {os === 'linux' && <div className="actions">
@@ -170,7 +176,7 @@ export function JoinCommands({
             <section className="form-block">
               <h3>Nginx 安装包</h3>
               <p className="hint">
-                Worker 优先使用本机已有的 Nginx，缺少时会优先从 HTTPS Master 下载匹配的安装包。
+                机器 优先使用本机已有的 Nginx，缺少时会优先从 HTTPS Master 下载匹配的安装包。
               </p>
               <div className="actions gap-top">
                 {packages.map(({ file, label }) => (

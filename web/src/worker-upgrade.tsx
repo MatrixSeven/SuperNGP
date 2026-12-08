@@ -25,13 +25,13 @@ export function UpgradeStatus({ node }: { node: NodeRow }) {
     case 'failed': return <Chip tone="bad">升级失败</Chip>
     case 'staged': return <Chip tone="blue">等待新版启动回报</Chip>
     case 'downloading': return <Chip tone="blue">{node.status === 'online' ? '正在下载与校验' : '连接中断 · 等待恢复'}</Chip>
-    case 'pending': return <Chip tone="warn">{node.status === 'online' ? '已下发 · 等待回报' : '等待 Worker 上线'}</Chip>
+    case 'pending': return <Chip tone="warn">{node.status === 'online' ? '已下发 · 等待回报' : '等待 机器 上线'}</Chip>
     default: return <Chip>暂无任务</Chip>
   }
 }
 
 export function UpgradeImpact() {
-  return <p className="note upgrade-impact">升级会切换 Worker 进程。健康的 Nginx 会继续用当前配置处理流量。日志、指标和配置操作要等 Worker 恢复连接。</p>
+  return <p className="note upgrade-impact">升级会切换 接入进程。健康的 Nginx 会继续用当前配置处理流量。日志、指标和配置操作要等 机器 恢复连接。</p>
 }
 
 export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
@@ -49,7 +49,6 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
     : request<Release[]>('/releases', 'GET', undefined, signal), [tracking])
   const current = pending && node.upgradeAttempt === pending.before ? pending.result : node
   const options = (releases.data || []).filter((release) => matchesWorker(release, current) && release.version !== current.version)
-    .sort((a, b) => b.version.localeCompare(a.version, undefined, { numeric: true }))
   const release = options.find((option) => option.id === chosen)
 
   if (tracking) {
@@ -72,8 +71,8 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
           <ErrorBox error={current.upgradeError} />
           {upgradeActive(current) && (
             <p className="hint">{current.status === 'offline'
-              ? '任务已保存，Worker 重连后会继续。不必重复下发。'
-              : '下载期间 Worker 继续发心跳。完成校验和正在执行的 HTTP-01 签发后切换，收到新版回报后标记为已升级。'}</p>
+              ? '任务已保存，机器 重连后会继续。不必重复下发。'
+              : '下载期间 机器 继续发心跳。完成校验和正在执行的 HTTP-01 签发后切换，收到新版回报后标记为已升级。'}</p>
           )}
           {!upgradeActive(current) && hasUpgradePlatform(current) && (
             <Button onClick={() => {
@@ -91,7 +90,7 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
 
   return (
     <FormDialog
-      title={'升级 Worker · ' + node.name}
+      title={'升级 机器 · ' + node.name}
       close={close}
       ok={node.status === 'online' ? '确认下发' : '确认排队'}
       disabled={!release || upgradeActive(node) || !hasUpgradePlatform(node)}
@@ -101,7 +100,7 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
         setPending({ before: node.upgradeAttempt, result })
         saved()
         setTracking(true)
-        Message.success('升级任务已保存，等待 Worker 回报')
+        Message.success('升级任务已保存，等待 机器 回报')
       }}
     >
       <div className="upgrade-version-pair">
@@ -133,7 +132,7 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
       )}
       <p className="hint">匹配到基线时优先下载差分包，其他情况使用完整包。</p>
       {!options.length && releases.loading && <p className="hint">正在读取版本包…</p>}
-      {node.status !== 'online' && <p className="hint">Worker 当前离线，重连后开始处理此任务。</p>}
+      {node.status !== 'online' && <p className="hint">机器 当前离线，重连后开始处理此任务。</p>}
       {!options.length && !releases.loading && (
         <div className="actions">
           <span className="hint">没有可切换的兼容版本。</span>
