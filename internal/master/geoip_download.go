@@ -117,7 +117,7 @@ func (p *geoIPDownloadProgress) Read(data []byte) (int, error) {
 }
 
 func (s *Server) updateGeoIP(settings geoIPSettings) error {
-	ctx, cancel := context.WithTimeout(s.ctx, 3*time.Minute)
+	ctx, cancel := context.WithTimeout(s.ctx, 7*time.Minute)
 	defer cancel()
 	target, err := geoIPDownloadURL(settings)
 	if err != nil {
@@ -130,7 +130,7 @@ func (s *Server) updateGeoIP(settings geoIPSettings) error {
 		}
 	}
 	transport := &http.Transport{
-		DialContext: dialGeoIPSource, TLSHandshakeTimeout: 10 * time.Second,
+		DialContext: dialGeoIPSource, TLSHandshakeTimeout: 10 * time.Second, ForceAttemptHTTP2: true,
 		ResponseHeaderTimeout: 20 * time.Second, MaxResponseHeaderBytes: 1 << 20,
 	}
 	defer transport.CloseIdleConnections()
@@ -157,7 +157,7 @@ func (s *Server) updateGeoIP(settings geoIPSettings) error {
 		return fmt.Errorf("下载地址返回 HTTP %d", resp.StatusCode)
 	}
 	if resp.ContentLength > geoIPMaxBytes {
-		return errors.New("地理位置库超过 128 MiB")
+		return errors.New("地理位置库超过 192 MiB")
 	}
 	g := &s.geoIP
 	g.mu.Lock()
@@ -190,7 +190,7 @@ func (s *Server) updateGeoIP(settings geoIPSettings) error {
 		return fmt.Errorf("保存地理位置库失败：%w", err)
 	}
 	if n > geoIPMaxBytes || progress.downloaded > geoIPMaxBytes {
-		return errors.New("地理位置库超过 128 MiB")
+		return errors.New("地理位置库超过 192 MiB")
 	}
 	g.mu.Lock()
 	g.status.Downloaded, g.status.Phase = progress.downloaded, "verifying"

@@ -5,11 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestGeoIPDownloadURL(t *testing.T) {
-	u, err := geoIPDownloadURL(geoIPSettings{SourceURL: geoIPDefaultURL, ProxyPrefix: "https://mirror.example/download"})
-	if err != nil || u.String() != "https://mirror.example/download/"+geoIPDefaultURL {
+	u, err := geoIPDownloadURL(geoIPSettings{SourceURL: geoIPGitHubURL, ProxyPrefix: "https://mirror.example/download"})
+	if err != nil || u.String() != "https://mirror.example/download/"+geoIPGitHubURL {
 		t.Fatalf("unexpected accelerator URL: %v, %v", u, err)
 	}
 	for _, address := range []string{"http://example.com/city.mmdb", "https://127.0.0.1/", "https://[::1]/", "https://user@example.com/city.mmdb"} {
@@ -28,7 +29,7 @@ func TestGeoIPUpdateRejectsInvalidDatabase(t *testing.T) {
 	f := newFixture(t)
 	var status geoIPStatus
 	f.call("GET", "/api/geoip", nil, 200, "", &status)
-	if status.SourceURL != geoIPDefaultURL || status.Phase != "idle" || status.Dataset != nil {
+	if status.SourceURL != "" || status.DefaultURL != geoIPDefaultURL(time.Now()) || status.Phase != "idle" || status.Dataset != nil {
 		t.Fatalf("unexpected initial status: %+v", status)
 	}
 	f.call("POST", "/api/geoip/update", geoIPSettings{SourceURL: "https://127.0.0.1/city.mmdb"}, 400, "", nil)

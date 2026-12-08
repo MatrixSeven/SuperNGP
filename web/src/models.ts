@@ -200,6 +200,7 @@ export interface LogRow {
   authority?: string
   client?: string
   location?: string
+  locationSource?: 'db-ip' | 'maxmind'
   peer?: string
   httpProtocol?: string
   headers?: Record<string, string>

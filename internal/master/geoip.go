@@ -17,8 +17,12 @@ import (
 	"super-ngp/internal/protocol"
 )
 
-const geoIPDefaultURL = "https://raw.githubusercontent.com/P3TERX/GeoLite.mmdb/download/GeoLite2-City.mmdb"
-const geoIPMaxBytes = 128 << 20
+const geoIPGitHubURL = "https://raw.githubusercontent.com/P3TERX/GeoLite.mmdb/download/GeoLite2-City.mmdb"
+const geoIPMaxBytes = 192 << 20
+
+func geoIPDefaultURL(now time.Time) string {
+	return "https://download.db-ip.com/free/dbip-city-lite-" + now.Format("2006-01") + ".mmdb.gz"
+}
 
 type geoIPSettings struct {
 	SourceURL   string `json:"sourceUrl"`
@@ -35,6 +39,7 @@ type geoIPDataset struct {
 type geoIPStatus struct {
 	geoIPSettings
 	DefaultURL string        `json:"defaultUrl"`
+	GitHubURL  string        `json:"gitHubUrl"`
 	Dataset    *geoIPDataset `json:"dataset,omitempty"`
 	Phase      string        `json:"phase"`
 	Downloaded int64         `json:"downloaded"`
@@ -52,12 +57,9 @@ func (s *Server) geoIPPath() string { return filepath.Join(s.opts.DataDir, "geoi
 
 func (s *Server) loadGeoIP() {
 	g := &s.geoIP
-	g.status = geoIPStatus{DefaultURL: geoIPDefaultURL, Phase: "idle"}
+	g.status = geoIPStatus{GitHubURL: geoIPGitHubURL, Phase: "idle"}
 	if settings, err := load[geoIPSettings](s.db, "system", "geoip-source"); err == nil {
 		g.status.geoIPSettings = settings
-	}
-	if g.status.SourceURL == "" {
-		g.status.SourceURL = geoIPDefaultURL
 	}
 	reader, info, err := openGeoIP(s.geoIPPath())
 	if err == nil {
@@ -81,9 +83,15 @@ func (s *Server) geoIPRoutes() {
 	s.route("GET /api/geoip", true, func(http.ResponseWriter, *http.Request) (any, error) {
 		s.geoIP.mu.RLock()
 		defer s.geoIP.mu.RUnlock()
-		return s.geoIP.status, nil
+		return s.geoIP.view(), nil
 	})
 	s.route("POST /api/geoip/update", true, s.startGeoIPUpdate)
+}
+
+func (g *geoIPStore) view() geoIPStatus {
+	result := g.status
+	result.DefaultURL = geoIPDefaultURL(time.Now())
+	return result
 }
 
 func (s *Server) startGeoIPUpdate(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -93,10 +101,11 @@ func (s *Server) startGeoIPUpdate(_ http.ResponseWriter, r *http.Request) (any, 
 	}
 	settings.SourceURL = strings.TrimSpace(settings.SourceURL)
 	settings.ProxyPrefix = strings.TrimRight(strings.TrimSpace(settings.ProxyPrefix), "/")
-	if settings.SourceURL == "" {
-		settings.SourceURL = geoIPDefaultURL
+	resolved := settings
+	if resolved.SourceURL == "" {
+		resolved.SourceURL = geoIPDefaultURL(time.Now())
 	}
-	if _, err := geoIPDownloadURL(settings); err != nil {
+	if _, err := geoIPDownloadURL(resolved); err != nil {
 		return nil, problem(400, "%s", err)
 	}
 	g := &s.geoIP
@@ -117,7 +126,7 @@ func (s *Server) startGeoIPUpdate(_ http.ResponseWriter, r *http.Request) (any, 
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		err := s.updateGeoIP(settings)
+		err := s.updateGeoIP(resolved)
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		g.status.Phase = "idle"
@@ -125,7 +134,7 @@ func (s *Server) startGeoIPUpdate(_ http.ResponseWriter, r *http.Request) (any, 
 			g.status.Error = err.Error()
 		}
 	}()
-	return g.status, nil
+	return g.view(), nil
 }
 
 func (g *geoIPStore) locate(entries []protocol.LogEntry) {
@@ -135,6 +144,7 @@ func (g *geoIPStore) locate(entries []protocol.LogEntry) {
 		return
 	}
 	cache := make(map[string]string)
+	source := geoIPProvider(g.reader.Metadata.DatabaseType)
 	for i := range entries {
 		entry := &entries[i]
 		if entry.Client == "" {
@@ -146,6 +156,21 @@ func (g *geoIPStore) locate(entries []protocol.LogEntry) {
 			cache[entry.Client] = place
 		}
 		entry.Location = place
+		if place != "" && place != "内网或保留地址" {
+			entry.LocationSource = source
+		}
+	}
+}
+
+func geoIPProvider(kind string) string {
+	kind = strings.ToLower(kind)
+	switch {
+	case strings.HasPrefix(kind, "dbip"):
+		return "db-ip"
+	case strings.HasPrefix(kind, "geolite2"), strings.HasPrefix(kind, "geoip2"):
+		return "maxmind"
+	default:
+		return ""
 	}
 }
 

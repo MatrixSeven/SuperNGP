@@ -263,27 +263,28 @@ type TrafficDetail struct {
 }
 
 type LogEntry struct {
-	Time         time.Time         `json:"time"`
-	Kind         string            `json:"kind"`
-	SiteID       string            `json:"siteId,omitempty"`
-	Level        string            `json:"level,omitempty"`
-	Host         string            `json:"host,omitempty"`
-	Method       string            `json:"method,omitempty"`
-	Path         string            `json:"path,omitempty"`
-	Scheme       string            `json:"scheme,omitempty"`
-	Authority    string            `json:"authority,omitempty"`
-	Client       string            `json:"client,omitempty"`
-	Location     string            `json:"location,omitempty"`
-	Peer         string            `json:"peer,omitempty"`
-	HTTPProtocol string            `json:"httpProtocol,omitempty"`
-	Headers      map[string]string `json:"headers,omitempty"`
-	RequestID    string            `json:"requestId,omitempty"`
-	Status       int               `json:"status,omitempty"`
-	Upstream     string            `json:"upstream,omitempty"`
-	DurationMS   float64           `json:"durationMs,omitempty"`
-	Bytes        int64             `json:"bytes,omitempty"`
-	Revision     int64             `json:"revision,omitempty"`
-	Message      string            `json:"message,omitempty"`
+	Time           time.Time         `json:"time"`
+	Kind           string            `json:"kind"`
+	SiteID         string            `json:"siteId,omitempty"`
+	Level          string            `json:"level,omitempty"`
+	Host           string            `json:"host,omitempty"`
+	Method         string            `json:"method,omitempty"`
+	Path           string            `json:"path,omitempty"`
+	Scheme         string            `json:"scheme,omitempty"`
+	Authority      string            `json:"authority,omitempty"`
+	Client         string            `json:"client,omitempty"`
+	Location       string            `json:"location,omitempty"`
+	LocationSource string            `json:"locationSource,omitempty"`
+	Peer           string            `json:"peer,omitempty"`
+	HTTPProtocol   string            `json:"httpProtocol,omitempty"`
+	Headers        map[string]string `json:"headers,omitempty"`
+	RequestID      string            `json:"requestId,omitempty"`
+	Status         int               `json:"status,omitempty"`
+	Upstream       string            `json:"upstream,omitempty"`
+	DurationMS     float64           `json:"durationMs,omitempty"`
+	Bytes          int64             `json:"bytes,omitempty"`
+	Revision       int64             `json:"revision,omitempty"`
+	Message        string            `json:"message,omitempty"`
 }
 
 type LogResult struct {

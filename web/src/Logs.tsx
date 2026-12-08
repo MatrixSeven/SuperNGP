@@ -663,6 +663,12 @@ export default function Logs() {
           )}
         </Sheet>
       )}
+      {(displayRows.some((row) => row.locationSource === 'db-ip') || active?.locationSource === 'db-ip') && (
+        <small className="hint"><a href="https://db-ip.com/" target="_blank" rel="noreferrer">IP Geolocation by DB-IP</a></small>
+      )}
+      {(displayRows.some((row) => row.locationSource === 'maxmind') || active?.locationSource === 'maxmind') && (
+        <small className="hint"><a href="https://www.maxmind.com/" target="_blank" rel="noreferrer">IP 地理位置由 MaxMind 提供</a></small>
+      )}
       {block?.row.client && (
         <BlockIP client={block.row.client} host={block.row.host} siteId={block.row.siteId} nodeId={block.nodeId}
           close={() => setBlock(undefined)} />
