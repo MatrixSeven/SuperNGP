@@ -7,12 +7,13 @@ require (
 	github.com/alibabacloud-go/darabonba-openapi/v2 v2.1.8
 	github.com/go-acme/lego/v4 v4.25.2
 	github.com/miekg/dns v1.1.67
+	github.com/oschwald/maxminddb-golang/v2 v2.9.1
 	github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/common v1.0.1210
 	github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/dnspod v1.0.1128
 	github.com/totallygamerjet/bsdiff v1.0.0
 	golang.org/x/crypto v0.58.0
-	golang.org/x/net v0.60.0
-	golang.org/x/sys v0.49.0
+	golang.org/x/net v0.61.0
+	golang.org/x/sys v0.50.0
 	modernc.org/sqlite v1.34.5
 )
 
@@ -37,10 +38,10 @@ require (
 	github.com/ncruces/go-strftime v0.1.9 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/tjfoc/gmsm v1.4.1 // indirect
-	golang.org/x/mod v0.41.0 // indirect
+	golang.org/x/mod v0.42.0 // indirect
 	golang.org/x/sync v0.24.0 // indirect
 	golang.org/x/text v0.43.0 // indirect
-	golang.org/x/tools v0.51.0 // indirect
+	golang.org/x/tools v0.52.0 // indirect
 	gopkg.in/ini.v1 v1.67.0 // indirect
 	modernc.org/libc v1.55.3 // indirect
 	modernc.org/mathutil v1.6.0 // indirect

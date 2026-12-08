@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Button, Message } from '@arco-design/web-react'
 import { IconPlus } from '@arco-design/web-react/icon'
-import { ident, message, request } from './api'
+import { ident, request } from './api'
 import { Field, FormDialog, LinkButton, Segments } from './ui'
 import type { AccessPolicy, Cert, NodeRow, Site, Upstream } from './models'
 import { bindingNodes, NodeChecks } from './node-ui'
@@ -25,7 +25,7 @@ export default function SiteForm({
   certs: Cert[]
   policies: AccessPolicy[]
   close: () => void
-  saved: (site: Site, published: boolean) => void
+  saved: (site: Site) => void
   embedded?: boolean
 }) {
   const [site, setSite] = useState(() => ({
@@ -33,7 +33,6 @@ export default function SiteForm({
   })),
     [domains, setDomains] = useState(initial.domains.join('\n')),
     [domainPatterns, setDomainPatterns] = useState((initial.serverNamePatterns || []).join('\n')),
-    [publishNow, setPublishNow] = useState(false),
     [listener, setListener] = useState<'http' | 'https'>(initial.httpsPort ? 'https' : 'http')
   function field<K extends keyof Site>(key: K, v: Site[K]) {
     setSite((p) => ({ ...p, [key]: v }))
@@ -74,7 +73,7 @@ export default function SiteForm({
       embedded={embedded}
       title={site.id ? '编辑服务' : '新建服务'}
       close={close}
-      ok={publishNow && targets.length ? '保存并立即发布' : '保存草稿'}
+      ok="保存草稿"
       submit={async () => {
         const payload = {
           ...site,
@@ -95,19 +94,8 @@ export default function SiteForm({
           if (r.type === 'static' && !r.path.endsWith('/')) throw Error('静态目录路径前缀应以 / 结尾')
         }
         const result = await request<Site>('/services' + (site.id ? '/' + ident(site.id) : ''), site.id ? 'PUT' : 'POST', payload)
-        if (publishNow && targets.length) {
-          try {
-            await request('/publish', 'POST', { nodeIds: targets })
-          } catch (error) {
-            saved(result, false)
-            Message.error('草稿已保存，发布失败：' + message(error))
-            return
-          }
-          Message.success('服务已保存并下发发布版本，请查看节点生效状态')
-        } else {
-          Message.success('服务草稿已保存（需发布后在机器生效）')
-        }
-        saved(result, publishNow && targets.length > 0)
+        Message.success('服务草稿已保存')
+        saved(result)
       }}
     >
       <section className="form-section">
@@ -376,22 +364,6 @@ export default function SiteForm({
         </div>
       </details>}
 
-      {targets.length > 0 && (
-        <section className="form-section">
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={publishNow}
-              disabled={missing.length > 0}
-              onChange={(e) => setPublishNow(e.target.checked)}
-            />
-            <strong>保存后立即发布到已选的 {targets.length} 台机器</strong>
-          </label>
-          <small className="hint">
-            不勾选则仅保存为草稿，稍后可在顶部「批量发布」或「配置发布」页统一校验与下发。
-          </small>
-        </section>
-      )}
     </FormDialog>
   )
 }

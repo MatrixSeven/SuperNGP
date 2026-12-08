@@ -6,7 +6,7 @@ import { Chip, ErrorBox, Grid, Heading, LinkButton, Panel, Refresh, Segments } f
 import { blankSite } from './models'
 import type { AccessPolicy, Cert, HostReport, NodeRow, Report, Site, Upstream } from './models'
 import { NodeSheet } from './NodeSheet'
-import { PublishDialog } from './node-dialogs'
+import { PublishDialog, sitePublication, usePublication } from './Publishing'
 import SiteForm from './SiteForm'
 import ServiceDetail, { type ServiceDetailTab } from './ServiceDetail'
 import PublishCenter from './PublishCenter'
@@ -23,10 +23,10 @@ type ServiceTab = 'domains' | 'sites' | 'upstreams' | 'access' | 'publish'
 type SiteFilter = 'all' | 'enabled' | 'disabled' | 'unassigned'
 
 export default function Services() {
-  const { params, setParams } = useHashRoute()
+  const { page, params, navigate, setParams } = useHashRoute()
   const key = params.get('tab')
-  const tab = (key && ['domains', 'sites', 'upstreams', 'access', 'publish'].includes(key) ? key
-    : ['q', 'site', 'upstream', 'worker', 'policy'].some((k) => params.has(k)) ? 'sites' : 'domains') as ServiceTab
+  const tab = (page === 'domains' || page === 'upstreams' ? page
+    : key && ['domains', 'sites', 'upstreams', 'access', 'publish'].includes(key) ? key : 'sites') as ServiceTab
   const accessView = params.get('view') === 'legacy' ? 'separate' : 'shared'
   const selection = params.get('site') || ''
   const workerFilter = params.get('worker') || ''
@@ -37,14 +37,21 @@ export default function Services() {
   const search = params.get('q') || ''
   const [site, setSite] = useState<Site>()
   const [certFocus, setCertFocus] = useState('')
-  const [publish, setPublish] = useState(false)
-  const [publishTargets, setPublishTargets] = useState<string[]>([])
+  const [publish, setPublish] = useState<{ title: string; nodeIds: string[]; siteId?: string }>()
   const [newDraft, setNewDraft] = useState<Site>()
   const focus = params.get('focus') || ''
   const openNode = (focus: string, nodeTab?: 'publish') => setParams({ focus, nodeTab })
   const openSite = (site: Site, serviceTab: ServiceDetailTab = 'overview', certificateAction?: 'issue' | 'switch', serviceAction?: 'access') =>
     setParams({ tab, site: site.id, serviceTab, certificateAction, serviceAction })
-  const startPublish = (ids: string[] = []) => { setPublishTargets(ids); setPublish(true) }
+  const publication = usePublication()
+  const publicationPlans = publication.error ? [] : publication.data || []
+  const publishable = publicationPlans.filter((plan) => plan.token)
+  const openPublish = (nodeIds: string[], title: string, siteId?: string) => {
+    if (nodeIds.length) setPublish({ title, nodeIds, siteId })
+  }
+  const startBatch = () => openPublish(publishable.map((plan) => plan.nodeId), '批量发布与同步')
+  const startService = (service: Site, nodeIds = sitePublication(publicationPlans, service).map((plan) => plan.nodeId)) =>
+    openPublish(nodeIds, service.name + ' · 机器配置', service.id)
 
   const { data, error, loading, reload } = useResource(
     async (s) => {
@@ -79,8 +86,10 @@ export default function Services() {
   const plans = new Map(certificates.flatMap((cert) => cert.siteId ? [[cert.siteId, cert] as const] : []))
   const focusedCert = certById.get(certFocus)
 
-  const failedNodes = nodes.filter((n) => n.applyError)
-  const syncingNodes = nodes.filter((n) => !n.applyError && n.desiredRevision !== n.appliedRevision)
+  const failedNodes = publicationPlans.filter((plan) => plan.applyError)
+  const changedNodes = publicationPlans.filter((plan) => plan.action === 'publish')
+  const syncingNodes = publicationPlans.filter((plan) => plan.action === 'sync')
+  const blockedNodes = publicationPlans.filter((plan) => plan.action === 'blocked')
 
   const counts = {
     all: services.length,
@@ -106,6 +115,7 @@ export default function Services() {
   const current = services.find((s) => s.id === selection)
   const refresh = () => {
     reload()
+    publication.reload()
     workerState.reload()
     if (tab === 'sites') reports.reload()
     if (tab === 'domains') hostReports.reload()
@@ -113,9 +123,9 @@ export default function Services() {
 
   return (
     <>
-      <Heading title="流量与入口">
+      <Heading title={page === 'domains' ? '域名入口' : page === 'upstreams' ? '上游服务' : '流量与入口'}>
         {tab !== 'upstreams' && <Refresh click={refresh} loading={loading} />}
-        <Button onClick={() => startPublish(policyFilter ? [...new Set(visibleServices.flatMap((s) => s.nodeIds || []))] : [])}>批量发布</Button>
+        {tab !== 'publish' && publishable.length > 0 && <Button onClick={startBatch}>批量发布（{publishable.length}）</Button>}
         {tab === 'sites' && (
           <Button type="primary" icon={<IconPlus />} onClick={() => setSite(blankSite())}>
             新建服务
@@ -123,29 +133,27 @@ export default function Services() {
         )}
       </Heading>
       <ErrorBox error={error || workerState.error || (tab === 'domains' ? hostReports.error : tab === 'sites' ? reports.error : undefined)} />
+      {tab !== 'publish' && publication.error && <ErrorBox error={'读取发布状态失败：' + publication.error} />}
 
       {newDraft && <div role="status" className="health-banner warn">
         <span>服务草稿「{newDraft.name}」已保存</span>
-        {!!newDraft.nodeIds?.length && <Button type="primary" onClick={() => startPublish(newDraft.nodeIds)}>立即发布 →</Button>}
+        {sitePublication(publicationPlans, newDraft).length > 0 && <Button type="primary" onClick={() => startService(newDraft)}>查看待发布项</Button>}
         <LinkButton onClick={() => setNewDraft(undefined)}>关闭</LinkButton>
       </div>}
 
-      {(failedNodes.length > 0 || syncingNodes.length > 0) && (
-        <div className={'health-banner ' + (failedNodes.length ? 'bad' : 'warn')}>
-          <span className="health-banner-title">
-            <i className="pulse-dot" />
-            {failedNodes.length
-              ? `${failedNodes.length} 台机器发布失败`
-              : `${syncingNodes.length} 台机器正在等待配置生效回报`}
-          </span>
-          <span>
-            {(failedNodes.length ? failedNodes : syncingNodes).map((n) => n.name).join('、')}
-          </span>
-          <LinkButton onClick={() => setParams({ tab: 'publish', site: undefined })}>前往配置发布 →</LinkButton>
+      {tab !== 'publish' && (changedNodes.length || failedNodes.length || syncingNodes.length || blockedNodes.length) > 0 && (
+        <div className={'health-banner ' + (failedNodes.length || blockedNodes.length ? 'bad' : 'warn')} role="status">
+          <span>{[
+            changedNodes.length && `${changedNodes.length} 台有草稿变更`,
+            syncingNodes.length && `${syncingNodes.length} 台等待生效`,
+            failedNodes.length && `${failedNodes.length} 台应用失败`,
+            blockedNodes.length && `${blockedNodes.length} 台发布受阻`,
+          ].filter(Boolean).join(' · ')}</span>
+          <LinkButton onClick={() => navigate('services', { tab: 'publish' })}>查看机器发布状态</LinkButton>
         </div>
       )}
 
-      <div className="tabs-line">
+      {page === 'services' && <div className="tabs-line">
         <Segments
           value={tab}
           onChange={(next) => setParams({ tab: next, site: undefined, serviceTab: undefined, worker: undefined, policy: undefined, upstream: undefined, q: undefined, view: undefined })}
@@ -157,16 +165,16 @@ export default function Services() {
             ['publish', '配置发布'],
           ]}
         />
-      </div>
+      </div>}
 
       {tab === 'domains' ? (
         <DomainEntries sites={services} nodes={nodes} upstreams={upstreams} reports={hostReports.data || []}
-          certs={certById} edit={(s) => openSite(s, 'edit')} details={openSite} inspect={setCertFocus} saved={refresh}
-          inspectNode={openNode} publish={(s) => startPublish(s.nodeIds || [])}
+          certs={certById} edit={(s) => openSite(s, 'edit')} inspect={setCertFocus} saved={refresh}
+          inspectNode={openNode} publication={publicationPlans} publish={startService}
           issue={(s) => openSite(s, 'routes', 'issue')}
           create={(domain) => setSite({ ...blankSite(), name: domain, domains: [domain] })} />
       ) : tab === 'upstreams' ? (
-        <Upstreams embedded />
+        <Upstreams embedded saved={refresh} />
       ) : tab === 'access' ? (
         <>
           <div className="tabs-line">
@@ -245,20 +253,21 @@ export default function Services() {
                 : routeURL('services', { tab: 'access' })}>{workerFilter ? '返回机器管理' : '返回来源页'}</a>
             </div>}
             <ServiceInventory services={visibleServices} nodes={nodes} reports={reports.data || []}
-              certificates={certById} upstreams={upstreams} plans={plans} select={openSite} inspect={setCertFocus} inspectNode={openNode} />
+              certificates={certById} upstreams={upstreams} plans={plans} select={openSite} inspect={setCertFocus} inspectNode={openNode}
+              publication={publicationPlans} publish={startService} />
           </Panel>
         </>
-      ) : <PublishCenter nodes={nodes} services={services} inspect={(id) => openNode(id, 'publish')} publish={startPublish} />}
+      ) : <PublishCenter nodes={nodes} publication={publication} inspect={(id) => openNode(id, 'publish')}
+        publish={openPublish} batch={startBatch} />}
 
       {site && <SiteForm initial={site} nodes={workerState.data || []} upstreams={upstreams} certs={certificates}
-        policies={data?.policies || []} close={() => setSite(undefined)} saved={(record, published) => {
+        policies={data?.policies || []} close={() => setSite(undefined)} saved={(record) => {
           setSite(undefined); refresh()
-          if (published) openSite(record, 'deploy')
-          else setNewDraft(record)
+          setNewDraft(record)
         }} />}
       {current && <ServiceDetail key={current.id + ':' + (params.get('certificateAction') || '') + ':' + (params.get('serviceAction') || '')}
         site={current} sites={services} nodes={nodes} allNodes={workerState.data || []} groups={upstreams} certificates={certificates}
-        policies={data?.policies || []} inspectNode={openNode} saved={refresh}
+        policies={data?.policies || []} inspectNode={openNode} saved={refresh} publication={publicationPlans} publish={startService}
         close={() => setParams({ site: undefined, serviceTab: undefined, certificateAction: undefined, serviceAction: undefined })} />}
       {focusedCert && (
         <CertSheet
@@ -267,14 +276,10 @@ export default function Services() {
           sites={services}
           nodes={nodes}
           close={() => setCertFocus('')}
-          saved={reload}
+          saved={refresh}
         />
       )}
-      {publish && (
-        <PublishDialog nodes={nodes}
-          preselected={publishTargets}
-          close={() => setPublish(false)} saved={() => { setNewDraft(undefined); refresh() }} />
-      )}
+      {publish && <PublishDialog {...publish} close={() => setPublish(undefined)} saved={() => { setNewDraft(undefined); refresh() }} />}
       {focused && <NodeSheet key={focused.id} node={focused} sites={services} saved={refresh} close={() => setParams({ focus: undefined, nodeTab: undefined })} />}
     </>
   )

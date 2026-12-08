@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import { Button, Message } from '@arco-design/web-react'
 import { ident, request, useResource } from './api'
-import type { NodeRow, Site } from './models'
+import type { Site } from './models'
 import { Chip, Details, ErrorBox, FormDialog, Grid, LinkButton, Panel, Refresh, Sheet } from './ui'
-import { PublishDialog } from './node-dialogs'
 import { rev, stateNames } from './node-ui'
+import { deploymentState } from './service-health'
+import { publicationAction, type PublicationPlan } from './Publishing'
 
 export interface Deployment {
   nodeId: string
@@ -111,26 +112,27 @@ function Config({ title, site }: { title: string; site?: Site }) {
 }
 export default function ServiceDeployments({
   site,
-  nodes,
   close,
   saved,
   resource,
   embedded,
+  publication,
+  publish,
 }: {
   site: Site
-  nodes: NodeRow[]
   close: () => void
   saved: () => void
   resource: ReturnType<typeof useServiceDeployments>
   embedded?: boolean
+  publication: PublicationPlan[]
+  publish: (ids?: string[]) => void
 }) {
   const path = '/services/' + ident(site.id)
   const { data, error, loading, reload } = resource
-  const [action, setAction] = useState<'unpublish' | 'delete' | 'publish'>(),
+  const [action, setAction] = useState<'unpublish' | 'delete'>(),
     [expanded, setExpanded] = useState('')
   const rows = relevantDeployments(data?.deployments)
   const selected = rows.find((r) => r.nodeId === expanded)
-  const managed = nodes.filter((n) => n.status !== 'retired' && rows.some((r) => r.nodeId === n.id))
   const unpublishAvailable =
     !!data &&
     (data.enabled ||
@@ -168,10 +170,8 @@ export default function ServiceDeployments({
         title="逐节点部署"
         tools={
           <>
-            <Refresh click={reload} loading={loading} />
-            <Button disabled={!managed.length} onClick={() => setAction('publish')}>
-              发布节点配置
-            </Button>
+            <Refresh click={refresh} loading={loading} />
+            {publication.length > 0 && <Button type="primary" onClick={() => publish()}>查看待发布项</Button>}
           </>
         }
         flush
@@ -198,7 +198,7 @@ export default function ServiceDeployments({
               cell: (r) => (
                 <>
                   {revisionText(r.desiredRevision, r.desiredPresent)}
-                  {r.desiredPresent && !r.draftMatchesDesired && (
+                  {!r.draftMatchesDesired && (
                     <small className="subline">与当前草稿有差异</small>
                   )}
                 </>
@@ -215,26 +215,22 @@ export default function ServiceDeployments({
             },
             {
               title: '部署状态',
-              cell: (r) => (
-                <>
-                  <Chip
-                    tone={
-                      r.applyError || r.draftError
-                        ? 'bad'
-                        : r.status === 'applied'
-                          ? 'good'
-                          : r.status === 'not-active'
-                            ? 'neutral'
-                            : 'warn'
-                    }
-                  >
-                    {serviceDeploymentNames[r.status] || r.status}
-                  </Chip>
-                  {(r.applyError || r.draftError) && (
-                    <small className="subline danger-text">{r.applyError || r.draftError}</small>
-                  )}
+              cell: (r) => {
+                const state = deploymentState(r)
+                return <><Chip tone={state.tone}>{state.label}</Chip>
+                  {state.failure && <small className="subline danger-text">{state.failure}</small>}
                 </>
-              ),
+              },
+            },
+            {
+              title: '操作',
+              cell: (r) => {
+                const machine = publication.find((plan) => plan.nodeId === r.nodeId)
+                return <div className="row-actions">
+                  <LinkButton onClick={() => setExpanded(r.nodeId)}>对比配置</LinkButton>
+                  {machine && <Button size="mini" onClick={() => publish([r.nodeId])}>{publicationAction(machine)}</Button>}
+                </div>
+              },
             },
           ]}
         />
@@ -245,6 +241,7 @@ export default function ServiceDeployments({
           tools={<LinkButton onClick={() => setExpanded('')}>收起</LinkButton>}
         >
           <div className="stack">
+            <Config title="当前草稿" site={selected.assigned && site.enabled ? site : undefined} />
             <Config title={'发布目标 ' + rev(selected.desiredRevision)} site={selected.desiredSite} />
             <Config
               title={'最近生效回报 ' + rev(selected.appliedRevision)}
@@ -282,14 +279,6 @@ export default function ServiceDeployments({
           </div>
         </div>
       </Panel>
-      {action === 'publish' && (
-        <PublishDialog
-          nodes={managed}
-          preselected={rows.filter((r) => r.assigned).map((r) => r.nodeId)}
-          close={() => setAction(undefined)}
-          saved={refresh}
-        />
-      )}
       {action === 'unpublish' && (
         <FormDialog
           title={'下线 ' + site.name}

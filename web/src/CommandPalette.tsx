@@ -16,8 +16,11 @@ interface Item {
 const staticPages: Item[] = [
   { id: 'p-overview', group: '页面导航', title: '运行总览', subtitle: '集群态势、趋势图与统计报表', href: '#overview', keywords: 'overview 总览 趋势 报表' },
   { id: 'p-logs', group: '页面导航', title: '日志中心', subtitle: '访问日志、错误日志与实时跟随', href: '#logs', keywords: 'logs 日志 access error tail' },
-  { id: 'p-services', group: '页面导航', title: '服务与路由', subtitle: '站点代理、静态目录与配置发布', href: '#services', keywords: 'services 站点 服务 路由 发布' },
-  { id: 'p-upstreams', group: '页面导航', title: '上游服务', subtitle: '后端组与负载均衡策略', href: '#services?tab=upstreams', keywords: 'upstreams 上游 后端 负载均衡' },
+  { id: 'p-services', group: '页面导航', title: '代理服务', subtitle: '站点代理、静态目录与配置发布', href: '#services', keywords: 'services 站点 服务 路由 发布' },
+  { id: 'p-domains', group: '页面导航', title: '域名入口', subtitle: '域名、证书和实际服务机器', href: '#domains', keywords: 'domains 域名 入口' },
+  { id: 'p-upstreams', group: '页面导航', title: '上游服务', subtitle: '后端组与负载均衡策略', href: '#upstreams', keywords: 'upstreams 上游 后端 负载均衡' },
+  { id: 'p-blocklist', group: '页面导航', title: 'IP 黑名单', subtitle: '按机器或域名阻止请求', href: '#blocklist', keywords: 'blocklist ip blacklist 黑名单 封禁' },
+  { id: 'p-geoip', group: '页面导航', title: 'IP 地理位置', subtitle: '手动更新日志使用的地理位置库', href: '#geoip', keywords: 'geoip mmdb 地理 位置 归属地' },
   { id: 'p-publish', group: '页面导航', title: '配置发布', subtitle: '逐节点预览、发布与回退', href: '#services?tab=publish', keywords: 'publish 发布 回退 diff' },
   { id: 'p-certs', group: '页面导航', title: '证书与安全', subtitle: 'ACME 证书申请、续期与核验', href: '#certificates', keywords: 'certificates 证书 tls ssl acme' },
   { id: 'p-dns', group: '页面导航', title: 'DNS 托管', subtitle: '阿里云 / 腾讯云 DNS 凭据与解析', href: '#certificates?tab=dns', keywords: 'dns 域名 解析' },

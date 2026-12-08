@@ -2,7 +2,6 @@ package master
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"regexp"
@@ -69,6 +68,7 @@ func (s *Server) configRoutes() {
 	s.route("PUT /api/services/{id}/ip-access", true, s.saveIPAccess)
 	s.upstreamRoutes()
 	s.accessPolicyRoutes()
+	s.blacklistRoutes()
 	s.route("GET /api/log-policy", true, func(http.ResponseWriter, *http.Request) (any, error) { return logPolicy(s.db) })
 	s.route("PUT /api/log-policy", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		var p protocol.LogPolicy
@@ -85,6 +85,7 @@ func (s *Server) configRoutes() {
 	})
 	s.route("POST /api/log-policy/publish-rotation", true, s.publishLogRotation)
 	s.route("GET /api/nodes/{id}/preview", true, s.preview)
+	s.conditionalRoute("GET /api/publish/status", s.publishStatus)
 	s.route("GET /api/nodes/{id}/revisions", true, s.revisions)
 	s.route("POST /api/publish", true, s.publish)
 	s.route("POST /api/nodes/{id}/publish", true, s.publish)
@@ -328,9 +329,12 @@ func resolveSnapshot(db queryer, node string, include func(protocol.Site) bool) 
 	if e != nil {
 		return snap, e
 	}
-	if p.WorkerProcesses != "1" && node != "" {
+	if node != "" {
 		n, err := mappingNode(db, node)
 		if err != nil {
+			return snap, err
+		}
+		if err = preserveBlacklist(db, n, &snap); err != nil {
 			return snap, err
 		}
 		if n.OS == "windows" {
@@ -388,60 +392,76 @@ func resolveSnapshot(db queryer, node string, include func(protocol.Site) bool) 
 }
 func (s *Server) preview(_ http.ResponseWriter, r *http.Request) (any, error) {
 	node := r.PathValue("id")
-	n, err := load[Node](s.db, "node", node)
-	if err != nil {
-		return nil, err
-	}
-	var cfg, appliedCfg string
+	var cfg, desiredCfg, appliedCfg string
 	var sites []protocol.Site
-	err = transaction(s.db, func(tx *sql.Tx) error {
+	err := transaction(s.db, func(tx *sql.Tx) error {
+		n, e := activeNode(tx, node)
+		if e != nil {
+			return e
+		}
 		snap, e := build(tx, node, nil)
 		if e != nil {
 			return e
 		}
 		sites = snap.Sites
-		cfg, e = validateRendered(snap)
+		cfg, e = renderPublishPreview(snap)
 		if e != nil {
 			return e
 		}
+		if n.DesiredRevision > 0 {
+			if desired, err := revision(tx, node, n.DesiredRevision); err == nil {
+				desiredCfg, _ = renderPublishPreview(desired)
+			}
+		}
 		if n.AppliedRevision > 0 {
-			var raw []byte
-			if tx.QueryRow("SELECT body FROM revisions WHERE worker=? AND id=?", node, n.AppliedRevision).Scan(&raw) == nil {
-				var old protocol.Snapshot
-				if json.Unmarshal(raw, &old) == nil {
-					if rendered, re := validateRendered(old); re == nil {
-						appliedCfg = rendered
-					}
-				}
+			if applied, err := revision(tx, node, n.AppliedRevision); err == nil {
+				appliedCfg, _ = renderPublishPreview(applied)
 			}
 		}
 		return nil
 	})
-	return map[string]any{"config": cfg, "appliedConfig": appliedCfg, "sites": sites}, err
+	return map[string]any{"config": cfg, "desiredConfig": desiredCfg, "appliedConfig": appliedCfg, "sites": sites}, err
 }
 func (s *Server) publish(_ http.ResponseWriter, r *http.Request) (any, error) {
-	ids := []string{r.PathValue("id")}
-	if ids[0] == "" {
-		var in struct {
-			NodeIDs []string `json:"nodeIds"`
-		}
+	var in struct {
+		NodeIDs []string          `json:"nodeIds"`
+		Review  map[string]string `json:"review"`
+	}
+	if id := r.PathValue("id"); id != "" {
+		in.NodeIDs = []string{id}
+	} else {
 		if e := read(r, &in); e != nil {
 			return nil, e
 		}
-		ids = in.NodeIDs
 	}
-	if len(ids) == 0 {
+	if len(in.NodeIDs) == 0 {
 		return nil, problem(400, "请选择发布目标")
 	}
 	out := map[string]int64{}
 	err := transaction(s.db, func(tx *sql.Tx) error {
-		for _, key := range ids {
+		for _, key := range in.NodeIDs {
 			if out[key] != 0 {
 				continue
 			}
 			n, e := load[Node](tx, "node", key)
 			if e != nil {
 				return e
+			}
+			if in.Review != nil {
+				plan, snap, e := preparePublication(tx, n)
+				if e != nil {
+					return e
+				}
+				if plan.Token == "" || plan.Token != in.Review[key] {
+					return problem(409, "机器 %s 的配置发布状态已变化，请刷新后确认", n.Name)
+				}
+				if plan.Action != "sync" {
+					if e = saveRevision(tx, &n, snap); e != nil {
+						return e
+					}
+				}
+				out[key] = n.DesiredRevision
+				continue
 			}
 			if err := guardMigration(tx, key); err != nil {
 				return err
@@ -464,7 +484,7 @@ func (s *Server) publish(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil
 	})
 	if err == nil {
-		s.wake(ids...)
+		s.wake(in.NodeIDs...)
 	}
 	return map[string]any{"revisions": out}, err
 }
@@ -475,6 +495,17 @@ func preserveChallenges(tx *sql.Tx, n Node, snap *protocol.Snapshot) error {
 	old, err := revision(tx, n.ID, n.DesiredRevision)
 	if err == nil {
 		snap.Challenges = old.Challenges
+	}
+	return err
+}
+
+func preserveBlacklist(db queryer, n Node, snap *protocol.Snapshot) error {
+	if n.DesiredRevision == 0 {
+		return nil
+	}
+	current, err := revision(db, n.ID, n.DesiredRevision)
+	if err == nil {
+		snap.BlockedSources, snap.BlacklistExemptHosts = current.BlockedSources, current.BlacklistExemptHosts
 	}
 	return err
 }
@@ -498,6 +529,9 @@ func (s *Server) rollback(_ http.ResponseWriter, r *http.Request) (any, error) {
 			return e
 		}
 		if e = checkExistingSites(tx, snap); e != nil {
+			return e
+		}
+		if e = preserveBlacklist(tx, n, &snap); e != nil {
 			return e
 		}
 		if e = checkCapabilities(n, snap); e != nil {
@@ -601,20 +635,7 @@ func (s *Server) reapplyNode(_ http.ResponseWriter, r *http.Request) (any, error
 		if e != nil {
 			return e
 		}
-		active, e := activeCertificateNodes(tx)
-		if e != nil {
-			return e
-		}
-		if len(snap.Challenges) > 0 || active[id] {
-			return problem(409, "节点有 HTTP-01 验证任务，请完成清理后重试")
-		}
-		if e = checkExistingSites(tx, snap); e != nil {
-			return e
-		}
-		if e = checkCapabilities(n, snap); e != nil {
-			return e
-		}
-		if _, e = validateRendered(snap); e != nil {
+		if e = validateReapply(tx, n, snap); e != nil {
 			return e
 		}
 		if e = saveRevision(tx, &n, snap); e != nil {
@@ -627,4 +648,22 @@ func (s *Server) reapplyNode(_ http.ResponseWriter, r *http.Request) (any, error
 		s.wake(id)
 	}
 	return map[string]int64{"revision": rev}, e
+}
+
+func validateReapply(tx *sql.Tx, n Node, snap protocol.Snapshot) error {
+	active, err := activeCertificateNodes(tx)
+	if err != nil {
+		return err
+	}
+	if len(snap.Challenges) > 0 || active[n.ID] {
+		return problem(409, "节点有 HTTP-01 验证任务，请完成清理后重试")
+	}
+	if err = checkExistingSites(tx, snap); err != nil {
+		return err
+	}
+	if err = checkCapabilities(n, snap); err != nil {
+		return err
+	}
+	_, err = validateRendered(snap)
+	return err
 }

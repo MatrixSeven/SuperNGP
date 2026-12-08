@@ -3,6 +3,7 @@ import { Button, Message } from '@arco-design/web-react'
 import { IconDownload, IconSettings } from '@arco-design/web-react/icon'
 import { fmt, ident, request, time, useResource } from './api'
 import { bytes } from './models'
+import BlockIP from './BlockIP'
 import { useLogRows } from './log-follow'
 import { useLogPages } from './log-page'
 import type { LogRow, NodeRow, Site } from './models'
@@ -70,6 +71,7 @@ export default function Logs() {
   const [search, setSearch] = useState(filter)
   const [tail, setTail] = useState(false)
   const [active, setActive] = useState<LogRow>()
+  const [block, setBlock] = useState<{ row: LogRow; nodeId?: string }>()
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
   useEffect(() => { setSearch(filter); setActive(undefined) }, [filter, nodeId, service, range, preset])
@@ -218,6 +220,7 @@ export default function Logs() {
         title="日志中心"
         description="按页查询机器上的访问日志、错误日志和接入程序日志，也可实时跟随。"
       >
+        <a className="link-button" href="#geoip">IP 地理位置</a>
         <a className="link-button" href="#system">
           <IconSettings /> 日志轮转策略 →
         </a>
@@ -545,10 +548,14 @@ export default function Logs() {
                   title: '来源 IP',
                   cell: (r: LogRow) => (
                     <>
-                      {r.client ? <button type="button" className="log-chip-btn mono"
-                        title="按此 IP 筛选" onClick={() => applyQuickKeyword(r.client)}>
-                        {r.client}
-                      </button> : '—'}
+                      {r.client ? (
+                        <div className="actions log-source-actions">
+                          <button type="button" className="log-chip-btn mono" title="按此 IP 筛选"
+                            onClick={() => applyQuickKeyword(r.client)}>{r.client}</button>
+                          <LinkButton onClick={() => setBlock({ row: r, nodeId: node?.id })}>加入黑名单</LinkButton>
+                        </div>
+                      ) : '—'}
+                      {r.location && <small className="subline log-field" title={r.location}>{r.location}</small>}
                       {forwardedIP(r) && forwardedIP(r) !== r.client && (
                         <small className="subline log-field" title="代理上报，原始请求头">转发头 {forwardedIP(r)}</small>
                       )}
@@ -604,6 +611,9 @@ export default function Logs() {
                 {active.client && (
                   <LinkButton onClick={() => applyQuickKeyword(active.client)}>按客户端 IP 筛选</LinkButton>
                 )}
+                {active.kind === 'access' && active.client && (
+                  <LinkButton onClick={() => setBlock({ row: active, nodeId: node?.id })}>加入黑名单</LinkButton>
+                )}
                 {active.requestId && (
                   <LinkButton onClick={() => applyQuickKeyword(active.requestId)}>
                     按 Request ID 追踪
@@ -622,6 +632,7 @@ export default function Logs() {
                 ['请求方法', active.method],
                 ['请求 ID', <span className="mono">{active.requestId || '—'}</span>],
                 ['客户端 IP', <span className="mono">{active.client || '—'}</span>],
+                ['IP 地理位置', active.location || '—'],
                 ['直连对端 IP', <span className="mono">{active.peer || active.client || '—'}</span>],
                 ['HTTP 协议', active.httpProtocol],
                 ['HTTP 状态', active.status],
@@ -651,6 +662,10 @@ export default function Logs() {
             </Panel>
           )}
         </Sheet>
+      )}
+      {block?.row.client && (
+        <BlockIP client={block.row.client} host={block.row.host} siteId={block.row.siteId} nodeId={block.nodeId}
+          close={() => setBlock(undefined)} />
       )}
     </>
   )

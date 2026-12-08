@@ -51,6 +51,7 @@ type Server struct {
 	issuing      map[string]bool
 	deliveryWake chan struct{}
 	deltas       releaseDeltaCache
+	geoIP        geoIPStore
 }
 type attempt struct {
 	count int
@@ -101,12 +102,18 @@ func New(opts Options) (*Server, error) {
 		return nil, err
 	}
 	s.opts.Password = ""
+	s.loadGeoIP()
 	s.routes()
 	s.startBackground()
 	s.startNotificationOutbox()
 	return s, nil
 }
-func (s *Server) Close() error                                     { s.cancel(); s.wg.Wait(); return s.db.Close() }
+func (s *Server) Close() error {
+	s.cancel()
+	s.wg.Wait()
+	s.geoIP.close()
+	return s.db.Close()
+}
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
 func (s *Server) bootstrap() error {
 	_, err := load[administrator](s.db, "system", "admin")
@@ -167,6 +174,7 @@ func (s *Server) routes() {
 	s.nodeRoutes()
 	s.configRoutes()
 	s.observationRoutes()
+	s.geoIPRoutes()
 	s.certificateRoutes()
 	s.sslMonitorRoutes()
 	s.wechatRoutes()

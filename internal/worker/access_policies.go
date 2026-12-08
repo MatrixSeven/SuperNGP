@@ -21,13 +21,9 @@ func NormalizeAccessPolicy(policy protocol.AccessPolicy) (protocol.AccessPolicy,
 	entries := make([]protocol.AccessEntry, 0, len(policy.Entries))
 	seen := make(map[string]bool)
 	for _, entry := range policy.Entries {
-		addresses, err := ipNetworks([]string{entry.CIDR}, 1, false)
+		entry, err := NormalizeAccessEntry(entry)
 		if err != nil {
 			return policy, err
-		}
-		entry.CIDR, entry.Note = addresses[0], strings.TrimSpace(entry.Note)
-		if len(entry.Note) > 512 {
-			return policy, fmt.Errorf("%s 的备注最多 512 字节", entry.CIDR)
 		}
 		if seen[entry.CIDR] {
 			return policy, fmt.Errorf("重复的 IP 或 CIDR：%s", entry.CIDR)
@@ -37,6 +33,18 @@ func NormalizeAccessPolicy(policy protocol.AccessPolicy) (protocol.AccessPolicy,
 	}
 	policy.Entries = entries
 	return policy, nil
+}
+
+func NormalizeAccessEntry(entry protocol.AccessEntry) (protocol.AccessEntry, error) {
+	addresses, err := ipNetworks([]string{entry.CIDR}, 1, false)
+	if err != nil {
+		return entry, err
+	}
+	entry.CIDR, entry.Note = addresses[0], strings.TrimSpace(entry.Note)
+	if len(entry.Note) > 512 {
+		return entry, fmt.Errorf("%s 的备注最多 512 字节", entry.CIDR)
+	}
+	return entry, nil
 }
 
 func policyAccess(group protocol.AccessPolicy) *protocol.IPAccess {

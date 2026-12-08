@@ -167,6 +167,8 @@ func siteProjection(snap protocol.Snapshot, id string) protocol.Snapshot {
 	// A per-service comparison excludes instance-wide logging and ACME jobs.
 	result.LogPolicy = protocol.LogPolicy{}
 	result.Challenges = nil
+	result.BlockedSources = nil
+	result.BlacklistExemptHosts = nil
 	return result
 }
 func siteLocks(db queryer, siteID string) ([]string, error) {

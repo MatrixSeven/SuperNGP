@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { Message } from '@arco-design/web-react'
 import { ident, message, request, useResource } from './api'
-import { NodeChecks } from './node-ui'
 import { ErrorBox, Field, FormDialog, KVCode, Refresh } from './ui'
 import type { Join, NodeRow } from './models'
 import { nodeRecovering } from './release-version'
@@ -56,42 +55,6 @@ export function NodeForm({
           placeholder="IP 或主机名"
         />
       </Field>
-    </FormDialog>
-  )
-}
-export function PublishDialog({
-  nodes,
-  preselected,
-  close,
-  saved,
-}: {
-  nodes: NodeRow[]
-  preselected: string[]
-  close: () => void
-  saved: () => void
-}) {
-  const eligible = nodes.filter((node) => node.status !== 'retired' && !nodeRecovering(node))
-  const [ids, setIds] = useState(() => preselected.filter((id) => eligible.some((node) => node.id === id)))
-  const selected = ids.filter((id) => eligible.some((node) => node.id === id))
-  return (
-    <FormDialog
-      title="发布配置"
-      close={close}
-      ok="创建发布版本"
-      disabled={!selected.length}
-      submit={async () => {
-        if (!selected.length) throw Error('请选择至少一个机器')
-        await request('/publish', 'POST', { nodeIds: selected })
-        saved()
-        close()
-        Message.success('已创建目标版本，请查看节点生效回报')
-      }}
-    >
-      <p className="hint">
-        发布将包含选中节点的所有配置草稿。机器收到新版本后先校验配置，再启动或重载 Nginx。
-      </p>
-      <h3>目标机器</h3>
-      <NodeChecks nodes={eligible} value={ids} change={setIds} />
     </FormDialog>
   )
 }

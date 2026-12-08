@@ -28,6 +28,7 @@ const (
 	IPAccessCapability          = "site-ip-access"
 	IPRealCapability            = "site-ip-realip"
 	AccessControlCapability     = "access-control"
+	IPBlacklistCapability       = "ip-blacklist"
 	HostMetricsCapability       = "host-metrics"
 	LocalIngressCapability      = "local-ingress-profile"
 	ManagedIngressCapability    = "managed-ingress"
@@ -132,6 +133,15 @@ type AccessEntry struct {
 	Note string `json:"note,omitempty"`
 }
 
+// BlockedSource applies on the containing Worker. A blank SiteID and Domain
+// apply the network to every HTTP service on that Worker.
+type BlockedSource struct {
+	ID     string `json:"id"`
+	CIDR   string `json:"cidr"`
+	SiteID string `json:"siteId,omitempty"`
+	Domain string `json:"domain,omitempty"`
+}
+
 type AccessPolicy struct {
 	ID        string        `json:"id"`
 	Name      string        `json:"name"`
@@ -183,13 +193,15 @@ type LogPolicy struct {
 }
 
 type Snapshot struct {
-	Revision       int64          `json:"revision"`
-	Sites          []Site         `json:"sites"`
-	Upstreams      []Upstream     `json:"upstreams"`
-	Certificates   []Certificate  `json:"certificates"`
-	AccessPolicies []AccessPolicy `json:"accessPolicies,omitempty"`
-	Challenges     []Challenge    `json:"challenges,omitempty"`
-	LogPolicy      LogPolicy      `json:"logPolicy"`
+	Revision             int64           `json:"revision"`
+	Sites                []Site          `json:"sites"`
+	Upstreams            []Upstream      `json:"upstreams"`
+	Certificates         []Certificate   `json:"certificates"`
+	AccessPolicies       []AccessPolicy  `json:"accessPolicies,omitempty"`
+	BlockedSources       []BlockedSource `json:"blockedSources,omitempty"`
+	BlacklistExemptHosts []string        `json:"blacklistExemptHosts,omitempty"`
+	Challenges           []Challenge     `json:"challenges,omitempty"`
+	LogPolicy            LogPolicy       `json:"logPolicy"`
 }
 
 type Metrics struct {
@@ -261,6 +273,7 @@ type LogEntry struct {
 	Scheme       string            `json:"scheme,omitempty"`
 	Authority    string            `json:"authority,omitempty"`
 	Client       string            `json:"client,omitempty"`
+	Location     string            `json:"location,omitempty"`
 	Peer         string            `json:"peer,omitempty"`
 	HTTPProtocol string            `json:"httpProtocol,omitempty"`
 	Headers      map[string]string `json:"headers,omitempty"`

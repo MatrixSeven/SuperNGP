@@ -3,7 +3,6 @@ import { useMemo, useSyncExternalStore } from 'react'
 type Params = Record<string, string | number | undefined>
 
 const aliases: Record<string, { page: string; tab?: string }> = {
-  upstreams: { page: 'services', tab: 'upstreams' },
   migrations: { page: 'nodes', tab: 'migrations' },
   releases: { page: 'nodes', tab: 'releases' },
   'ssl-monitors': { page: 'certificates', tab: 'monitors' },

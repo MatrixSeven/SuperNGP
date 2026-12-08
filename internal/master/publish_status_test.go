@@ -1,0 +1,77 @@
+package master
+
+import (
+	"testing"
+	"time"
+
+	"super-ngp/internal/protocol"
+)
+
+func TestReviewedPublicationUsesExistingTargetUntilFailed(t *testing.T) {
+	f := newFixture(t)
+	node := f.joined("edge")
+	status := func(action string) publicationPlan {
+		t.Helper()
+		var plans []publicationPlan
+		f.call("GET", "/api/publish/status?nodeId="+node.NodeID, nil, 200, "", &plans)
+		if len(plans) != 1 || plans[0].Action != action || (plans[0].Token == "") != (action == "unchanged") {
+			t.Fatalf("expected %s, got %+v", action, plans)
+		}
+		return plans[0]
+	}
+	publish := func(plan publicationPlan, code int) int64 {
+		t.Helper()
+		var result struct{ Revisions map[string]int64 }
+		f.call("POST", "/api/publish", map[string]any{"nodeIds": []string{node.NodeID}, "review": map[string]string{node.NodeID: plan.Token}}, code, "", &result)
+		return result.Revisions[node.NodeID]
+	}
+	status("unchanged")
+	site := f.site(node.NodeID, "app", 8181)
+	first := status("publish")
+	if len(first.Changes) != 1 || first.Changes[0].SiteID != site.ID || first.Changes[0].Kind != "added" {
+		t.Fatalf("new service change missing from plan: %+v", first)
+	}
+	rev := publish(first, 200)
+	if rev == 0 {
+		t.Fatal("new draft did not create a target")
+	}
+	publish(first, 409)
+	if synced := publish(status("sync"), 200); synced != rev {
+		t.Fatalf("requesting sync created a revision: %d -> %d", rev, synced)
+	}
+	metric := protocol.Metrics{Time: time.Now().Add(-2 * time.Minute)}
+	f.call("POST", protocol.SyncPath, protocol.SyncRequest{
+		NodeID: node.NodeID, AttemptedRevision: rev, ApplyError: "reload failed", Metrics: &metric,
+	}, 200, node.Token, nil)
+	failed := status("retry")
+	if failed.ApplyError != "reload failed" {
+		t.Fatalf("worker error missing from plan: %+v", failed)
+	}
+	retried := publish(failed, 200)
+	if retried <= rev {
+		t.Fatalf("retry did not create a later revision: %d -> %d", rev, retried)
+	}
+	ackActiveConfig(t, f, node, retried, "")
+	publish(status("unchanged"), 409)
+}
+
+func TestReviewedBatchIsAtomicWhenDraftChanges(t *testing.T) {
+	f := newFixture(t)
+	a, b := f.joined("first"), f.joined("second")
+	f.site(a.NodeID, "a", 8181)
+	site := f.site(b.NodeID, "b", 8181)
+	var plans []publicationPlan
+	f.call("GET", "/api/publish/status", nil, 200, "", &plans)
+	review := map[string]string{}
+	for _, plan := range plans {
+		review[plan.NodeID] = plan.Token
+	}
+	site.Domains = append(site.Domains, "other.b.test")
+	f.call("PUT", "/api/services/"+site.ID, site, 200, "", nil)
+	f.call("POST", "/api/publish", map[string]any{"nodeIds": []string{a.NodeID, b.NodeID}, "review": review}, 409, "", nil)
+	var machine Node
+	f.call("GET", "/api/nodes/"+a.NodeID, nil, 200, "", &machine)
+	if machine.DesiredRevision != 0 {
+		t.Fatalf("stale review committed an earlier machine in the batch: %+v", machine)
+	}
+}

@@ -149,6 +149,9 @@ func (s *Server) requestLogs(_ http.ResponseWriter, r *http.Request) (any, error
 		if entries == nil {
 			entries = []protocol.LogEntry{}
 		}
+		if query.Kind == "access" && len(entries) <= query.Limit {
+			s.geoIP.locate(entries)
+		}
 		if query.Page {
 			if len(entries) > query.Limit || len(result.Cursor) > protocol.MaxLogCursor || len(result.PageStart) > protocol.MaxLogCursor ||
 				result.More != (result.Cursor != "") || result.More && result.Cursor == query.Cursor || query.Cursor == "" && result.PageStart == "" {

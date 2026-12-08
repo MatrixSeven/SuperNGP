@@ -1,6 +1,6 @@
 import { JoinCommands } from './JoinCommands'
 import { useEffect, useState } from 'react'
-import { Button, Popconfirm } from '@arco-design/web-react'
+import { Button } from '@arco-design/web-react'
 import { fmt, ident, message, request, time, useResource } from './api'
 import { Chip, Details, DiffView, ErrorBox, FormDialog, Grid, LinkButton, Panel, Refresh, Segments, Sheet } from './ui'
 import type { Join, Policy, Site } from './models'
@@ -10,6 +10,7 @@ import { NodeStatus, Revisions, rev } from './node-ui'
 import { RetirementDialog, type ExitMode } from './node-dialogs'
 import { navigate, useHashRoute } from './router'
 import { NginxPolicyDialog } from './SystemSettings'
+import { PublicationChanges, PublicationState, PublishDialog, publicationAction, usePublication } from './Publishing'
 
 export type NodeTab = 'overview' | 'publish' | 'history' | 'danger'
 
@@ -52,7 +53,8 @@ export function NodeSheet({
     return () => window.clearTimeout(timer)
   }, [pending, target, applied, applyError])
   const
-    [previewMode, setPreviewMode] = useState<'none' | 'diff' | 'full'>('diff'),
+    [previewMode, setPreviewMode] = useState<'none' | 'diff' | 'applied' | 'full'>('diff'),
+    [publishOpen, setPublishOpen] = useState(false),
     [rollback, setRollback] = useState<number>()
   const [retire, setRetire] = useState<ExitMode>(),
     [reapply, setReapply] = useState(initialAction === 'reapply'),
@@ -61,6 +63,8 @@ export function NodeSheet({
   const retired = node.status === 'retired'
   const [rejoin, setRejoin] = useState(false),
     [join, setJoin] = useState<Join>()
+  const publication = usePublication(tab === 'publish', node.id)
+  const plan = publication.data?.find((item) => item.nodeId === node.id)
   const history = useResource(
     (signal) =>
       tab === 'history' ? request<{ revision: number; createdAt: string; status: string }[]>(
@@ -74,19 +78,20 @@ export function NodeSheet({
   const config = useResource(
     (signal) =>
       tab === 'publish' && previewMode !== 'none'
-        ? request<{ config: string; appliedConfig?: string }>(
+        ? request<{ config: string; desiredConfig?: string; appliedConfig?: string }>(
             '/nodes/' + ident(node.id) + '/preview',
             'GET',
             undefined,
             signal,
           )
         : Promise.resolve(null),
-    [node.id, node.appliedRevision, tab, previewMode],
+    [node.id, node.appliedRevision, node.desiredRevision, tab, previewMode, plan?.token],
   )
   const reload = () => {
     saved()
     history.reload()
     config.reload()
+    publication.reload()
   }
   const appliedProcesses = config.data?.appliedConfig?.match(/^worker_processes (\S+);$/m)?.[1]
   const draftProcesses = config.data?.config.match(/^worker_processes (\S+);$/m)?.[1]
@@ -101,7 +106,7 @@ export function NodeSheet({
       setLoadingPolicy(false)
     }
   }
-  async function submit(action: 'publish' | 'rollback' | 'reapply', payload: object = {}) {
+  async function submit(action: 'rollback' | 'reapply', payload: object = {}) {
     setBusy(true)
     setPublishError('')
     try {
@@ -243,26 +248,34 @@ export function NodeSheet({
       {tab === 'publish' && !retired && (
         <Panel
           title="配置校验与发布"
-          tools={
-            <Popconfirm title={'将配置草稿发布到' + node.name + '？'} onOk={() => submit('publish').catch((error) => setPublishError(message(error)))}>
-                  <Button type="primary" disabled={recovering || node.detachPending || busy || pending || !!config.error} loading={busy}>
-                发布草稿到此机器
-              </Button>
-            </Popconfirm>
-          }
+          tools={<>
+            <Refresh click={reload} loading={publication.loading} />
+            {plan?.token && !publication.error && <Button type="primary" disabled={busy || pending} onClick={() => setPublishOpen(true)}>
+              {publicationAction(plan)}
+            </Button>}
+          </>}
         >
+          <ErrorBox error={publication.error} />
+          {plan && <div className="note publication-note">
+            <PublicationState plan={plan} />
+            <PublicationChanges plan={plan} />
+            {plan.action === 'sync' && <p>机器尚未回报目标 {rev(plan.desiredRevision)} 生效。请求同步会继续下发现有目标。</p>}
+            {plan.action === 'retry' && <p>重试会用目标 {rev(plan.desiredRevision)} 的配置生成新的版本。</p>}
+            {plan.nodeStatus !== 'online' && <p>{plan.token ? '机器连接后才会接收目标配置。' : '当前显示最近一次回报。'}</p>}
+          </div>}
           <div className="actions">
             <Segments
               value={previewMode}
               onChange={setPreviewMode}
               items={[
-                ['diff', '变更对比 (Diff)'],
-                ['full', '待发布完整配置'],
+                ['diff', '草稿与已发布'],
+                ['applied', '已发布与机器回报'],
+                ['full', '完整草稿'],
                 ['none', '收起预览'],
               ]}
             />
             <span className="hint push-right">
-              已生效 {rev(node.appliedRevision)} · 已发布 {rev(node.desiredRevision)}
+              已发布 {rev(plan?.desiredRevision ?? node.desiredRevision)} · 最近生效 {rev(plan?.appliedRevision ?? node.appliedRevision)}
             </span>
           </div>
           {node.os === 'linux' && !node.detachPending && (
@@ -281,17 +294,22 @@ export function NodeSheet({
               {config.loading && !config.data ? (
                 <p className="hint gap-top">正在生成配置预览…</p>
               ) : config.data ? (
-                previewMode === 'diff' ? (
-                  <DiffView before={config.data.appliedConfig || ''} after={config.data.config} />
-                ) : (
-                  <pre className="gap-top">{config.data.config}</pre>
-                )
+                previewMode === 'full' ? <pre className="gap-top">{config.data.config}</pre>
+                  : previewMode === 'applied' ? <DiffView before={config.data.appliedConfig || ''} after={config.data.desiredConfig || ''} />
+                  : plan?.action === 'unchanged' || plan?.action === 'sync' || plan?.action === 'retry'
+                    ? <p className="note gap-top">{plan.reason || '草稿与已发布目标一致。'}</p>
+                    : <DiffView before={config.data.desiredConfig || ''} after={config.data.config}
+                      empty="Nginx 文本一致。证书内容或服务信息的变更见上方。" />
               ) : null}
             </>
           )}
         </Panel>
       )}
-      {policy && <NginxPolicyDialog initial={policy} close={() => setPolicy(undefined)} saved={config.reload} />}
+      {policy && <NginxPolicyDialog initial={policy} close={() => setPolicy(undefined)} saved={reload} />}
+      {publishOpen && <PublishDialog title={node.name + ' · 机器配置'} nodeIds={[node.id]} close={() => setPublishOpen(false)}
+        saved={(revisions) => {
+          setTarget(revisions[node.id]); setPending(true); reload()
+        }} />}
 
       {tab === 'history' && (
         <Panel

@@ -7,9 +7,11 @@ import { serviceLogsLink } from './log-follow'
 import { routeURL } from './router'
 import { Chip, ErrorBox, LinkButton, Panel } from './ui'
 import { NodeStatus, rev } from './node-ui'
-import { relevantDeployments, serviceDeploymentNames } from './ServiceDeployments'
+import { relevantDeployments } from './ServiceDeployments'
 import type { useServiceDeployments } from './ServiceDeployments'
 import { certificateDeploymentNames, useCertificateDeployments } from './CertificateDeployments'
+import { deploymentState } from './service-health'
+import { publicationAction, type PublicationPlan } from './Publishing'
 
 export function siteListeners(site: Site) {
   return [
@@ -46,7 +48,7 @@ function LiveCertificate({ cert, nodeId, inspect }: { cert: Cert; nodeId: string
 }
 
 export default function ServiceWorkspace({
-  section, openRoutes, site, nodes, groups, certificates, plan, edit, manage, access, issue, issueLabel, switchCertificate, inspectCert, inspectNode, resource,
+  section, openRoutes, site, nodes, groups, certificates, plan, edit, manage, access, issue, issueLabel, switchCertificate, inspectCert, inspectNode, resource, publication, publish,
 }: {
   section: 'overview' | 'routes'
   openRoutes: () => void
@@ -64,6 +66,8 @@ export default function ServiceWorkspace({
   inspectCert: (id: string) => void
   inspectNode: (id: string) => void
   resource: ReturnType<typeof useServiceDeployments>
+  publication: PublicationPlan[]
+  publish: (ids?: string[]) => void
 }) {
   const { data, error, loading } = resource
   const [view, setView] = useState('')
@@ -100,13 +104,17 @@ export default function ServiceWorkspace({
         </div>
       </section>
 
-      <Panel title="机器生效回报" tools={<Button onClick={manage}>部署与下线</Button>} flush>
+      <Panel title="机器生效回报" tools={<>
+        {publication.length > 0 && <Button type="primary" onClick={() => publish()}>查看待发布项</Button>}
+        <Button onClick={manage}>部署与下线</Button>
+      </>} flush>
         <ErrorBox error={error} />
         {deployments.length ? (
           <ul className="service-worker-list">
             {deployments.map((row) => {
               const node = nodes.find((n) => n.id === row.nodeId)
-              const failure = row.draftError || (row.attemptedRevision === row.desiredRevision ? row.applyError : '')
+              const state = deploymentState(row)
+              const machine = publication.find((plan) => plan.nodeId === row.nodeId)
               return (
                 <li key={row.nodeId}>
                   <div>
@@ -119,12 +127,11 @@ export default function ServiceWorkspace({
                       {' · '}
                       {row.appliedPresent ? '最近生效 ' + rev(row.appliedRevision) : row.unconfirmed ? '实际状态待确认' : '暂无生效回报'}
                     </small>
-                    {failure && <small className="danger-text">{failure}</small>}
+                    {state.failure && <small className="danger-text">{state.failure}</small>}
                   </div>
                   <div className="service-worker-actions">
-                    <Chip tone={failure ? 'bad' : row.status === 'applied' && row.nodeStatus === 'online' ? 'good' : row.status === 'not-active' || row.status === 'applied' ? 'neutral' : 'warn'}>
-                      {failure ? '需要处理' : row.status === 'applied' && row.nodeStatus !== 'online' ? '最近一次已生效' : serviceDeploymentNames[row.status] || row.status}
-                    </Chip>
+                    <Chip tone={state.tone}>{state.label}</Chip>
+                    {machine && <LinkButton onClick={() => publish([row.nodeId])}>{publicationAction(machine)}</LinkButton>}
                     {row.appliedPresent && (
                       <button type="button" className="link-button" aria-pressed={selected?.nodeId === row.nodeId} onClick={() => { setView(row.nodeId); openRoutes() }}>查看生效配置</button>
                     )}

@@ -1,5 +1,6 @@
 import type { Cert, NodeRow, Site } from './models'
 import { time } from './api'
+import type { Deployment, DeploymentSummary } from './ServiceDeployments'
 
 export function certificateHealth(site: Site, cert?: Cert) {
   if (cert?.status === 'failed' || cert?.autoPublish === 'failed')
@@ -29,6 +30,23 @@ export function siteStatus(site: Site, targets: NodeRow[]) {
   return targets.some((node) => node.status !== 'online' || !node.appliedRevision || node.desiredRevision !== node.appliedRevision)
     ? { label: '等待生效', tone: 'warn' } as const
     : { label: '节点已同步', tone: 'good' } as const
+}
+
+export function deploymentFailure(row: Deployment | DeploymentSummary) {
+  return row.draftError || (row.attemptedRevision === row.desiredRevision ? row.applyError : undefined)
+}
+
+export function deploymentState(row: Deployment | DeploymentSummary) {
+  const failure = deploymentFailure(row)
+  if (row.draftError) return { label: '草稿配置受阻', tone: 'bad', failure } as const
+  if (!row.draftMatchesDesired) return { label: '草稿有变更', tone: 'warn', failure } as const
+  if (failure) return { label: '应用失败', tone: 'bad', failure } as const
+  if (row.unconfirmed || !row.draftMatchesApplied || row.desiredRevision !== row.appliedRevision)
+    return { label: row.nodeStatus === 'online' ? '等待生效' : '待机器连接', tone: 'warn', failure } as const
+  if (row.appliedPresent) return row.nodeStatus === 'online'
+    ? { label: '已生效', tone: 'good', failure } as const
+    : { label: '最近一次已生效', tone: 'neutral', failure } as const
+  return { label: '未部署', tone: 'neutral', failure } as const
 }
 
 export function certificateDates(cert: Cert) {

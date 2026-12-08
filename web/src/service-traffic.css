@@ -1,0 +1,25 @@
+.report-detail .report-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+.report-detail .page-heading h1 {
+  overflow-wrap: anywhere;
+}
+.report-detail .page-heading select {
+  max-width: min(250px, 100%);
+}
+.report-detail .report-worker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.report-detail .entry-cell {
+  min-width: 0;
+}
+.report-detail .entry-cell code {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}

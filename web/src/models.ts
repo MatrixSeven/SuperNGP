@@ -199,6 +199,7 @@ export interface LogRow {
   scheme?: string
   authority?: string
   client?: string
+  location?: string
   peer?: string
   httpProtocol?: string
   headers?: Record<string, string>

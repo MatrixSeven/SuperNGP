@@ -5,9 +5,10 @@ import { fmt, ident, message, request } from './api'
 import { domainEnabled, domainEntries, domainURL, hostReportKey, matchesRouteKind } from './domains'
 import type { RouteKindFilter } from './domains'
 import type { Cert, HostReport, NodeRow, Site, Upstream } from './models'
-import { certificateHealth, siteStatus } from './service-health'
+import { certificateHealth, deploymentState, siteStatus } from './service-health'
 import { useDeploymentSummaries } from './ServiceDeployments'
 import type { Deployment } from './ServiceDeployments'
+import { publicationAction, sitePublication, type PublicationPlan } from './Publishing'
 import { Chip, DomainActions, Field, FormDialog, Grid, LinkButton, Panel, RowMenu, Segments } from './ui'
 
 import { routeURL, useHashRoute } from './router'
@@ -46,16 +47,16 @@ function AddDomain({ sites, close, create, saved }: {
   </FormDialog>
 }
 
-export default function DomainEntries({ sites, nodes, upstreams, reports, certs, edit, details, inspect, inspectNode, create, saved, publish, issue }: {
+export default function DomainEntries({ sites, nodes, upstreams, reports, certs, edit, inspect, inspectNode, create, saved, publication, publish, issue }: {
   sites: Site[]
   nodes: NodeRow[]
   upstreams: Upstream[]
   reports: HostReport[]
   certs: Map<string, Cert>
   edit: (site: Site) => void
-  details: (site: Site) => void
   inspectNode: (id: string) => void
-  publish: (site: Site) => void
+  publication: PublicationPlan[]
+  publish: (site: Site, nodeIds?: string[]) => void
   issue: (site: Site) => void
   inspect: (id: string) => void
   create: (domain: string) => void
@@ -86,7 +87,7 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
     if (!domain.toLowerCase().includes(search.trim().toLowerCase())) return false
     if (mode === 'http') return !site.httpsPort
     if (mode === 'expiring') return expires > Date.now() && expires <= Date.now() + 30 * 86400000
-    if (mode === 'issues') return status.tone === 'bad' || status.tone === 'warn' || cert.tone === 'bad' ||
+    if (mode === 'issues') return sitePublication(publication, site).length > 0 || status.tone === 'bad' || status.tone === 'warn' || cert.tone === 'bad' ||
       cert.tone === 'warn' || !!reportMap.get(hostReportKey(site.id, domain))?.errors5xx
     return true
   })
@@ -94,6 +95,7 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
   const active = Math.min(page, lastPage)
   const rows = matching.slice(active * pageSize, (active + 1) * pageSize)
   const { data, reload, error } = useDeploymentSummaries(rows.map((row) => row.site.id))
+  const available = (site: Site) => sitePublication(publication, site, data?.get(site.id)?.map((row) => row.nodeId))
   const applied = (site: Site, domain: string) => data?.get(site.id)
     ?.filter((row) => row.appliedPresent && row.appliedSite?.domains.includes(domain) && domainEnabled(row.appliedSite, domain)) || []
 
@@ -162,7 +164,7 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
       </div>
       {added && <div role="status" className="panel-toolbar filter-context">
         <b>{added.domain} 已追加到 {added.site.name}</b>
-        <Button type="primary" disabled={!added.site.nodeIds?.length} onClick={() => { publish(added.site); setAdded(undefined) }}>立即发布到绑定节点</Button>
+        {available(added.site).length > 0 && <Button type="primary" onClick={() => { publish(added.site, available(added.site).map((plan) => plan.nodeId)); setAdded(undefined) }}>查看待发布项</Button>}
         <LinkButton onClick={() => { issue(added.site); setAdded(undefined) }}>去申请证书</LinkButton>
         <LinkButton onClick={() => setAdded(undefined)}>关闭</LinkButton>
       </div>}
@@ -170,12 +172,17 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
         { title: '域名 / 服务', width: '24%', cell: ({ site, domain }) => {
           const enabled = domainEnabled(site, domain)
           const changed = data?.get(site.id)?.filter((row) => row.desiredSite?.domains.includes(domain) &&
-            (!row.appliedSite?.domains.includes(domain) || domainEnabled(row.appliedSite, domain) !== enabled))
-          const failure = changed?.find((row) => row.applyError && row.attemptedRevision === row.desiredRevision)
+            (!row.appliedSite?.domains.includes(domain) || domainEnabled(row.appliedSite, domain) !== enabled)) || []
+          const states = changed.map(deploymentState)
+          const state = states.find((item) => item.failure) || states[0]
+          const draft = available(site).some((plan) => plan.action === 'publish')
           return <div className="entry-cell entry-domain">
-            <strong className="mono" title={domain}><DomainActions domain={domain} href={domainURL(site, domain)} /></strong>
-            <button type="button" className="link-button entry-clip" title={site.name} onClick={() => details(site)}>{site.name}</button>
-            {site.enabled && !!changed?.length && <i className={'status-pin ' + (failure ? 'bad' : 'warn')} title={failure?.applyError || '等待机器生效'} />}
+            <strong className="mono" title={domain}><DomainActions domain={domain} href={domainURL(site, domain)}
+              detailHref={routeURL('overview/service', { site: site.id, host: domain })} /></strong>
+            <a className="link-button entry-clip" title={site.name} href={routeURL('overview/service', { site: site.id })}>{site.name}</a>
+            {(draft || state) && <small className={state?.failure ? 'danger-text' : 'hint'} title={state?.failure}>
+              {draft ? '所属服务有草稿变更' : state?.label}
+            </small>}
           </div>
         } },
         { title: '启用', width: 64, cell: ({ id, site, domain }) =>
@@ -245,14 +252,18 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
             </> : <span className="entry-secondary">暂无流量</span>}
           </div>
         } },
-        { title: '操作', width: 120, cell: ({ site, domain }) => {
+        { title: '操作', width: 150, cell: ({ site, domain }) => {
           const target = applied(site, domain).find((row) => row.nodeStatus === 'online')?.nodeId ||
             siteNodes(site).find((node) => node.status === 'online')?.id
           const params = new URLSearchParams({ service: site.id, q: domain })
+          const plans = available(site)
           if (target) params.set('node', target)
           return <div className="entry-actions">
             <button type="button" className="link-button" title="编辑服务" onClick={() => edit(site)}><IconEdit aria-hidden="true" />编辑</button>
             <a href={'#logs?' + params} className="link-button" title="查看域名日志"><IconCodeBlock aria-hidden="true" />日志</a>
+            {plans.length > 0 && <LinkButton onClick={() => publish(site, plans.map((plan) => plan.nodeId))}>
+              {plans.length === 1 ? publicationAction(plans[0]) : '待发布项'}
+            </LinkButton>}
           </div>
         } },
       ]} />

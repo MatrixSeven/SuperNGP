@@ -25,7 +25,7 @@ function BackendSummary({ rows }: { rows: Backend[] }) {
 
 import { useHashRoute } from './router'
 
-export default function Upstreams({ embedded = false }: { embedded?: boolean }) {
+export default function Upstreams({ embedded = false, saved }: { embedded?: boolean; saved?: () => void }) {
   const { params, setParams } = useHashRoute()
   const search = params.get('q') || '', scope = params.get('upstreamScope') || '', worker = params.get('upstreamNode') || ''
   const setSearch = (q: string) => setParams({ tab: 'upstreams', q }, { replace: true })
@@ -42,6 +42,7 @@ export default function Upstreams({ embedded = false }: { embedded?: boolean }) 
     ])
     return { upstreams, nodes, sites }
   }, [])
+  const refresh = () => { reload(); saved?.() }
   const nodes = (data?.nodes || []).filter((n) => n.status !== 'retired')
   const upstreams = data?.upstreams || []
   const refs = new Map<string, Site[]>()
@@ -250,7 +251,7 @@ export default function Upstreams({ embedded = false }: { embedded?: boolean }) 
       </Panel>
       {editor && (
         <UpstreamForm initial={editor} nodes={bindingNodes(data?.nodes || [], [...(editor.nodeIds || []), ...Object.keys(editor.nodeServers || {})])}
-          close={() => setEditor(undefined)} saved={reload} />
+          close={() => setEditor(undefined)} saved={refresh} />
       )}
       {deletion.length > 0 && (
         <FormDialog
@@ -262,7 +263,7 @@ export default function Upstreams({ embedded = false }: { embedded?: boolean }) 
             Message.success(`已删除 ${deletion.length} 个上游组`)
             setDeletion([])
             setSelected([])
-            reload()
+            refresh()
           }}
         >
           <p>将删除以下 {deletion.length} 个上游草稿。仍有服务引用的上游无法删除。</p>

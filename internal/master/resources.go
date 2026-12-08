@@ -195,6 +195,9 @@ func validateUpstreamDraft(db queryer, u protocol.Upstream) error {
 	return nil
 }
 func checkCapabilities(n Node, snap protocol.Snapshot) error {
+	if len(snap.BlockedSources) != 0 && !slices.Contains(n.Capabilities, protocol.IPBlacklistCapability) {
+		return problem(409, "Worker %s 尚未报告 %s 能力，请升级后下发黑名单", n.Name, protocol.IPBlacklistCapability)
+	}
 	for _, u := range snap.Upstreams {
 		if u.Keepalive > 0 && !slices.Contains(n.Capabilities, protocol.UpstreamKeepaliveCapability) {
 			return problem(409, "Worker %s 未报告 %s 能力，无法应用上游 %s 的 Keepalive 配置", n.Name, protocol.UpstreamKeepaliveCapability, u.Name)

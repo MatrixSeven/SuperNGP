@@ -1,0 +1,25 @@
+.publication-changes {
+  margin: 4px 0 0;
+  padding-inline-start: 18px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.publication-note {
+  margin-bottom: 12px;
+}
+
+.publication-note p {
+  margin-top: 5px;
+}
+
+.domain-actions > a.domain-report-link {
+  display: inline;
+  opacity: 1;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+
+.domain-inventory .entry-actions {
+  flex-wrap: wrap;
+}

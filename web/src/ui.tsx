@@ -163,10 +163,10 @@ export function MeterBar({ label, value }: { label: string; value?: number }) {
     </div>
   )
 }
-export function DomainActions({ domain, href }: { domain: string; href?: string }) {
+export function DomainActions({ domain, href, detailHref }: { domain: string; href?: string; detailHref?: string }) {
   return (
     <span className="domain-actions">
-      <span>{domain}</span>
+      {detailHref ? <a className="link-button domain-report-link" href={detailHref}>{domain}</a> : <span>{domain}</span>}
       <button type="button" title="复制域名" aria-label="复制域名" onClick={async () => {
         try {
           await navigator.clipboard.writeText(domain)
@@ -422,11 +422,11 @@ function computeLineDiff(before: string, after: string): DiffRow[] {
   return rows
 }
 
-export function DiffView({ before, after }: { before: string; after: string }) {
+export function DiffView({ before, after, empty = '这两个版本的 Nginx 配置文本一致。' }: { before: string; after: string; empty?: string }) {
   const rows = computeLineDiff(before, after)
   const changed = rows.some((r) => r.kind !== 'ctx')
   if (!changed) {
-    return <p className="note gap-top">待发布草稿与当前已生效配置完全一致，无新增变更。</p>
+    return <p className="note gap-top">{empty}</p>
   }
   return (
     <div className="diff-box" role="region" aria-label="配置变更对比">

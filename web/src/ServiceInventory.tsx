@@ -4,22 +4,17 @@ import { fmt } from './api'
 import type { Cert, NodeRow, Report, Site, Upstream } from './models'
 import { useDeploymentSummaries } from './ServiceDeployments'
 import type { DeploymentSummary } from './ServiceDeployments'
-import { certificateDates, certificateHealth, routeFlags, siteStatus } from './service-health'
+import { certificateDates, certificateHealth, deploymentState, routeFlags, siteStatus } from './service-health'
+import { publicationAction, sitePublication, type PublicationPlan } from './Publishing'
 import { Chip, DomainActions, Grid, LinkButton, RowMenu } from './ui'
 import { routeURL } from './router'
 
 function SyncCell({ site, nodes, deployments = [] }: { site: Site; nodes: NodeRow[]; deployments?: DeploymentSummary[] }) {
-  const base = siteStatus(site, nodes)
-  if (base.tone !== 'good') return <Chip tone={base.tone}>{base.label}</Chip>
-
-  const assigned = deployments.filter((item) => item.assigned)
-  if (assigned.some((item) => item.draftError))
-    return <Chip tone="bad">配置有错误</Chip>
-  if (assigned.some((item) => item.status === 'draft'))
-    return <Chip tone="warn">草稿待发布</Chip>
-  if (assigned.length && assigned.every((item) => item.appliedPresent && item.draftMatchesApplied))
-    return <Chip tone="good">已生效</Chip>
-  return <Chip tone={assigned.length ? 'warn' : 'neutral'}>{assigned.length ? '等待生效' : '待核对回报'}</Chip>
+  const states = deployments.map(deploymentState)
+  const fallback = siteStatus(site, nodes)
+  const state = states.find((item) => item.failure) || states.find((item) => item.tone === 'warn') ||
+    states.find((item) => item.tone === 'neutral') || states[0] || (fallback.tone === 'good' ? { label: '待核对回报', tone: 'neutral' } as const : fallback)
+  return <span title={'failure' in state ? state.failure : undefined}><Chip tone={state.tone}>{state.label}</Chip></span>
 }
 
 function referenceURL(site: Site, domain: string) {
@@ -31,13 +26,15 @@ function referenceURL(site: Site, domain: string) {
 }
 
 export default function ServiceInventory({
-  services, nodes, reports, certificates, upstreams, plans, select, inspect, inspectNode,
+  services, nodes, reports, certificates, upstreams, plans, select, inspect, inspectNode, publication, publish,
 }: {
   services: Site[]; nodes: NodeRow[]; reports: Report[];
   certificates: Map<string, Cert>; upstreams: Upstream[]; plans: Map<string, Cert>;
   select: (site: Site, tab?: 'overview' | 'routes' | 'edit' | 'deploy', action?: 'issue' | 'switch') => void
   inspect: (id: string) => void
   inspectNode: (id: string) => void
+  publication: PublicationPlan[]
+  publish: (site: Site, nodeIds: string[]) => void
 }) {
   const [page, setPage] = useState(0)
   const pageSize = 15
@@ -52,7 +49,7 @@ export default function ServiceInventory({
   <Grid rows={visible} rowKey={(site) => site.id} className="service-inventory" empty="暂无匹配的服务" paginate={false} columns={[
     { title: '服务 / 域名', width: '22%', cell: (site) => (
       <div className="inventory-site">
-        <LinkButton onClick={() => select(site)}>{site.name}</LinkButton>
+        <a className="link-button" href={routeURL('overview/service', { site: site.id })}>{site.name}</a>
         <div className="inventory-primary-domain" title={site.domains.join('、')}>
           {site.domains[0] && <DomainActions domain={site.domains[0]} href={referenceURL(site, site.domains[0])} />}
           {site.domains.length > 1 && <Chip>+{site.domains.length - 1}</Chip>}
@@ -111,8 +108,12 @@ export default function ServiceInventory({
     { title: '操作', width: 140, cell: (site) => {
       const cert = certificates.get(site.certificateId || '')
       const plan = plans.get(site.id)
+      const available = sitePublication(publication, site, summary.data?.get(site.id)?.map((row) => row.nodeId))
       return <div className="row-actions">
         <LinkButton onClick={() => select(site, 'edit')}>编辑</LinkButton>
+        {available.length > 0 && <LinkButton onClick={() => publish(site, available.map((machine) => machine.nodeId))}>
+          {available.length === 1 ? publicationAction(available[0]) : '待发布项'}
+        </LinkButton>}
         <RowMenu items={[
           { label: '部署与下线', run: () => select(site, 'deploy') },
           ...(site.httpsPort ? [{ label: '切换证书', run: () => select(site, 'routes', 'switch') }] : []),

@@ -354,6 +354,10 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 			}
 		}
 	}
+	blacklist, err := renderBlacklist(&b, s.BlockedSources, s.BlacklistExemptHosts)
+	if err != nil {
+		return "", err
+	}
 	fmt.Fprintf(&b, "  server { listen 127.0.0.1:%d; server_name localhost; set $ngp_site '';\n    location = /revision { default_type text/plain; return 200 '%s %d'; }\n", port, instance, s.Revision)
 	if stub {
 		b.WriteString("    location = /status { stub_status; }\n")
@@ -449,6 +453,7 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 		if err != nil {
 			return "", err
 		}
+		httpBlacklist, tlsBlacklist := blacklist.guards(&b, site, i, challenges)
 		ipAccess, err := NormalizeIPAccess(site.IPAccess)
 		if err != nil {
 			return "", err
@@ -527,6 +532,13 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 			}
 			if ipAccess != nil {
 				renderRealIP(&b, ipAccess)
+			}
+			guards := httpBlacklist
+			if tlsPort {
+				guards = tlsBlacklist
+			}
+			for _, blocked := range guards {
+				fmt.Fprintf(&b, "    if (%s) { return 403; }\n", blocked)
 			}
 			if legacyGuard {
 				guard := httpGuard

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { IconBranch, IconDashboard, IconDesktop, IconThunderbolt } from '@arco-design/web-react/icon'
-import { fmt, ident, request, useResource } from './api'
+import { fmt, request, useResource } from './api'
 import { bytes } from './models'
 import type { Cert, NodeRow, Report, Site } from './models'
 import { Chip, ErrorBox, Grid, Heading, Panel, Refresh, Segments } from './ui'
@@ -8,18 +8,10 @@ import { NodeSheet } from './NodeSheet'
 import Trends from './Trends'
 import OverviewAttention from './OverviewAttention'
 import { routeURL, useHashRoute } from './router'
-import TrafficDetail from './TrafficDetail'
+import { readReportRange, reportMinutes, reportWindows } from './report-windows'
+import type { ReportRange } from './report-windows'
 import { certificateHealth, freshMetrics } from './service-health'
 
-const windows = [
-  ['1h', '近 1 小时'],
-  ['24h', '近 24 小时'],
-  ['7d', '近 7 天'],
-  ['30d', '近 30 天'],
-  ['90d', '近 90 天'],
-] as const
-type Range = (typeof windows)[number][0]
-const rangeMinutes: Record<Range, number> = { '1h': 60, '24h': 1440, '7d': 10080, '30d': 43200, '90d': 129600 }
 type SortKey = 'requests' | 'qps' | 'errorRate' | 'bytes' | 'latency'
 
 function errorRate(r: Report) {
@@ -28,14 +20,16 @@ function errorRate(r: Report) {
 
 export default function Overview() {
   const { params, setParams } = useHashRoute()
-  const range = windows.find(([key]) => key === params.get('range'))?.[0] || '1h'
+  const range = readReportRange(params.get('range'))
   const group = params.get('group') === 'node' ? 'node' : 'service'
-  const setRange = (range: Range) => setParams({ range })
+  const setRange = (range: ReportRange) => setParams({ range })
   const [sortKey, setSortKey] = useState<SortKey>('requests'),
     [sortAsc, setSortAsc] = useState(false),
     [epoch, setEpoch] = useState(0),
-    [focus, setFocus] = useState(''),
-    [traffic, setTraffic] = useState<Report>()
+    [focus, setFocus] = useState('')
+  const reportLink = (row: Report, view?: 'traffic') => group === 'service'
+    ? routeURL('overview/service', { site: row.id, range, view })
+    : routeURL('overview/node', { node: row.id, range, view })
 
   const inventory = useResource(
     async (s) => {
@@ -150,7 +144,7 @@ export default function Overview() {
   return (
     <>
       <Heading title="运行总览">
-        <Segments value={range} onChange={setRange} items={windows} />
+        <Segments value={range} onChange={setRange} items={reportWindows} />
         <a className="link-button" href="#topology">流量拓扑 ↗</a>
         <Refresh click={refresh} loading={inventory.loading || workerState.loading} />
       </Heading>
@@ -180,7 +174,7 @@ export default function Overview() {
           sites={inventory.data?.sites || []}
           certificates={inventory.data?.certs || []}
           reports={serviceReports.data || []}
-          minutes={rangeMinutes[range]}
+          minutes={reportMinutes[range]}
           ready={!!inventory.data && !!workerState.data && !!serviceReports.data && !inventory.error && !workerState.error && !serviceReports.error}
           inspectNode={setFocus}
         />
@@ -192,7 +186,7 @@ export default function Overview() {
         tools={
           <Segments
             value={group}
-            onChange={(value) => { setParams({ group: value }); setTraffic(undefined) }}
+            onChange={(value) => setParams({ group: value })}
             items={[
               ['service', '按服务'],
               ['node', '按机器'],
@@ -202,14 +196,7 @@ export default function Overview() {
         flush
       >
         <div className="report-period">
-          <Chip tone="blue">{windows.find(([id]) => id === range)?.[1]}</Chip>
-          <a
-            className="link-button push-right"
-            href={'/api/reports?format=csv&group=' + group + '&range=' + range}
-            download
-          >
-            导出 CSV
-          </a>
+          <Chip tone="blue">{reportWindows.find(([id]) => id === range)?.[1]}</Chip>
         </div>
         <Grid
           rows={sortedReports}
@@ -218,9 +205,7 @@ export default function Overview() {
           columns={[
             {
               title: group === 'node' ? '机器' : '服务',
-              cell: (r) => group === 'service' && inventory.data?.sites.some((site) => site.id === r.id)
-                ? <a className="link-button" href={'#services?site=' + ident(r.id)}>{r.name || r.id}</a>
-                : <strong>{r.name || r.id}</strong>,
+              cell: (r) => <a className="link-button" href={reportLink(r)}>{r.name || r.id}</a>,
             },
             {
               title: (
@@ -247,7 +232,7 @@ export default function Overview() {
                   <span className="num-cell">
                     {fmt(r.errors4xx)} /{' '}
                     {r.errors5xx > 0 ? <a className="link-button danger-text"
-                      href={routeURL('logs', { [group === 'service' ? 'service' : 'node']: r.id, preset: '5xx', minutes: rangeMinutes[range] })}>
+                      href={routeURL('logs', { [group === 'service' ? 'service' : 'node']: r.id, preset: '5xx', minutes: reportMinutes[range] })}>
                       {fmt(r.errors5xx)}
                     </a> : fmt(r.errors5xx)}
                   </span>
@@ -277,8 +262,8 @@ export default function Overview() {
                   响应流量{sortMark('bytes')}
                 </button>
               ),
-              cell: (r) => r.sampleCount ? <button type="button" className="link-button num-cell"
-                title={fmt(r.bytes) + ' 字节 · 查看响应流量明细'} onClick={() => setTraffic(r)}>{bytes(r.bytes)}</button> : '—',
+              cell: (r) => r.sampleCount ? <a className="link-button num-cell" href={reportLink(r, 'traffic')}
+                title={fmt(r.bytes) + ' 字节 · 查看响应流量明细'}>{bytes(r.bytes)}</a> : '—',
             },
             {
               title: (
@@ -295,9 +280,6 @@ export default function Overview() {
           ]}
         />
       </Panel>
-      {traffic && <TrafficDetail row={traffic} group={group} nodes={nodes}
-        assigned={inventory.data?.sites.find((site) => site.id === traffic.id)?.nodeIds}
-        minutes={rangeMinutes[range]} close={() => setTraffic(undefined)} />}
       {focused && (
         <NodeSheet
           node={focused}
