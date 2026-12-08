@@ -6,9 +6,11 @@ export function rootDomain(domain: string) {
   return getDomain(host, { allowPrivateDomains: true }) || host
 }
 
+export const hostReportKey = (siteId: string, domain: string) => siteId + '|' + domain
+
 export function domainEntries(sites: Site[]) {
   return sites.flatMap((site) => [...new Set(site.domains)].map((domain) => ({
-    id: site.id + '|' + domain,
+    id: hostReportKey(site.id, domain),
     site,
     domain,
     root: rootDomain(domain),

@@ -227,6 +227,27 @@ func mergeMetrics(a, b protocol.Metrics) (protocol.Metrics, bool) {
 	if len(bySite) > 4096 {
 		return protocol.Metrics{}, false
 	}
+	byHost := make(map[protocol.HostKey]protocol.HostMetrics, len(a.Hosts))
+	for _, row := range a.Hosts {
+		byHost[row.Key()] = row
+	}
+	for _, row := range b.Hosts {
+		key := row.Key()
+		merged := byHost[key]
+		merged.SiteID, merged.Host = key.SiteID, key.Host
+		merged.Add(row)
+		byHost[key] = merged
+	}
+	if len(byHost) > protocol.MaxHostMetrics {
+		return protocol.Metrics{}, false
+	}
+	b.Hosts = slices.Collect(maps.Values(byHost))
+	sort.Slice(b.Hosts, func(i, j int) bool {
+		if b.Hosts[i].SiteID != b.Hosts[j].SiteID {
+			return b.Hosts[i].SiteID < b.Hosts[j].SiteID
+		}
+		return b.Hosts[i].Host < b.Hosts[j].Host
+	})
 	b.Requests += a.Requests
 	b.Sites = slices.Collect(maps.Values(bySite))
 	sort.Slice(b.Sites, func(i, j int) bool { return b.Sites[i].SiteID < b.Sites[j].SiteID })

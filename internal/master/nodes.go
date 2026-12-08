@@ -320,7 +320,7 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 			}
 		}
 		if m := in.Metrics; m != nil {
-			if len(m.Sites) > 4096 {
+			if len(m.Sites) > 4096 || len(m.Hosts) > protocol.MaxHostMetrics {
 				return problem(400, "指标数量超限")
 			}
 			if m.Time.IsZero() {

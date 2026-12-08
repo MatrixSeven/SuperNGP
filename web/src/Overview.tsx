@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { IconBranch, IconDashboard, IconDesktop, IconThunderbolt } from '@arco-design/web-react/icon'
 import { fmt, ident, request, useResource } from './api'
 import { bytes } from './models'
-import type { Cert, NodeRow, Report, Site, Upstream } from './models'
+import type { Cert, HostReport, NodeRow, Report, Site, Upstream } from './models'
 import { Chip, ErrorBox, Grid, Heading, Panel, Refresh, Segments } from './ui'
 import { NodeSheet } from './node-ui'
 import Trends from './Trends'
@@ -51,6 +51,11 @@ export default function Overview() {
     [],
     10000,
   )
+  const hostReports = useResource(
+    (signal) => request<HostReport[]>('/reports?range=1h&group=host', 'GET', undefined, signal),
+    [],
+    10000,
+  )
   const otherRange = useResource<Report[]>(
     (signal) => range === '1h' ? Promise.resolve([]) : request('/reports?range=' + range + '&group=service', 'GET', undefined, signal),
     [range],
@@ -82,6 +87,7 @@ export default function Overview() {
   const refresh = () => {
     inventory.reload()
     hourly.reload()
+    hostReports.reload()
     if (range !== '1h') otherRange.reload()
     if (group !== 'service') groupedReports.reload()
     setEpoch((v) => v + 1)
@@ -155,7 +161,7 @@ export default function Overview() {
         <Segments value={range} onChange={setRange} items={windows} />
         <Refresh click={refresh} loading={inventory.loading} />
       </Heading>
-      <ErrorBox error={inventory.error || hourly.error || serviceReports.error || reports.error} />
+      <ErrorBox error={inventory.error || hostReports.error || hourly.error || serviceReports.error || reports.error} />
       <div className={'health-banner overview-health' + (hasFailed ? ' bad' : hasWarnings ? ' warn' : '')}>
         <span className="health-banner-title"><i className="pulse-dot" />
           {!inventory.data ? inventory.error ? '无法读取集群状态' : '正在读取集群状态' : hasFailed ? '集群有异常' : hasWarnings ? '集群有待关注事项' : '集群运行正常'}
@@ -176,7 +182,7 @@ export default function Overview() {
       </section>
 
       <Topology nodes={nodes} sites={inventory.data?.sites || []} upstreams={inventory.data?.upstreams || []}
-        certs={inventory.data?.certs || []} reports={hourly.data || []} ready={!!inventory.data} inspectNode={setFocus} />
+        certs={inventory.data?.certs || []} reports={hostReports.data || []} ready={!!inventory.data} inspectNode={setFocus} />
       <div className="operations-overview">
         <OverviewAttention
           nodes={nodes}

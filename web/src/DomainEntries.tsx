@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Button, Message } from '@arco-design/web-react'
 import { fmt, ident, request, useResource } from './api'
-import { domainEntries, domainURL } from './domains'
-import type { Cert, NodeRow, Report, Site, Upstream } from './models'
+import { domainEntries, domainURL, hostReportKey } from './domains'
+import type { Cert, HostReport, NodeRow, Site, Upstream } from './models'
 import { certificateHealth, siteStatus } from './service-health'
 import type { Deployment } from './ServiceDeployments'
 import { Chip, DomainActions, Field, FormDialog, Grid, LinkButton, Panel, Segments } from './ui'
@@ -48,7 +48,7 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
   sites: Site[]
   nodes: NodeRow[]
   upstreams: Upstream[]
-  reports: Report[]
+  reports: HostReport[]
   certs: Map<string, Cert>
   edit: (site: Site) => void
   inspect: (id: string) => void
@@ -75,7 +75,7 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
   const rootCounts = new Map<string, number>()
   for (const entry of entries) rootCounts.set(entry.root, (rootCounts.get(entry.root) || 0) + 1)
   const roots = [...rootCounts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-  const reportMap = new Map(reports.map((report) => [report.id, report]))
+  const reportMap = new Map(reports.map((report) => [hostReportKey(report.siteId, report.host), report]))
   const siteNodes = (site: Site) => nodes.filter((node) => site.nodeIds?.includes(node.id))
   const matching = entries.filter(({ site, domain, root: zone }) => {
     const cert = certificateHealth(site, certs.get(site.certificateId || ''))
@@ -87,7 +87,7 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
     if (mode === 'http') return !site.httpsPort
     if (mode === 'expiring') return expires > Date.now() && expires <= Date.now() + 30 * 86400000
     if (mode === 'issues') return status.tone === 'bad' || status.tone === 'warn' || cert.tone === 'bad' ||
-      cert.tone === 'warn' || !!reportMap.get(site.id)?.errors5xx
+      cert.tone === 'warn' || !!reportMap.get(hostReportKey(site.id, domain))?.errors5xx
     return true
   })
   const lastPage = Math.max(0, Math.ceil(matching.length / pageSize) - 1)
@@ -169,8 +169,8 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
           }
           return upstreams.find((item) => item.id === route.upstreamId)?.name || route.target || '—'
         } },
-        { title: '近 1 小时流量（服务）', cell: ({ site }) => {
-          const report = reportMap.get(site.id)
+        { title: '近 1 小时流量', cell: ({ id }) => {
+          const report = reportMap.get(id)
           if (!report?.requests) return <span className="hint">暂无流量</span>
           return <div className="inventory-traffic"><strong className="mono">{fmt(report.requests)} req</strong>
             <div><Chip tone={report.errors5xx ? 'bad' : report.errors4xx ? 'warn' : 'good'}>

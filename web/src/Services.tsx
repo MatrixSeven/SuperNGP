@@ -4,7 +4,7 @@ import { IconPlus } from '@arco-design/web-react/icon'
 import { ident, request, useResource } from './api'
 import { Chip, ErrorBox, Field, FormDialog, Grid, Heading, LinkButton, Panel, Refresh, Segments } from './ui'
 import { blankSite } from './models'
-import type { AccessPolicy, Cert, NodeRow, Report, Site, Upstream } from './models'
+import type { AccessPolicy, Cert, HostReport, NodeRow, Report, Site, Upstream } from './models'
 import { NodeChecks, NodeSheet, PublishDialog, Revisions } from './node-ui'
 import { usable } from './upstream-editor'
 import { RouteEditor } from './route-editor'
@@ -411,9 +411,14 @@ export default function Services() {
     12000,
   )
   const reports = useResource<Report[]>(
-    (signal) => (tab === 'sites' || tab === 'domains') ? request('/reports?range=1h&group=service', 'GET', undefined, signal) : Promise.resolve([]),
+    (signal) => tab === 'sites' ? request('/reports?range=1h&group=service', 'GET', undefined, signal) : Promise.resolve([]),
     [tab],
-    tab === 'sites' || tab === 'domains' ? 12000 : 0,
+    tab === 'sites' ? 12000 : 0,
+  )
+  const hostReports = useResource<HostReport[]>(
+    (signal) => tab === 'domains' ? request('/reports?range=1h&group=host', 'GET', undefined, signal) : Promise.resolve([]),
+    [tab],
+    tab === 'domains' ? 12000 : 0,
   )
   const nodes = (data?.nodes || []).filter((n) => n.status !== 'retired'),
     services = data?.sites || [],
@@ -457,7 +462,8 @@ export default function Services() {
   const refresh = () => {
     reload()
     deployment.reload()
-    if (tab === 'sites' || tab === 'domains') reports.reload()
+    if (tab === 'sites') reports.reload()
+    if (tab === 'domains') hostReports.reload()
   }
 
   function selectService(id: string) {
@@ -488,7 +494,7 @@ export default function Services() {
           </Button>
         )}
       </Heading>
-      <ErrorBox error={error || ((tab === 'sites' || tab === 'domains') ? reports.error : undefined)} />
+      <ErrorBox error={error || (tab === 'domains' ? hostReports.error : tab === 'sites' ? reports.error : undefined)} />
 
       {(failedNodes.length > 0 || syncingNodes.length > 0) && (
         <div className={'health-banner ' + (failedNodes.length ? 'bad' : 'warn')}>
@@ -520,7 +526,7 @@ export default function Services() {
       </div>
 
       {tab === 'domains' ? (
-        <DomainEntries sites={services} nodes={nodes} upstreams={upstreams} reports={reports.data || []}
+        <DomainEntries sites={services} nodes={nodes} upstreams={upstreams} reports={hostReports.data || []}
           certs={certById} edit={setSite} inspect={setCertFocus} saved={refresh}
           create={(domain) => setSite({ ...blankSite(), name: domain, domains: [domain] })} />
       ) : tab === 'upstreams' ? (

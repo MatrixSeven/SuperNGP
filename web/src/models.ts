@@ -134,6 +134,13 @@ export interface Cert {
   serial?: string
   updatedAt?: string
 }
+export interface HostReport {
+  siteId: string
+  host: string
+  requests: number
+  errors4xx: number
+  errors5xx: number
+}
 export interface Report {
   sampleCount: number
   id: string

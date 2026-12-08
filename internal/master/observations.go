@@ -397,6 +397,9 @@ func (s *Server) reports(w http.ResponseWriter, r *http.Request) (any, error) {
 	if group == "" {
 		group = "node"
 	}
+	if group == "host" {
+		return s.hostReports(d)
+	}
 	if group != "node" && group != "machine" && group != "service" {
 		return nil, problem(400, "分组无效")
 	}

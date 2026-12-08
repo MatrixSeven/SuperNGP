@@ -369,6 +369,7 @@ func (s *sampler) collect(r *Runtime) (*protocol.Metrics, error) {
 		return nil, err
 	}
 	stats := map[string]*protocol.SiteMetrics{}
+	hosts := map[protocol.HostKey]protocol.HostMetrics{}
 	budget := int64(4 << 20)
 	positions := map[string]fileCursor{}
 	for _, seg := range segments {
@@ -391,7 +392,7 @@ func (s *sampler) collect(r *Runtime) (*protocol.Metrics, error) {
 		}
 		if budget > 0 && size > pos.Offset {
 			n := min(size-pos.Offset, budget)
-			err = countLogLines(io.NewSectionReader(f, pos.Offset, n), &pos, stats)
+			err = countLogLines(io.NewSectionReader(f, pos.Offset, n), &pos, stats, hosts)
 			budget -= n
 		}
 		f.Close()
@@ -406,6 +407,9 @@ func (s *sampler) collect(r *Runtime) (*protocol.Metrics, error) {
 		m.Sites = append(m.Sites, *v)
 		loggedRequests += v.Requests
 	}
+	for _, v := range hosts {
+		m.Hosts = append(m.Hosts, v)
+	}
 	if r.state.LogPolicy.Enabled || !r.stub {
 		// Keep node and service counters on the same completed requests. A
 		// stub_status baseline can miss traffic before the first sample or restart.
@@ -413,13 +417,15 @@ func (s *sampler) collect(r *Runtime) (*protocol.Metrics, error) {
 	}
 	return m, nil
 }
-func countLogLines(r io.Reader, pos *fileCursor, stats map[string]*protocol.SiteMetrics) error {
+func countLogLines(r io.Reader, pos *fileCursor, stats map[string]*protocol.SiteMetrics, hosts map[protocol.HostKey]protocol.HostMetrics) error {
 	return readLogLines(r, pos, func(line []byte) bool {
 		var entry struct {
-			SiteID  string  `json:"siteId"`
-			Status  int     `json:"status"`
-			Seconds float64 `json:"seconds"`
-			Bytes   int64   `json:"bytes"`
+			SiteID    string  `json:"siteId"`
+			Host      string  `json:"host"`
+			Authority *string `json:"authority"`
+			Status    int     `json:"status"`
+			Seconds   float64 `json:"seconds"`
+			Bytes     int64   `json:"bytes"`
 		}
 		if json.Unmarshal(line, &entry) != nil || entry.SiteID == "" {
 			return true
@@ -440,6 +446,26 @@ func countLogLines(r io.Reader, pos *fileCursor, stats map[string]*protocol.Site
 			v.Errors4xx++
 		case 5:
 			v.Errors5xx++
+		}
+		observed := entry.Host
+		if entry.Authority != nil {
+			observed = *entry.Authority
+		}
+		host := protocol.NormalizeHost(observed)
+		if host != "" {
+			key := protocol.HostKey{SiteID: entry.SiteID, Host: host}
+			row, exists := hosts[key]
+			if exists || len(hosts) < protocol.MaxHostMetrics {
+				row.SiteID, row.Host = key.SiteID, key.Host
+				row.Requests++
+				switch entry.Status / 100 {
+				case 4:
+					row.Errors4xx++
+				case 5:
+					row.Errors5xx++
+				}
+				hosts[key] = row
+			}
 		}
 		return true
 	})

@@ -1,8 +1,8 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { IconBranch, IconDesktop, IconLink, IconStorage } from '@arco-design/web-react/icon'
 import { fmt, ident } from './api'
-import { domainEntries } from './domains'
-import type { Cert, NodeRow, Report, Site, Upstream } from './models'
+import { domainEntries, hostReportKey } from './domains'
+import type { Cert, HostReport, NodeRow, Site, Upstream } from './models'
 import { Chip, MeterBar, Panel, Segments } from './ui'
 import { rev } from './node-ui'
 import { certificateHealth, freshMetrics } from './service-health'
@@ -77,7 +77,7 @@ export default function Topology({ sites, nodes, upstreams, certs, reports, read
   nodes: NodeRow[]
   upstreams: Upstream[]
   certs: Cert[]
-  reports: Report[]
+  reports: HostReport[]
   ready: boolean
   inspectNode: (id: string) => void
 }) {
@@ -95,8 +95,13 @@ export default function Topology({ sites, nodes, upstreams, certs, reports, read
   const active = hover || focused || pinned
   const marker = useId().replace(/:/g, '')
   const certMap = useMemo(() => new Map(certs.map((cert) => [cert.id, cert])), [certs])
-  const reportMap = useMemo(() => new Map(reports.map((report) => [report.id, report])), [reports])
-  const graph = useMemo(() => topologyGraph(sites, nodes, upstreams, certMap, reportMap), [sites, nodes, upstreams, certMap, reportMap])
+  const reportMap = useMemo(() => new Map(reports.map((report) => [hostReportKey(report.siteId, report.host), report])), [reports])
+  const siteRequests = useMemo(() => {
+    const totals = new Map<string, number>()
+    for (const row of reports) totals.set(row.siteId, (totals.get(row.siteId) || 0) + row.requests)
+    return totals
+  }, [reports])
+  const graph = useMemo(() => topologyGraph(sites, nodes, upstreams, certMap, siteRequests), [sites, nodes, upstreams, certMap, siteRequests])
   const entries = useMemo(() => domainEntries(sites), [sites])
   const dense = entries.length > 6
   const view = chosenMode || (dense ? 'focus' : 'all')
@@ -114,19 +119,20 @@ export default function Topology({ sites, nodes, upstreams, certs, reports, read
   }
 
   const health = (site: Site) => certificateHealth(site, certMap.get(site.certificateId || ''))
-  function isIssue(site: Site) {
+  function isIssue(entry: Entry) {
+    const { site } = entry
     const tone = health(site).tone
-    return unhealthy.has(site.id) || !!reportMap.get(site.id)?.errors5xx ||
+    return unhealthy.has(site.id) || !!reportMap.get(entry.id)?.errors5xx ||
       (site.enabled && (tone === 'warn' || tone === 'bad' || !!site.httpsPort && tone === 'neutral' || !site.nodeIds?.length))
   }
   const matched = entries.filter((entry) =>
     (!source || sitesOnWorker.has(entry.site.id)) && (!root || root === entry.root) &&
-    (!keyword || entry.domain.toLowerCase().includes(keyword)) && (filter !== 'issues' || isIssue(entry.site)))
+    (!keyword || entry.domain.toLowerCase().includes(keyword)) && (filter !== 'issues' || isIssue(entry)))
   const byTraffic = [...matched].sort((a, b) =>
-    (reportMap.get(b.site.id)?.requests || 0) - (reportMap.get(a.site.id)?.requests || 0))
+    (reportMap.get(b.id)?.requests || 0) - (reportMap.get(a.id)?.requests || 0))
   const topSix = new Set(byTraffic.slice(0, 6).map((entry) => entry.id))
   const reduced = view === 'focus' && !reveal && !keyword
-  const displayed = reduced ? byTraffic.filter((entry) => isIssue(entry.site) || topSix.has(entry.id)) : byTraffic
+  const displayed = reduced ? byTraffic.filter((entry) => isIssue(entry) || topSix.has(entry.id)) : byTraffic
   const hidden = matched.length - displayed.length
   const groupMap = new Map<string, Entry[]>()
   for (const entry of displayed) {
@@ -268,7 +274,7 @@ export default function Topology({ sites, nodes, upstreams, certs, reports, read
         </div>
       </div>
       <div className="topology-caption">
-        <p className="hint">已保存链路 · 近 1 小时流量按所属服务统计</p>
+        <p className="hint">已保存链路 · 近 1 小时按访问域名统计</p>
         <div className="topology-key"><span className="good">正常</span><span className="warn">待生效 / 提醒</span>
           <span className="bad">异常</span><span className="idle">停用</span></div>
       </div>
@@ -298,15 +304,28 @@ export default function Topology({ sites, nodes, upstreams, certs, reports, read
               {rows.map((row) => {
                 const site = row.entries[0].site
                 const cert = health(site)
-                const count = [...new Set(row.entries.map((entry) => entry.site.id))].reduce((sum, id) => sum + (reportMap.get(id)?.requests || 0), 0)
+                const totals = row.entries.reduce((sum, entry) => {
+                  const sample = reportMap.get(entry.id)
+                  return {
+                    count: sum.count + (sample?.requests || 0),
+                    errors: sum.errors + (sample?.errors4xx || 0) + (sample?.errors5xx || 0),
+                    errors5xx: sum.errors5xx + (sample?.errors5xx || 0),
+                  }
+                }, { count: 0, errors: 0, errors5xx: 0 })
+                const metrics = totals.count > 0 ? <>
+                  <span>{fmt(totals.count)} req</span>
+                  <span className={totals.errors5xx ? 'danger-text' : totals.errors ? 'topology-pending' : undefined}>
+                    {fmt(totals.errors * 100 / totals.count, 2)}%{totals.errors5xx ? ' · 5xx ' + fmt(totals.errors5xx) : ''}
+                  </span>
+                </> : <span>暂无流量</span>
                 const soonest = Math.min(...row.entries.map((entry) => Date.parse(certMap.get(entry.site.certificateId || '')?.expiresAt || '') || Infinity))
                 const expires = Number.isFinite(soonest) ? Math.max(0, Math.ceil((soonest - Date.now()) / 86400000)) : undefined
-                const issues = row.entries.some((entry) => isIssue(entry.site))
+                const issues = row.entries.some((entry) => isIssue(entry))
                 const href = '#services?tab=domains&' + (row.root ? 'root=' + ident(row.root) : 'domain=' + ident(row.label))
                 const meta = row.root
-                  ? <><span>{row.entries.length} 个入口</span><span>{fmt(count)} req</span>{expires !== undefined && <span>{expires ? '最快到期 ' + expires + ' 天' : '有证书已过期'}</span>}</>
+                  ? <><span>{row.entries.length} 个入口</span>{metrics}{expires !== undefined && <span>{expires ? '最快到期 ' + expires + ' 天' : '有证书已过期'}</span>}</>
                   : <><span>{site.httpsPort ? 'HTTPS' + (site.http2 ? ' · H2' : '') : 'HTTP'}</span>
-                    <span className={'domain-cert ' + cert.tone}>{cert.label}</span>{count > 0 && <span>{fmt(count)} req</span>}</>
+                    <span className={'domain-cert ' + cert.tone}>{cert.label}</span>{metrics}</>
                 return <div key={row.key} {...card(row.key)}>
                   <div className="topology-entry-line">
                     <button type="button" title={row.label} aria-pressed={row.root ? undefined : pinned === row.key}

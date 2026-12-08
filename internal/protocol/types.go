@@ -25,6 +25,7 @@ const (
 	IPAccessCapability          = "site-ip-access"
 	IPRealCapability            = "site-ip-realip"
 	AccessControlCapability     = "access-control"
+	HostMetricsCapability       = "host-metrics"
 )
 
 type JoinRequest struct {
@@ -175,6 +176,7 @@ type Metrics struct {
 	Connections   int64         `json:"connections"`
 	Requests      int64         `json:"requests"`
 	Sites         []SiteMetrics `json:"sites,omitempty"`
+	Hosts         []HostMetrics `json:"hosts,omitempty"`
 }
 
 // Counts describe the time window ending at Metrics.Time, rather than process lifetime totals.

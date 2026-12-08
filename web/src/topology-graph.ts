@@ -1,4 +1,4 @@
-import type { Cert, NodeRow, Report, Route, Site, Upstream } from './models'
+import type { Cert, NodeRow, Route, Site, Upstream } from './models'
 import { backendsFor, algorithms, usable } from './upstream-editor'
 import { certificateHealth, routeFlags } from './service-health'
 
@@ -31,7 +31,7 @@ function targetFor(route: Route, worker: string, groups: Map<string, Upstream>):
 }
 
 export function topologyGraph(
-  sites: Site[], nodes: NodeRow[], upstreams: Upstream[], certificates: Map<string, Cert>, reports: Map<string, Report>,
+  sites: Site[], nodes: NodeRow[], upstreams: Upstream[], certificates: Map<string, Cert>, requests: Map<string, number>,
 ) {
   const workers = new Map(nodes.map((node) => [node.id, node]))
   const groups = new Map(upstreams.map((group) => [group.id, group]))
@@ -47,7 +47,7 @@ export function topologyGraph(
       const node = workers.get(id)
       return node ? [node] : []
     })
-    const traffic = reports.get(site.id)?.requests || 0
+    const traffic = requests.get(site.id) || 0
     for (const worker of bound.length ? bound : [undefined]) {
       const flow: Flow = !site.enabled || !worker ? 'idle'
         : worker.applyError || worker.status === 'offline' || cert.tone === 'bad' ? 'bad'
