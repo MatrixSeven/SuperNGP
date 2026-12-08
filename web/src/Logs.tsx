@@ -4,6 +4,7 @@ import { IconDownload, IconSettings } from '@arco-design/web-react/icon'
 import { fmt, ident, request, time, useResource } from './api'
 import { bytes } from './models'
 import { useLogRows } from './log-follow'
+import { useLogPages } from './log-page'
 import type { LogRow, NodeRow, Site } from './models'
 import {
   Chip,
@@ -24,6 +25,7 @@ const logWindows = [
   [15, '近 15 分钟'], [60, '近 1 小时'], [1440, '近 24 小时'],
   [10080, '近 7 天'], [43200, '近 30 天'], [129600, '近 90 天'],
 ] as const
+const pageSizes = [15, 25, 50, 100]
 import { useHashRoute } from './router'
 const logRange = (query: URLSearchParams) => logWindows.find(([n]) => n === Number(query.get('minutes')))?.[0] || 60
 
@@ -60,7 +62,6 @@ export default function Logs() {
   const setNode = (node: string) => setParams({ node })
   const setKind = (kind: string) => setParams({ kind, preset: undefined })
   const setService = (service: string) => setParams({ service })
-  const setRange = (minutes: number) => setParams({ minutes })
   const setLimit = (limit: number) => setParams({ limit })
   const setStatus = (status: string) => setParams({ status }, { replace: true })
   const setFilter = (q: string) => setParams({ q })
@@ -69,6 +70,8 @@ export default function Logs() {
   const [search, setSearch] = useState(filter)
   const [tail, setTail] = useState(false)
   const [active, setActive] = useState<LogRow>()
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
   useEffect(() => { setSearch(filter); setActive(undefined) }, [filter, nodeId, service, range, preset])
 
   const siteCatalog = useResource((signal) => request<Site[]>('/services?view=summary', 'GET', undefined, signal), [])
@@ -84,19 +87,26 @@ export default function Logs() {
     || nodes.find((n) => n.status === 'online') || nodes[0]
   const supportsFollow = !!node?.capabilities?.includes('log-follow')
   const following = tail && supportsFollow
+  const paged = !following && !!node?.capabilities?.includes('log-page')
+  const scope = paged ? params.get('logScope') || (params.has('minutes') ? 'range' : 'current') : 'range'
+  const pageSize = pageSizes.includes(Number(params.get('pageSize'))) ? Number(params.get('pageSize')) : 15
+  const online = node?.status === 'online'
+  const path = node ? '/nodes/' + ident(node.id) + '/logs' : ''
   const filters = new URLSearchParams({ kind })
   if (service) filters.set('service', service)
   if (status && kind === 'access') filters.set('status', status)
   if (filter) filters.set('search', filter)
 
-  const logs = useLogRows(
-    node ? '/nodes/' + ident(node.id) + '/logs' : '',
+  const recent = useLogRows(
+    paged ? '' : path,
     filters.toString(),
     range,
     limit,
-    node?.status === 'online',
+    online,
     following,
   )
+  const pages = useLogPages(paged ? path : '', JSON.stringify([path, paged, kind, service, status, scope, range, pageSize, preset, from, to]), online)
+  const logs = paged ? pages : recent
 
   const orderedRows = useMemo(
     () => (following ? (logs.data || []).slice().reverse() : logs.data || []),
@@ -104,11 +114,11 @@ export default function Logs() {
   )
 
   const displayRows = useMemo(() => {
-    if (kind !== 'access' || preset === 'all') return orderedRows
+    if (paged || kind !== 'access' || preset === 'all') return orderedRows
     if (preset === 'errors') return orderedRows.filter((r) => (r.status || 0) >= 400)
     if (preset === '5xx') return orderedRows.filter((r) => (r.status || 0) >= 500)
     return orderedRows.filter((r) => (r.durationMs || 0) >= 1000)
-  }, [orderedRows, kind, preset])
+  }, [orderedRows, kind, preset, paged])
 
   const summary = useMemo(() => {
     let s2 = 0,
@@ -135,17 +145,60 @@ export default function Logs() {
     return { total: orderedRows.length, s2, s3, s4, s5, so, slow, avgDur: durCnt ? durSum / durCnt : 0 }
   }, [orderedRows])
 
+  const empty = !node ? '先登记并接入机器'
+    : !online ? '机器尚未在线，无法读取本机日志'
+    : paged && !pages.data ? '选择条件后点击查询'
+    : paged && pages.scanLimited ? '这批日志没有匹配记录，可以继续向前查找'
+    : '当前条件没有匹配的日志'
+
   const refresh = () => {
     base.reload()
     siteCatalog.reload()
-    logs.reload()
+    if (paged) runQuery()
+    else recent.reload()
+  }
+
+  function runQuery(keyword = search) {
+    const value = keyword.trim()
+    const startTime = scope === 'custom' ? new Date(from) : undefined
+    const endTime = scope === 'custom' ? new Date(to) : undefined
+    if (startTime && endTime && !(endTime > startTime)) {
+      Message.error('请填写开始和结束时间，结束时间必须晚于开始时间')
+      return
+    }
+    if (value !== filter) setFilter(value)
+    setActive(undefined)
+    if (!paged) {
+      if (value === filter) recent.reload()
+      return
+    }
+    const query = new URLSearchParams(filters)
+    if (value) query.set('search', value)
+    else query.delete('search')
+    if (kind === 'access' && preset !== 'all') query.set('preset', preset)
+    query.set('limit', String(pageSize))
+    if (scope === 'current') query.set('scope', 'current')
+    if (startTime && endTime) {
+      query.set('since', startTime.toISOString())
+      query.set('until', endTime.toISOString())
+    } else if (scope === 'today' || scope === 'yesterday') {
+      const start = new Date()
+      start.setHours(0, 0, 0, 0)
+      if (scope === 'yesterday') {
+        query.set('until', start.toISOString())
+        start.setDate(start.getDate() - 1)
+      }
+      query.set('since', start.toISOString())
+    } else if (scope === 'range') {
+      query.set('since', new Date(Date.now() - range * 60000).toISOString())
+    }
+    pages.start(query.toString())
   }
 
   function applyQuickKeyword(kw?: string) {
     if (!kw) return
     setSearch(kw)
-    setFilter(kw)
-    setActive(undefined)
+    runQuery(kw)
     Message.info('已按「' + kw + '」筛选日志')
   }
 
@@ -163,13 +216,13 @@ export default function Logs() {
     <>
       <Heading
         title="日志中心"
-        description="从受管机器实时读取 访问日志、错误日志和接入程序日志，支持快捷异常过滤、点击下钻与增量跟随。"
+        description="按页查询机器上的访问日志、错误日志和接入程序日志，也可实时跟随。"
       >
         <a className="link-button" href="#system">
           <IconSettings /> 日志轮转策略 →
         </a>
         <Button icon={<IconDownload />} disabled={!displayRows.length} onClick={exportJson}>
-          导出 JSON
+          {paged ? '导出本页 JSON' : '导出 JSON'}
         </Button>
         <Refresh click={refresh} loading={logs.loading} />
       </Heading>
@@ -215,7 +268,18 @@ export default function Logs() {
             </select>
           </Field>
           <Field label="时间范围">
-            <select value={range} onChange={(e) => setRange(Number(e.target.value))}>
+            <select value={scope === 'range' ? String(range) : scope} onChange={(e) => {
+              const value = e.target.value
+              if (Number(value)) setParams({ minutes: Number(value), logScope: undefined })
+              else setParams({ logScope: value })
+            }}>
+              {paged && <>
+                <option value="current">当前日志文件</option>
+                <option value="retained">全部保留日志</option>
+                <option value="today">今天</option>
+                <option value="yesterday">昨天</option>
+                <option value="custom">自定义时间段</option>
+              </>}
               {logWindows.map(([v, l]) => (
                 <option value={v} key={v}>
                   {l}
@@ -223,9 +287,20 @@ export default function Logs() {
               ))}
             </select>
           </Field>
-          <Field label="返回上限">
-            <select value={limit} onChange={(e) => setLimit(Number(e.target.value))}>
-              {[50, 100, 200, 500].map((n) => (
+          {scope === 'custom' && <>
+            <Field label="开始时间（本地）">
+              <input type="datetime-local" step={1} value={from} onChange={(e) => setFrom(e.target.value)} />
+            </Field>
+            <Field label="结束时间（本地）">
+              <input type="datetime-local" step={1} value={to} onChange={(e) => setTo(e.target.value)} />
+            </Field>
+          </>}
+          <Field label={paged ? '每页条数' : '返回上限'}>
+            <select value={paged ? pageSize : limit} onChange={(e) => {
+              if (paged) setParams({ pageSize: Number(e.target.value) })
+              else setLimit(Number(e.target.value))
+            }}>
+              {(paged ? pageSizes : [50, 100, 200, 500]).map((n) => (
                 <option key={n} value={n}>
                   {n} 条
                 </option>
@@ -252,10 +327,10 @@ export default function Logs() {
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') setFilter(search)
+                  if (e.key === 'Enter') runQuery()
                 }}
               />
-              <Button type="primary" onClick={() => setFilter(search)}>
+              <Button type="primary" loading={paged && logs.loading} disabled={!online} onClick={() => runQuery()}>
                 查询
               </Button>
             </div>
@@ -272,7 +347,7 @@ export default function Logs() {
               onChange={setViewMode}
               items={[
                 ['table', '表格'],
-                ['stream', '终端流'],
+                ['stream', paged ? '文本' : '终端流'],
               ]}
             />
             <label className="check">
@@ -314,12 +389,12 @@ export default function Logs() {
                   </button>
                 ))}
               </div>
-              {preset === '5xx' && <span className="hint">按机器最近返回的日志筛选</span>}
+              {preset === '5xx' && !paged && <span className="hint">按机器最近返回的日志筛选</span>}
               {filter && (
                 <LinkButton
                   onClick={() => {
                     setSearch('')
-                    setFilter('')
+                    runQuery('')
                   }}
                 >
                   清除关键词「{filter}」
@@ -358,7 +433,22 @@ export default function Logs() {
           </div>
         )}
 
-        {node?.status === 'online' && !supportsFollow && (
+        {paged && pages.data && (
+          <div className="log-page-bar" aria-label="日志分页">
+            <span className="hint" role="status">第 {pages.index + 1} 页 · {pages.data.length} 条</span>
+            <div className="actions">
+              <Button size="small" disabled={!pages.index || pages.loading || !online} onClick={() => pages.turn(0)}>第一页</Button>
+              <Button size="small" disabled={!pages.index || pages.loading || !online} onClick={() => pages.turn(pages.index - 1)}>上一页</Button>
+              <Button size="small" loading={pages.loading} disabled={!pages.more || !online} onClick={() => pages.turn(pages.index + 1)}>
+                {pages.scanLimited ? '继续向前查找' : '下一页'}
+              </Button>
+            </div>
+          </div>
+        )}
+        {paged && pages.gap && (
+          <p className="note log-follow-note" role="status">部分查询时的日志已轮转清理或截断。当前页只显示仍可读取的记录。</p>
+        )}
+        {online && !paged && !supportsFollow && (
           <p className="note log-follow-note">当前机器支持手动查询。升级后可开启实时跟随。</p>
         )}
         {following && node?.status !== 'online' && (
@@ -372,7 +462,7 @@ export default function Logs() {
 
         {viewMode === 'stream' ? (
           displayRows.length ? (
-            <div className="log-stream" role="log">
+            <div className="log-stream" role={following ? 'log' : 'region'} aria-label="日志文本">
               {displayRows.map((r) => (
                 <div
                   key={r.rowId}
@@ -398,13 +488,7 @@ export default function Logs() {
             </div>
           ) : (
             <div className="panel-body">
-              <p className="hint">
-                {!node
-                  ? '先登记并接入机器'
-                  : node.status !== 'online'
-                    ? '机器尚未在线，无法读取本机日志'
-                    : '当前条件没有匹配的日志'}
-              </p>
+              <p className="hint">{logs.loading ? '正在读取日志…' : empty}</p>
             </div>
           )
         ) : (
@@ -412,14 +496,9 @@ export default function Logs() {
             className="log-table"
             rows={displayRows}
             rowKey={(r) => String(r.rowId)}
-            loading={logs.loading && !logs.data}
-            empty={
-              !node
-                ? '先登记并接入机器'
-                : node.status !== 'online'
-                  ? '机器尚未在线，无法读取本机日志'
-                  : '当前条件没有匹配的日志'
-            }
+            loading={logs.loading && (paged || !logs.data)}
+            empty={empty}
+            paginate={!paged}
             columns={[
               { title: '时间', cell: (r) => <span className="num-cell">{time(r.time)}</span> },
               {

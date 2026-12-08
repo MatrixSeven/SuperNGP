@@ -83,6 +83,7 @@ func (s *Server) configRoutes() {
 		}
 		return p, put(s.db, "system", "logPolicy", p)
 	})
+	s.route("POST /api/log-policy/publish-rotation", true, s.publishLogRotation)
 	s.route("GET /api/nodes/{id}/preview", true, s.preview)
 	s.route("GET /api/nodes/{id}/revisions", true, s.revisions)
 	s.route("POST /api/publish", true, s.publish)
@@ -97,6 +98,63 @@ func logPolicy(db queryer) (protocol.LogPolicy, error) {
 		return protocol.LogPolicy{Enabled: true, MaxMegabytes: 32, KeepFiles: 5, ErrorLevel: "warn"}, nil
 	}
 	return p, err
+}
+
+// A rotation-only publish keeps each machine's active sites and runtime limits.
+func (s *Server) publishLogRotation(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var input struct {
+		NodeID           string `json:"nodeId"`
+		ExpectedRevision int64  `json:"expectedRevision"`
+	}
+	if err := read(r, &input); err != nil {
+		return nil, err
+	}
+	var published int64
+	err := transaction(s.db, func(tx *sql.Tx) error {
+		n, err := activeNode(tx, input.NodeID)
+		if err != nil {
+			return err
+		}
+		if n.AppliedRevision != n.DesiredRevision || n.AppliedRevision != input.ExpectedRevision {
+			return problem(409, "机器配置已变化或仍在同步，请刷新后重试")
+		}
+		if err = guardMigration(tx, n.ID); err != nil {
+			return err
+		}
+		policy, err := logPolicy(tx)
+		if err != nil {
+			return err
+		}
+		var snapshot protocol.Snapshot
+		if n.AppliedRevision == 0 {
+			snapshot, err = buildSnapshot(tx, n.ID, func(protocol.Site) bool { return false })
+		} else {
+			snapshot, err = revision(tx, n.ID, n.AppliedRevision)
+		}
+		if err != nil {
+			return err
+		}
+		if n.AppliedRevision > 0 && snapshot.LogPolicy.MaxMegabytes == policy.MaxMegabytes && snapshot.LogPolicy.KeepFiles == policy.KeepFiles {
+			published = n.AppliedRevision
+			return nil
+		}
+		snapshot.LogPolicy.MaxMegabytes, snapshot.LogPolicy.KeepFiles = policy.MaxMegabytes, policy.KeepFiles
+		if err = checkCapabilities(n, snapshot); err != nil {
+			return err
+		}
+		if _, err = validateRendered(snapshot); err != nil {
+			return err
+		}
+		if err = saveRevision(tx, &n, snapshot); err != nil {
+			return err
+		}
+		published = n.DesiredRevision
+		return nil
+	})
+	if err == nil && published != input.ExpectedRevision {
+		s.wake(input.NodeID)
+	}
+	return map[string]int64{"revision": published}, err
 }
 func objectID(db queryer, r *http.Request, kind string) (string, error) {
 	path := r.PathValue("id")

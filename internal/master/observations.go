@@ -23,6 +23,7 @@ type logJob struct {
 func (s *Server) observationRoutes() {
 	s.route("GET /api/nodes/{id}/logs", true, s.requestLogs)
 	s.route("POST /api/nodes/{id}/logs/follow", true, s.requestLogs)
+	s.route("POST /api/nodes/{id}/logs/page", true, s.requestLogs)
 	s.route("GET /api/nodes/{id}/metrics", true, s.nodeMetrics)
 	s.conditionalRoute("GET /api/metrics/series", s.metricsSeries)
 	s.conditionalRoute("GET /api/reports", s.reports)
@@ -41,8 +42,13 @@ func (s *Server) requestLogs(_ http.ResponseWriter, r *http.Request) (any, error
 	q := r.URL.Query()
 	query := protocol.LogQuery{ID: id(), Kind: q.Get("kind"), SiteID: q.Get("service"), Search: q.Get("search"), Limit: 100}
 	if r.Method == http.MethodPost {
-		if !slices.Contains(n.Capabilities, protocol.LogFollowCapability) {
-			return nil, problem(409, "当前 Worker 版本不支持实时跟随，请先升级")
+		query.Page = strings.HasSuffix(r.Pattern, "/page")
+		query.Follow = !query.Page
+		if query.Page && !slices.Contains(n.Capabilities, protocol.LogPageCapability) {
+			return nil, problem(409, "当前机器需要升级后才能按页查询日志")
+		}
+		if query.Follow && !slices.Contains(n.Capabilities, protocol.LogFollowCapability) {
+			return nil, problem(409, "当前机器需要升级后才能实时跟随日志")
 		}
 		var in struct {
 			Cursor string `json:"cursor"`
@@ -53,7 +59,7 @@ func (s *Server) requestLogs(_ http.ResponseWriter, r *http.Request) (any, error
 		if len(in.Cursor) > protocol.MaxLogCursor {
 			return nil, problem(400, "日志游标无效")
 		}
-		query.Follow, query.Cursor = true, in.Cursor
+		query.Cursor = in.Cursor
 	}
 	if query.Kind == "" {
 		query.Kind = "access"
@@ -73,6 +79,22 @@ func (s *Server) requestLogs(_ http.ResponseWriter, r *http.Request) (any, error
 			return nil, problem(400, "日志起始时间无效")
 		}
 	}
+	if query.Page {
+		if query.Limit > protocol.MaxLogPageEntries {
+			return nil, problem(400, "按页查询每页最多 100 条")
+		}
+		query.Preset = q.Get("preset")
+		query.CurrentFile = q.Get("scope") == "current"
+		if !slices.Contains([]string{"", "errors", "5xx", "slow"}, query.Preset) || query.Preset != "" && query.Kind != "access" {
+			return nil, problem(400, "日志筛选方式无效")
+		}
+		if v := q.Get("until"); v != "" {
+			query.Until, err = time.Parse(time.RFC3339Nano, v)
+			if err != nil || !query.Until.After(query.Since) {
+				return nil, problem(400, "日志结束时间无效")
+			}
+		}
+	}
 	if v := q.Get("status"); v != "" {
 		query.Status, err = strconv.Atoi(v)
 		if err != nil || query.Status < 100 || query.Status > 599 {
@@ -80,7 +102,7 @@ func (s *Server) requestLogs(_ http.ResponseWriter, r *http.Request) (any, error
 		}
 	}
 	if q.Get("detail") == "traffic" {
-		if query.Follow || query.Kind != "access" || query.Since.IsZero() {
+		if query.Follow || query.Page || query.Kind != "access" || query.Since.IsZero() {
 			return nil, problem(400, "响应流量明细需要指定访问日志的时间范围")
 		}
 		query.Until, err = time.Parse(time.RFC3339Nano, q.Get("until"))
@@ -97,6 +119,14 @@ func (s *Server) requestLogs(_ http.ResponseWriter, r *http.Request) (any, error
 	if len(s.logs) >= 128 {
 		s.logMu.Unlock()
 		return nil, problem(429, "请等待正在查询的日志")
+	}
+	if query.Page {
+		for _, pending := range s.logs {
+			if pending.node == node && pending.query.Page {
+				s.logMu.Unlock()
+				return nil, problem(429, "这台机器正在查询日志，请稍后再试")
+			}
+		}
 	}
 	s.logs[query.ID] = job
 	s.logMu.Unlock()
@@ -118,6 +148,14 @@ func (s *Server) requestLogs(_ http.ResponseWriter, r *http.Request) (any, error
 		entries := result.Entries
 		if entries == nil {
 			entries = []protocol.LogEntry{}
+		}
+		if query.Page {
+			if len(entries) > query.Limit || len(result.Cursor) > protocol.MaxLogCursor || len(result.PageStart) > protocol.MaxLogCursor ||
+				result.More != (result.Cursor != "") || result.More && result.Cursor == query.Cursor || query.Cursor == "" && result.PageStart == "" {
+				return nil, problem(502, "机器未返回有效的日志分页结果")
+			}
+			result.ID, result.Entries = "", entries
+			return result, nil
 		}
 		if query.Follow {
 			if len(entries) > query.Limit || len(result.Cursor) > protocol.MaxLogCursor || (query.Cursor == "" && result.Cursor == "") {

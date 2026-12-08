@@ -24,6 +24,7 @@ const (
 	UpstreamKeepaliveCapability = "upstream-keepalive"
 	HTTPPolicyCapability        = "site-http-policy"
 	LogFollowCapability         = "log-follow"
+	LogPageCapability           = "log-page"
 	IPAccessCapability          = "site-ip-access"
 	IPRealCapability            = "site-ip-realip"
 	AccessControlCapability     = "access-control"
@@ -212,20 +213,24 @@ type SiteMetrics struct {
 }
 
 type LogQuery struct {
-	ID      string    `json:"id"`
-	SiteID  string    `json:"siteId,omitempty"`
-	Kind    string    `json:"kind,omitempty"` // access, error, or worker
-	Search  string    `json:"search,omitempty"`
-	Status  int       `json:"status,omitempty"`
-	Limit   int       `json:"limit"`
-	Since   time.Time `json:"since,omitempty"`
-	Until   time.Time `json:"until,omitempty"`
-	Traffic bool      `json:"traffic,omitempty"`
-	Follow  bool      `json:"follow,omitempty"`
-	Cursor  string    `json:"cursor,omitempty"`
+	ID          string    `json:"id"`
+	SiteID      string    `json:"siteId,omitempty"`
+	Kind        string    `json:"kind,omitempty"` // access, error, or worker
+	Search      string    `json:"search,omitempty"`
+	Status      int       `json:"status,omitempty"`
+	Limit       int       `json:"limit"`
+	Since       time.Time `json:"since,omitempty"`
+	Until       time.Time `json:"until,omitempty"`
+	Traffic     bool      `json:"traffic,omitempty"`
+	Follow      bool      `json:"follow,omitempty"`
+	Page        bool      `json:"page,omitempty"`
+	CurrentFile bool      `json:"currentFile,omitempty"`
+	Preset      string    `json:"preset,omitempty"`
+	Cursor      string    `json:"cursor,omitempty"`
 }
 
 const MaxLogCursor = 32 << 10
+const MaxLogPageEntries = 100
 
 const TrafficDetailCapability = "traffic-detail"
 
@@ -269,13 +274,15 @@ type LogEntry struct {
 }
 
 type LogResult struct {
-	ID      string         `json:"id"`
-	Entries []LogEntry     `json:"entries"`
-	Error   string         `json:"error,omitempty"`
-	Cursor  string         `json:"cursor,omitempty"`
-	More    bool           `json:"more,omitempty"`
-	Gap     bool           `json:"gap,omitempty"`
-	Traffic *TrafficDetail `json:"traffic,omitempty"`
+	ID          string         `json:"id"`
+	Entries     []LogEntry     `json:"entries"`
+	Error       string         `json:"error,omitempty"`
+	Cursor      string         `json:"cursor,omitempty"`
+	PageStart   string         `json:"pageStart,omitempty"`
+	ScanLimited bool           `json:"scanLimited,omitempty"`
+	More        bool           `json:"more,omitempty"`
+	Gap         bool           `json:"gap,omitempty"`
+	Traffic     *TrafficDetail `json:"traffic,omitempty"`
 }
 
 type Release struct {

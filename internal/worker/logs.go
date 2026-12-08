@@ -129,6 +129,9 @@ func tailLines(path string, kind string, visit func(protocol.LogEntry)) error {
 	return nil
 }
 func (r *Runtime) query(q protocol.LogQuery) protocol.LogResult {
+	if q.Page {
+		return r.pageLogs(q)
+	}
 	if q.Traffic {
 		detail, err := r.trafficDetail(q)
 		result := protocol.LogResult{ID: q.ID, Traffic: detail}

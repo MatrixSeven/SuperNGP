@@ -1178,6 +1178,15 @@ pre {
 .join-highlight .hljs-meta { color: #f6b5a6; }
 .join-highlight .hljs-comment { color: #a2b7bd; }
 
+.log-page-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--color-border-2);
+}
 .log-follow-note {
   margin: 12px 18px;
 }
