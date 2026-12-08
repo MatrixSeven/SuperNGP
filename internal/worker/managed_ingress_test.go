@@ -31,6 +31,25 @@ func TestManagedIngressSnapshot(t *testing.T) {
 	}
 }
 
+func TestManagedIngressPreservesGRPCRoute(t *testing.T) {
+	const source = `
+underscores_in_headers on;
+client_header_buffer_size 8k;
+error_page 404 /404.html;
+location /etcdserverpb. {
+    grpc_pass grpc://127.0.0.1:52379;
+    grpc_read_timeout 300s;
+}`
+	config, _, err := checkedIngress(source, "server", localConfig{OS: "linux"})
+	if err != nil || config != source {
+		t.Fatalf("managed gRPC configuration: %v", err)
+	}
+	site := protocol.Site{ManagedIngress: &protocol.ManagedIngress{HTTPS: source}}
+	if got := RouteKinds(site); len(got) != 1 || got[0] != "proxy" {
+		t.Fatalf("gRPC route kinds: %v", got)
+	}
+}
+
 func TestManagedIngressRejectsUnmanagedFilesAndListeners(t *testing.T) {
 	for _, input := range []struct{ text, scope string }{
 		{"include /etc/nginx/nginx.conf;", "server"},
@@ -38,6 +57,7 @@ func TestManagedIngressRejectsUnmanagedFilesAndListeners(t *testing.T) {
 		{"listen 8080;", "server"},
 		{"location / { access_log /tmp/out arbitrary; }", "server"},
 		{"location / { proxy_pass http://127.0.0.1:8080; ", "server"},
+		{"location / { grpc_pass grpc://unix:/tmp/grpc.sock; }", "server"},
 	} {
 		if _, _, err := checkedIngress(input.text, input.scope, localConfig{}); err == nil {
 			t.Errorf("accepted %q", input.text)

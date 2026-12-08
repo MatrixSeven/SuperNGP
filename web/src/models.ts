@@ -100,6 +100,8 @@ export interface Site {
   localIngress?: string
   managedIngress?: { http?: string; https?: string; shared?: string }
   defaultHttp?: boolean
+  defaultHttps?: boolean
+  serverNamePatterns?: string[]
 }
 export interface Backend {
   address: string

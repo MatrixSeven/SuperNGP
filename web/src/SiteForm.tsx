@@ -32,6 +32,7 @@ export default function SiteForm({
     ...initial, maxBodyMiB: initial.maxBodyMiB || (initial.localIngress || initial.managedIngress ? 0 : 1),
   })),
     [domains, setDomains] = useState(initial.domains.join('\n')),
+    [domainPatterns, setDomainPatterns] = useState((initial.serverNamePatterns || []).join('\n')),
     [publishNow, setPublishNow] = useState(false),
     [listener, setListener] = useState<'http' | 'https'>(initial.httpsPort ? 'https' : 'http')
   function field<K extends keyof Site>(key: K, v: Site[K]) {
@@ -43,6 +44,7 @@ export default function SiteForm({
   const needs = [
     ...(site.localIngress ? ['local-ingress-profile'] : []),
     ...(site.managedIngress ? ['managed-ingress'] : []),
+    ...(domainPatterns.trim() || site.defaultHttps ? ['server-name-routing'] : []),
     ...(site.http2 ? ['http2'] : []),
     ...(site.accessPolicyId || site.routes.some((route) => route.accessPolicyId) ? ['access-control'] : []),
     ...(site.ipv6 ? ['ipv6'] : []),
@@ -80,6 +82,7 @@ export default function SiteForm({
             .trim()
             .split(/[\s,，]+/)
             .filter(Boolean),
+          serverNamePatterns: custom ? domainPatterns.split('\n').map((pattern) => pattern.trim()).filter(Boolean) : [],
         }
         if (!payload.domains.length || !site.routes.length && !site.managedIngress) throw Error('请至少添加一个域名和一条路由')
         if (site.managedIngress && (
@@ -184,12 +187,22 @@ export default function SiteForm({
           路由由目标机器上的 {site.localIngress} 配置管理。这里可更新域名、端口和证书。
         </p>}
         {site.managedIngress && <div className="form-block stack">
+          <Field label="正则域名" hint="每行一个以 ~ 开头的 Nginx 域名表达式，按从上到下匹配。证书覆盖范围仍由绑定域名决定。">
+            <textarea rows={2} spellCheck={false} value={domainPatterns} onChange={(e) => setDomainPatterns(e.target.value)} />
+          </Field>
+          <div className="actions">
+            {!!site.httpPort && <label className="check"><input type="checkbox" checked={!!site.defaultHttp}
+              onChange={(e) => field('defaultHttp', e.target.checked)} />HTTP 默认站</label>}
+            {!!site.httpsPort && <label className="check"><input type="checkbox" checked={!!site.defaultHttps}
+              onChange={(e) => field('defaultHttps', e.target.checked)} />HTTPS 默认站</label>}
+          </div>
           <div className="actions">
             <Segments value={listener} onChange={setListener} items={[['http', 'HTTP 配置'], ['https', 'HTTPS 配置']]} />
-            {!initial.managedIngress && <LinkButton onClick={() => setSite({
-              ...site, managedIngress: undefined, hsts: initial.hsts, redirectHttps: initial.redirectHttps,
-              maxBodyMiB: initial.maxBodyMiB || 1,
-            })}>返回常规路由</LinkButton>}
+            {!initial.managedIngress && <LinkButton onClick={() => {
+              setDomainPatterns('')
+              setSite({ ...site, managedIngress: undefined, hsts: initial.hsts, redirectHttps: initial.redirectHttps,
+                defaultHttp: false, defaultHttps: false, maxBodyMiB: initial.maxBodyMiB || 1 })
+            }}>返回常规路由</LinkButton>}
           </div>
           <Field label={listener === 'https' ? 'HTTPS 自定义 Nginx 配置' : 'HTTP 自定义 Nginx 配置'}
             hint="编辑 server 内部指令。location 配置路径，proxy_set_header 配置代理请求头，client_max_body_size 配置上传上限。">

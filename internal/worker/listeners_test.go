@@ -54,6 +54,35 @@ func TestRuntimeLimitsAndLocalBindings(t *testing.T) {
 	}
 }
 
+func TestNginxUserIsExplicitAndLocal(t *testing.T) {
+	snapshot := protocol.Snapshot{Revision: 1}
+	dir := t.TempDir()
+	config, err := Render(snapshot, dir, 8888, "test", false)
+	if err != nil || strings.Contains(config, "user ") {
+		t.Fatalf("default render must leave the Nginx user unset: %v\n%s", err, config)
+	}
+	for _, local := range []localConfig{
+		{OS: "windows", NginxUser: "root"},
+		{OS: "linux", NginxUser: "root; include /tmp/unsafe;"},
+		{OS: "linux", NginxUser: "root root"},
+		{OS: "linux", NginxUser: "root\n"},
+	} {
+		if _, err := render(snapshot, dir, 8888, "test", false, local); err == nil {
+			t.Fatalf("accepted invalid worker account %+v", local)
+		}
+	}
+	config, err = render(snapshot, dir, 8888, "test", false, localConfig{OS: "linux", NginxUser: "root"})
+	if os.Geteuid() != 0 {
+		if err == nil || !strings.Contains(err.Error(), "running the Worker as root") {
+			t.Fatalf("non-root Nginx should reject an explicit worker account: %v", err)
+		}
+		return
+	}
+	if err != nil || !strings.HasPrefix(config, "user root;\n") {
+		t.Fatalf("explicit worker account must precede the Nginx blocks: %v\n%s", err, config)
+	}
+}
+
 func localRequest(t *testing.T, method, scheme, addr, host, path string, body []byte) (int, string) {
 	t.Helper()
 	tr := &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{ServerName: host, InsecureSkipVerify: true}}

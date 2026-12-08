@@ -27,9 +27,10 @@ type identity struct {
 	DetachPending                                  bool `json:",omitempty"`
 }
 type LocalOptions struct {
-	DataDir, Master, Token, Nginx, Version, BindIP, BindIPv6, LogsDir string
-	AllowHTTP                                                         bool
-	Progress                                                          func(string)
+	DataDir, Master, Token, Nginx, Version string
+	BindIP, BindIPv6, LogsDir, NginxUser   string
+	AllowHTTP                              bool
+	Progress                               func(string)
 }
 type api struct {
 	id     identity
@@ -109,6 +110,9 @@ func Join(ctx context.Context, opts LocalOptions) error {
 	if opts.Token == "" {
 		return errors.New("provide the one-time --token")
 	}
+	if err := (localConfig{OS: runtime.GOOS, NginxUser: opts.NginxUser}).validateNginxUser(); err != nil {
+		return err
+	}
 	master, err := validateMaster(opts.Master, opts.AllowHTTP)
 	if err != nil {
 		return err
@@ -151,6 +155,7 @@ func Join(ctx context.Context, opts LocalOptions) error {
 		_ = ln.Close()
 	}
 	rt.state.BindIP, rt.state.BindIPv6, rt.state.LogsDir = opts.BindIP, opts.BindIPv6, opts.LogsDir
+	rt.state.NginxUser = opts.NginxUser
 	if err := rt.local().validate(); err != nil {
 		return err
 	}

@@ -30,6 +30,7 @@ const (
 	HostMetricsCapability       = "host-metrics"
 	LocalIngressCapability      = "local-ingress-profile"
 	ManagedIngressCapability    = "managed-ingress"
+	ServerNameRoutingCapability = "server-name-routing"
 	DomainStateCapability       = "domain-state"
 	CompactHeartbeatCapability  = "compact-heartbeat"
 	DetachCapability            = "detach"
@@ -95,11 +96,13 @@ type Site struct {
 	LocalIngress        string          `json:"localIngress,omitempty"`
 	ManagedIngress      *ManagedIngress `json:"managedIngress,omitempty"`
 	DefaultHTTP         bool            `json:"defaultHttp,omitempty"`
+	DefaultHTTPS        bool            `json:"defaultHttps,omitempty"`
 	HSTS                bool            `json:"hsts,omitempty"`
 	RedirectHTTPSStatus int             `json:"redirectHttpsStatus,omitempty"`
 	ID                  string          `json:"id"`
 	Name                string          `json:"name"`
 	Domains             []string        `json:"domains"`
+	ServerNamePatterns  []string        `json:"serverNamePatterns,omitempty"`
 	DisabledDomains     []string        `json:"disabledDomains,omitempty"`
 	HTTPPort            int             `json:"httpPort"`
 	HTTPSPort           int             `json:"httpsPort"`

@@ -24,6 +24,7 @@ import (
 
 type runtimeState struct {
 	Instance, BindIP, BindIPv6, LogsDir string
+	NginxUser                           string `json:",omitempty"`
 	RevisionHighWater                   int64
 	Port                                int
 	Revision                            int64
@@ -96,7 +97,7 @@ func (r *Runtime) capabilities() []string {
 	if runtime.GOOS == "linux" {
 		features = append(features, protocol.LocalIngressCapability)
 	}
-	features = append(features, protocol.ManagedIngressCapability)
+	features = append(features, protocol.ManagedIngressCapability, protocol.ServerNameRoutingCapability)
 	features = append(features, protocol.DomainStateCapability, protocol.TrafficDetailCapability)
 	if r.local().checkIPv6() == nil {
 		features = append(features, protocol.IPv6Capability)
@@ -106,7 +107,7 @@ func (r *Runtime) capabilities() []string {
 func (r *Runtime) local() localConfig {
 	return localConfig{
 		IPv4: r.state.BindIP, IPv6: r.state.BindIPv6, LogsDir: r.state.LogsDir,
-		OS: runtime.GOOS, IngressDir: filepath.Join(r.Dir, "ingress"),
+		OS: runtime.GOOS, IngressDir: filepath.Join(r.Dir, "ingress"), NginxUser: r.state.NginxUser,
 	}
 }
 func (r *Runtime) recordRevision(rev int64) error {

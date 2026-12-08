@@ -75,6 +75,7 @@ func run(ctx context.Context, args []string) error {
 		master := f.String("master", "", "Master URL")
 		token := f.String("token", "", "one-time registration token")
 		nginx := f.String("nginx", "", "local nginx executable")
+		nginxUser := f.String("nginx-user", "", "local Nginx worker account for a root-run Linux installation")
 		httpAllowed := f.Bool("allow-http", false, "allow HTTP to a non-loopback Master")
 		registerOnly := f.Bool("register-only", false, "enroll and prepare nginx, then exit")
 		if err := f.Parse(args[1:]); err != nil {
@@ -84,7 +85,11 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := worker.Join(ctx, worker.LocalOptions{DataDir: abs, Master: *master, BindIP: *bindIP, BindIPv6: *bindIPv6, LogsDir: *logsDir, Token: *token, Nginx: *nginx, Version: version, AllowHTTP: *httpAllowed, Progress: func(msg string) { fmt.Fprintln(os.Stderr, msg) }}); err != nil {
+		if err := worker.Join(ctx, worker.LocalOptions{
+			DataDir: abs, Master: *master, Token: *token, Version: version, AllowHTTP: *httpAllowed,
+			BindIP: *bindIP, BindIPv6: *bindIPv6, LogsDir: *logsDir, Nginx: *nginx, NginxUser: *nginxUser,
+			Progress: func(msg string) { fmt.Fprintln(os.Stderr, msg) },
+		}); err != nil {
 			return err
 		}
 		fmt.Println("Worker enrolled. Data directory:", abs)

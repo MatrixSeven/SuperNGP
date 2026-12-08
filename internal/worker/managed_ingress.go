@@ -14,20 +14,21 @@ const managedIngressLimit = 64 << 10
 
 // Listener, TLS keys, local includes and write paths remain under Worker control.
 var managedHTTPDirectives = strings.Fields(`
-	client_max_body_size default_type gzip keepalive_timeout proxy_connect_timeout proxy_http_version
+	client_header_buffer_size client_max_body_size default_type gzip keepalive_timeout proxy_connect_timeout proxy_http_version
 	proxy_read_timeout proxy_send_timeout proxy_set_header real_ip_header real_ip_recursive sendfile
 	server_names_hash_bucket_size server_tokens set_real_ip_from ssl_prefer_server_ciphers tcp_nodelay
-	tcp_nopush log_format proxy_cache_path
+	tcp_nopush log_format proxy_cache_path types_hash_max_size underscores_in_headers
 `)
 
 var managedServerDirectives = strings.Fields(`
-	access_log add_header alias allow auth_basic auth_request client_max_body_size default_type deny
-	error_log expires gzip gzip_buffers gzip_comp_level gzip_disable gzip_min_length gzip_proxied gzip_static
-	gzip_types gzip_vary http2 if_modified_since index proxy_buffering proxy_buffers proxy_buffer_size
+	access_log add_header alias allow auth_basic auth_request client_header_buffer_size client_max_body_size default_type deny
+	error_log error_page expires gzip gzip_buffers gzip_comp_level gzip_disable gzip_min_length gzip_proxied gzip_static
+	gzip_http_version gzip_types gzip_vary grpc_pass grpc_read_timeout grpc_set_header http2 if_modified_since index
+	port_in_redirect proxy_buffering proxy_buffers proxy_buffer_size
 	proxy_cache proxy_cache_bypass proxy_cache_key proxy_cache_use_stale proxy_cache_valid proxy_connect_timeout
 	proxy_hide_header proxy_http_version proxy_ignore_headers proxy_no_cache proxy_pass proxy_read_timeout
 	proxy_request_buffering proxy_send_timeout proxy_set_header return rewrite root set ssl_ciphers ssl_prefer_server_ciphers
-	ssl_protocols ssl_session_cache ssl_session_timeout try_files
+	ssl_protocols ssl_session_cache ssl_session_timeout try_files underscores_in_headers
 `)
 
 type ingressToken struct {
@@ -236,6 +237,12 @@ func (p *ingressSyntax) statement(name, scope string, args []ingressToken) error
 		if len(args) != 1 || strings.Contains(first, "unix:") ||
 			!(strings.HasPrefix(first, "http://") || strings.HasPrefix(first, "https://") || strings.HasPrefix(first, "$")) {
 			return errors.New("代理目标须为 HTTP、HTTPS 或受管变量")
+		}
+	case "grpc_pass":
+		p.proxy = p.proxy || !p.challenge
+		if len(args) != 1 || strings.Contains(first, "unix:") ||
+			!(strings.HasPrefix(first, "grpc://") || strings.HasPrefix(first, "grpcs://")) {
+			return errors.New("gRPC 代理目标须为 grpc:// 或 grpcs:// 地址")
 		}
 	case "http2":
 		// Listener-level HTTP/2 belongs to the Master; legacy h2c is portable

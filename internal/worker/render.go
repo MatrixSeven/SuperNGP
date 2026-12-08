@@ -17,10 +17,11 @@ import (
 )
 
 var (
-	identifier     = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,100}$`)
-	domainPattern  = regexp.MustCompile(`^(?:\*\.)?(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
-	pathPattern    = regexp.MustCompile(`^/[a-zA-Z0-9/._~%+-]*$`)
-	challengeValue = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,512}$`)
+	identifier        = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,100}$`)
+	domainPattern     = regexp.MustCompile(`^(?:\*\.)?(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+	pathPattern       = regexp.MustCompile(`^/[a-zA-Z0-9/._~%+-]*$`)
+	challengeValue    = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,512}$`)
+	serverNamePattern = regexp.MustCompile(`^~[A-Za-z0-9_.^+*?()\[\]|:\\=-]+[$]?$`)
 )
 
 func nginxPath(path string) (string, error) {
@@ -276,6 +277,9 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 		return "", errors.New("invalid error log level")
 	}
 	var b strings.Builder
+	if local.NginxUser != "" {
+		fmt.Fprintf(&b, "user %s;\n", local.NginxUser)
+	}
 	fmt.Fprintf(&b, "worker_processes %s;\npid nginx.pid;\nlock_file nginx.lock;\nerror_log %s %s;\nevents { worker_connections %d; }\nhttp {\n", processes, errFile, level, connections)
 	writeHTTPStorage(&b, s, local, instance)
 	b.WriteString("  map $http_upgrade $ngp_connection { default upgrade; '' close; }\n")
@@ -358,6 +362,7 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 	endpoint := map[string]bool{}
 	ports := map[int]bool{}
 	defaultHTTP := map[int]bool{}
+	defaultHTTPS := map[int]bool{} // HTTPS port to whether its default also listens on IPv6.
 	covered := map[string]bool{}
 	coveredV6 := map[string]bool{}
 	dualDomains := map[string]bool{}
@@ -397,6 +402,12 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 		if site.DefaultHTTP {
 			defaultHTTP[site.HTTPPort] = true
 		}
+		if site.DefaultHTTPS {
+			if _, exists := defaultHTTPS[site.HTTPSPort]; !customIngress || site.HTTPSPort == 0 || exists {
+				return "", errors.New("each HTTPS port can have one custom ingress default")
+			}
+			defaultHTTPS[site.HTTPSPort] = site.IPv6
+		}
 		if customIngress && (site.RedirectHTTPS || site.HSTS) {
 			return "", errors.New("custom ingress manages its own redirect and HSTS policy")
 		}
@@ -419,6 +430,20 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 			if site.IPv6 {
 				dualDomains[strings.ToLower(d)] = true
 			}
+		}
+		serverNames := strings.Join(site.Domains, " ")
+		if len(site.ServerNamePatterns) > 0 {
+			if !customIngress || len(site.ServerNamePatterns) > 32 {
+				return "", errors.New("custom ingress can have at most 32 regular-expression server names")
+			}
+			for _, pattern := range site.ServerNamePatterns {
+				// Keep this one unquoted Nginx token. Only a final end anchor may use
+				// '$', and a trailing backslash would consume the directive delimiter.
+				if len(pattern) > 256 || !serverNamePattern.MatchString(pattern) || strings.HasSuffix(pattern, `\`) {
+					return "", fmt.Errorf("invalid regular-expression server name %q", pattern)
+				}
+			}
+			serverNames += " " + strings.Join(site.ServerNamePatterns, " ")
 		}
 		httpDomainGuard, tlsDomainGuard, err := renderDomainState(&b, site, i, challenges)
 		if err != nil {
@@ -486,10 +511,13 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 					return "", fmt.Errorf("site %s has no certificate", site.ID)
 				}
 				options = " ssl"
+				if site.DefaultHTTPS {
+					options += " default_server"
+				}
 			} else if site.DefaultHTTP {
 				options = " default_server"
 			}
-			fmt.Fprintf(&b, "  server {\n    %s\n    server_name %s;\n    set $ngp_site '%s';\n", local.listeners(p, true, site.IPv6, options), strings.Join(site.Domains, " "), site.ID)
+			fmt.Fprintf(&b, "  server {\n    %s\n    server_name %s;\n    set $ngp_site '%s';\n", local.listeners(p, true, site.IPv6, options), serverNames, site.ID)
 			guard := httpDomainGuard
 			if tlsPort {
 				guard = tlsDomainGuard
@@ -632,7 +660,10 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 	sort.Ints(ps)
 	for _, p := range ps {
 		if ports[p] {
-			fmt.Fprintf(&b, "  server { %sssl_reject_handshake on; set $ngp_site ''; return 404; }\n", local.listeners(p, true, dualPorts[p], " ssl default_server"))
+			defaultV6, customDefault := defaultHTTPS[p]
+			if v4, v6 := !customDefault, dualPorts[p] && !defaultV6; v4 || v6 {
+				fmt.Fprintf(&b, "  server { %sssl_reject_handshake on; set $ngp_site ''; return 404; }\n", local.listeners(p, v4, v6, " ssl default_server"))
+			}
 		} else if !defaultHTTP[p] {
 			fmt.Fprintf(&b, "  server { %sset $ngp_site ''; return 404; }\n", local.listeners(p, true, dualPorts[p], " default_server"))
 		}

@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -39,7 +41,25 @@ func RuntimeLimits(p protocol.LogPolicy, targetOS string) (string, int, error) {
 }
 
 type localConfig struct {
-	IPv4, IPv6, LogsDir, OS, IngressDir string
+	IPv4, IPv6, LogsDir, OS, IngressDir, NginxUser string
+}
+
+var nginxUsername = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,31}$`)
+
+func (local localConfig) validateNginxUser() error {
+	if local.NginxUser == "" {
+		return nil
+	}
+	if local.OS != "linux" {
+		return errors.New("--nginx-user is supported only on Linux")
+	}
+	if !nginxUsername.MatchString(local.NginxUser) {
+		return errors.New("--nginx-user requires a Linux account name of up to 32 characters")
+	}
+	if os.Geteuid() != 0 {
+		return errors.New("--nginx-user requires running the Worker as root")
+	}
+	return nil
 }
 
 func (local localConfig) ipv6() string {
@@ -71,7 +91,7 @@ func (local localConfig) validate() error {
 			return errors.New("--bind-ipv6 requires a local IPv6 address without a zone")
 		}
 	}
-	return nil
+	return local.validateNginxUser()
 }
 
 func (local localConfig) checkIPv6() error {
