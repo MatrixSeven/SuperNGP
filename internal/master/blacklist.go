@@ -33,6 +33,16 @@ type blacklistRow struct {
 	Deleted bool                          `json:"deleted,omitempty"`
 }
 
+type blacklistMachine struct {
+	State           string `json:"state"`
+	DesiredRevision int64  `json:"desiredRevision"`
+	AppliedRevision int64  `json:"appliedRevision"`
+	DraftCount      int    `json:"draftCount"`
+	AppliedCount    int    `json:"appliedCount"`
+	Error           string `json:"error,omitempty"`
+	BlockedReason   string `json:"blockedReason,omitempty"`
+}
+
 func (s *Server) blacklistRoutes() {
 	s.conditionalRoute("GET /api/blacklist", s.listBlacklist)
 	s.route("POST /api/blacklist", true, s.saveBlacklist)
@@ -42,17 +52,15 @@ func (s *Server) blacklistRoutes() {
 }
 
 func (s *Server) controlHosts(r *http.Request) []string {
-	var result []string
-	for _, origin := range []string{s.opts.PublicURL, "http://" + r.Host} {
-		u, err := url.Parse(origin)
-		if err == nil {
-			host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-			if domainOK(host, false) && !slices.Contains(result, host) {
-				result = append(result, host)
-			}
-		}
+	u, err := url.Parse(s.baseURL(r))
+	if err != nil {
+		return nil
 	}
-	return result
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if !domainOK(host, false) {
+		return nil
+	}
+	return []string{host}
 }
 
 func hasBlacklistDomain(snap protocol.Snapshot, rule blacklistRule) bool {
@@ -68,17 +76,18 @@ func blacklistTarget(node string, snap protocol.Snapshot, rule blacklistRule) bo
 	return hasBlacklistDomain(snap, rule)
 }
 
-func blockedSource(snap protocol.Snapshot, id string) protocol.BlockedSource {
+func blacklistReceipts(snap protocol.Snapshot) map[string]protocol.BlockedSource {
+	result := make(map[string]protocol.BlockedSource, len(snap.BlockedSources))
 	for _, rule := range snap.BlockedSources {
-		if rule.ID == id {
-			return rule
-		}
+		result[rule.ID] = rule
 	}
-	return protocol.BlockedSource{}
+	return result
 }
 
 func (s *Server) listBlacklist(_ http.ResponseWriter, r *http.Request) (any, error) {
 	rows := []blacklistRow{}
+	machines := map[string]blacklistMachine{}
+	protected := s.controlHosts(r)
 	err := transaction(s.db, func(tx *sql.Tx) error {
 		rules, err := list[blacklistRule](tx, blacklistKind)
 		if err != nil {
@@ -101,9 +110,14 @@ func (s *Server) listBlacklist(_ http.ResponseWriter, r *http.Request) (any, err
 			if err != nil {
 				return err
 			}
+			machine, _, err := prepareBlacklist(tx, node, desired, applied, rules, protected)
+			if err != nil {
+				return err
+			}
+			machines[node.ID] = machine
 			// Out-of-sync Workers can still serve a deleted rule until the
 			// revocation is acknowledged. Keep it visible with its receipt.
-			for _, rule := range applied.BlockedSources {
+			for _, rule := range slices.Concat(desired.BlockedSources, applied.BlockedSources) {
 				if _, exists := known[rule.ID]; !exists {
 					known[rule.ID] = len(rows)
 					rows = append(rows, blacklistRow{blacklistRule: blacklistRule{BlockedSource: rule}, Nodes: make(map[string]blacklistNodeState), Deleted: true})
@@ -113,10 +127,11 @@ func (s *Server) listBlacklist(_ http.ResponseWriter, r *http.Request) (any, err
 			if node.DesiredRevision != 0 && node.AttemptedRevision == node.DesiredRevision && node.ApplyError != "" {
 				pending = blacklistNodeState{State: "failed", Error: node.ApplyError}
 			}
+			desiredByID, appliedByID := blacklistReceipts(desired), blacklistReceipts(applied)
 			for i := range rows {
 				row := &rows[i]
-				want := blockedSource(desired, row.ID)
-				have := blockedSource(applied, row.ID)
+				want := desiredByID[row.ID]
+				have := appliedByID[row.ID]
 				target := !row.Deleted && blacklistTarget(node.ID, desired, row.blacklistRule)
 				switch {
 				case want.ID == "" && have.ID != "" && (row.Deleted || !target):
@@ -142,15 +157,10 @@ func (s *Server) listBlacklist(_ http.ResponseWriter, r *http.Request) (any, err
 		}
 		return nil
 	})
-	return map[string]any{"rules": rows, "protectedHosts": s.controlHosts(r)}, err
+	return map[string]any{"rules": rows, "protectedHosts": protected, "machines": machines}, err
 }
 
-func validateBlacklistRule(tx *sql.Tx, rule *blacklistRule, protected []string) error {
-	entry, err := worker.NormalizeAccessEntry(protocol.AccessEntry{CIDR: rule.CIDR, Note: rule.Note})
-	if err != nil {
-		return problem(400, "%s", err)
-	}
-	rule.CIDR, rule.Note = entry.CIDR, entry.Note
+func validateBlacklistScope(tx *sql.Tx, rule *blacklistRule, protected []string) error {
 	rule.Domain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rule.Domain)), ".")
 	if rule.Domain != "" || rule.SiteID != "" {
 		if !domainOK(rule.Domain, true) || rule.SiteID == "" || len(rule.NodeIDs) != 0 {
@@ -180,40 +190,77 @@ func validateBlacklistRule(tx *sql.Tx, rule *blacklistRule, protected []string) 
 func (s *Server) saveBlacklist(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var input struct {
 		blacklistRule
+		CIDRs          []string `json:"cidrs"`
 		PublishNodeIDs []string `json:"publishNodeIds"`
 	}
 	if err := read(r, &input); err != nil {
 		return nil, err
 	}
+	if len(input.PublishNodeIDs) != 0 {
+		return nil, problem(400, "保存只更新草稿，请使用机器黑名单下发")
+	}
+	batch := input.CIDRs != nil
+	if batch && (r.Method != http.MethodPost || input.CIDR != "" || len(input.CIDRs) == 0 || len(input.CIDRs) > 1024) {
+		return nil, problem(400, "批量新增须填写 1–1024 个 IP 或 CIDR")
+	}
+	addresses := input.CIDRs
+	if !batch {
+		addresses = []string{input.CIDR}
+	}
 	protected := s.controlHosts(r)
-	revisions := map[string]int64{}
+	saved := make([]blacklistRule, 0, len(addresses))
 	err := transaction(s.db, func(tx *sql.Tx) error {
-		if err := validateBlacklistRule(tx, &input.blacklistRule, protected); err != nil {
+		if err := validateBlacklistScope(tx, &input.blacklistRule, protected); err != nil {
 			return err
 		}
-		id, err := objectID(tx, r, blacklistKind)
-		if err != nil {
-			return err
+		updateID := r.PathValue("id")
+		if updateID != "" {
+			if _, err := objectID(tx, r, blacklistKind); err != nil {
+				return err
+			}
 		}
 		rules, err := list[blacklistRule](tx, blacklistKind)
 		if err != nil {
 			return err
 		}
+		seen := make(map[string]bool)
 		for _, rule := range rules {
-			if id != rule.ID && rule.CIDR == input.CIDR && rule.SiteID == input.SiteID && rule.Domain == input.Domain && slices.Equal(rule.NodeIDs, input.NodeIDs) {
-				return problem(409, "该 IP 或网段已存在于同一作用范围")
+			if updateID != rule.ID && rule.SiteID == input.SiteID && rule.Domain == input.Domain && slices.Equal(rule.NodeIDs, input.NodeIDs) {
+				seen[rule.CIDR] = true
 			}
 		}
-		input.ID, input.UpdatedAt = id, time.Now().UTC().Format(time.RFC3339Nano)
-		if err := put(tx, blacklistKind, id, input.blacklistRule); err != nil {
-			return err
+		updatedAt := time.Now().UTC().Format(time.RFC3339Nano)
+		for _, address := range addresses {
+			entry, err := worker.NormalizeAccessEntry(protocol.AccessEntry{CIDR: address, Note: input.Note})
+			if err != nil {
+				return problem(400, "%s", err)
+			}
+			if seen[entry.CIDR] {
+				return problem(409, "%s 已存在于同一作用范围", entry.CIDR)
+			}
+			seen[entry.CIDR] = true
+			rule := input.blacklistRule
+			rule.ID = updateID
+			if rule.ID == "" {
+				rule.ID = id()
+			}
+			rule.CIDR, rule.Note, rule.UpdatedAt = entry.CIDR, entry.Note, updatedAt
+			saved = append(saved, rule)
 		}
-		if len(input.PublishNodeIDs) == 0 {
-			return nil
+		for _, rule := range saved {
+			if err := put(tx, blacklistKind, rule.ID, rule); err != nil {
+				return err
+			}
 		}
-		return applyBlacklist(tx, map[string]*blacklistRule{id: &input.blacklistRule}, input.PublishNodeIDs, protected, revisions)
+		return nil
 	})
-	return s.blacklistResult(input.blacklistRule, revisions, err)
+	if err != nil {
+		return nil, err
+	}
+	if batch {
+		return map[string]any{"rules": saved, "revisions": map[string]int64{}}, nil
+	}
+	return map[string]any{"rule": saved[0], "revisions": map[string]int64{}}, nil
 }
 
 func (s *Server) publishBlacklist(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -224,128 +271,145 @@ func (s *Server) publishBlacklist(_ http.ResponseWriter, r *http.Request) (any, 
 	if err := read(r, &input); err != nil {
 		return nil, err
 	}
-	if len(input.RuleIDs) == 0 || len(input.NodeIDs) == 0 {
-		return nil, problem(400, "请选择规则和下发机器")
+	if len(input.RuleIDs) != 0 {
+		return nil, problem(400, "请选择机器，下发该机器的整份黑名单")
+	}
+	if len(input.NodeIDs) == 0 {
+		return nil, problem(400, "请选择下发机器")
 	}
 	revisions := map[string]int64{}
+	machines := map[string]blacklistMachine{}
+	protected := s.controlHosts(r)
 	err := transaction(s.db, func(tx *sql.Tx) error {
-		rules := make(map[string]*blacklistRule)
-		for _, id := range input.RuleIDs {
-			rule, err := load[blacklistRule](tx, blacklistKind, id)
-			if errors.Is(err, sql.ErrNoRows) {
-				// A deleted rule can be selected again to retry its revocation.
-				rules[id] = nil
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			rules[id] = &rule
-		}
-		return applyBlacklist(tx, rules, input.NodeIDs, s.controlHosts(r), revisions)
-	})
-	return s.blacklistResult(blacklistRule{}, revisions, err)
-}
-
-func (s *Server) deleteBlacklist(_ http.ResponseWriter, r *http.Request) (any, error) {
-	id := r.PathValue("id")
-	revisions := map[string]int64{}
-	err := transaction(s.db, func(tx *sql.Tx) error {
-		if err := remove(tx, blacklistKind, id); err != nil {
+		rules, err := list[blacklistRule](tx, blacklistKind)
+		if err != nil {
 			return err
 		}
-		return applyBlacklist(tx, map[string]*blacklistRule{id: nil}, nil, s.controlHosts(r), revisions)
+		return applyBlacklist(tx, rules, input.NodeIDs, protected, revisions, machines)
 	})
-	return s.blacklistResult(blacklistRule{}, revisions, err)
-}
-
-func (s *Server) blacklistResult(rule blacklistRule, revisions map[string]int64, err error) (any, error) {
 	if err != nil {
 		return nil, err
 	}
 	for id := range revisions {
 		s.wake(id)
 	}
-	return map[string]any{"rule": rule, "revisions": revisions}, nil
+	return map[string]any{"machines": machines, "revisions": revisions}, nil
 }
 
-// Use the last queued snapshots as the base, and update only the selected
-// blacklist IDs. Current service drafts, certificates and HTTP-01 stay intact.
-func applyBlacklist(tx *sql.Tx, rules map[string]*blacklistRule, nodeIDs, protected []string, revisions map[string]int64) error {
-	nodes, err := list[Node](tx, "node")
-	if err != nil {
-		return err
+func (s *Server) deleteBlacklist(_ http.ResponseWriter, r *http.Request) (any, error) {
+	return ok(), remove(s.db, blacklistKind, r.PathValue("id"))
+}
+
+// The desired snapshot is the base so a blacklist publish does not pull in
+// service drafts. Only the entire blacklist projection for this Worker changes.
+func prepareBlacklist(tx *sql.Tx, node Node, desired, applied protocol.Snapshot, rules []blacklistRule, protected []string) (blacklistMachine, protocol.Snapshot, error) {
+	next := desired
+	next.BlockedSources = nil
+	for _, rule := range rules {
+		if blacklistTarget(node.ID, desired, rule) {
+			next.BlockedSources = append(next.BlockedSources, rule.BlockedSource)
+		}
 	}
-	var updated []string
-	for _, node := range nodes {
-		if node.RetiredAt != nil || node.DetachPending || node.LastSeen.IsZero() && node.DesiredRevision == 0 {
+	slices.SortFunc(next.BlockedSources, func(a, b protocol.BlockedSource) int { return strings.Compare(a.ID, b.ID) })
+	next.BlacklistExemptHosts = nil
+	if len(next.BlockedSources) != 0 {
+		exempt := slices.Concat(desired.BlacklistExemptHosts, protected)
+		slices.Sort(exempt)
+		next.BlacklistExemptHosts = slices.Compact(exempt)
+	}
+	machine := blacklistMachine{DesiredRevision: node.DesiredRevision, AppliedRevision: node.AppliedRevision,
+		DraftCount: len(next.BlockedSources), AppliedCount: len(applied.BlockedSources)}
+	waiting := !sameBlacklist(desired, applied)
+	failed := waiting && node.AttemptedRevision == node.DesiredRevision && node.ApplyError != ""
+	if failed {
+		machine.Error = node.ApplyError
+	}
+	switch {
+	case !sameBlacklist(next, desired):
+		machine.State = "draft"
+	case failed:
+		machine.State = "failed"
+	case waiting:
+		machine.State = "queued"
+	case len(next.BlockedSources) != 0:
+		machine.State = "applied"
+	default:
+		machine.State = "unchanged"
+	}
+	if machine.State != "draft" && machine.State != "failed" && machine.State != "queued" {
+		return machine, next, nil
+	}
+	if node.DesiredRevision == 0 {
+		next.LogPolicy = defaultLogPolicy()
+	}
+	var err error
+	switch {
+	case node.recovering():
+		err = problem(409, "机器正在恢复对账，请先核对恢复配置")
+	case machine.State == "draft" || machine.State == "failed":
+		err = guardMigration(tx, node.ID)
+	}
+	if err == nil {
+		err = checkCapabilities(node, next)
+	}
+	var userError *apiError
+	if errors.As(err, &userError) {
+		machine.State, machine.BlockedReason = "blocked", userError.message
+		return machine, next, nil
+	}
+	return machine, next, err
+}
+
+func sameBlacklist(a, b protocol.Snapshot) bool {
+	return slices.Equal(a.BlockedSources, b.BlockedSources) && slices.Equal(a.BlacklistExemptHosts, b.BlacklistExemptHosts)
+}
+
+func applyBlacklist(tx *sql.Tx, rules []blacklistRule, nodeIDs, protected []string, revisions map[string]int64, machines map[string]blacklistMachine) error {
+	type change struct {
+		node     Node
+		snapshot protocol.Snapshot
+	}
+	var changes []change
+	for _, id := range nodeIDs {
+		if _, seen := machines[id]; seen {
 			continue
 		}
-		if len(nodeIDs) != 0 && !slices.Contains(nodeIDs, node.ID) {
-			continue
-		}
-		snap, applied, err := revisionsForNode(tx, node)
+		node, err := activeNode(tx, id)
 		if err != nil {
 			return err
 		}
-		var next []protocol.BlockedSource
-		matched := false
-		for _, rule := range snap.BlockedSources {
-			if _, replace := rules[rule.ID]; replace {
-				matched = true
-			} else {
-				next = append(next, rule)
-			}
+		if node.LastSeen.IsZero() && node.DesiredRevision == 0 {
+			return problem(409, "机器 %s 尚未接入", node.Name)
 		}
-		for id, rule := range rules {
-			if rule != nil && blacklistTarget(node.ID, snap, *rule) {
-				next = append(next, rule.BlockedSource)
-				matched = true
-			} else if blockedSource(applied, id).ID != "" {
-				matched = true
-			}
-		}
-		if !matched {
-			continue
-		}
-		updated = append(updated, node.ID)
-		slices.SortFunc(next, func(a, b protocol.BlockedSource) int { return strings.Compare(a.ID, b.ID) })
-		exempt := slices.Concat(snap.BlacklistExemptHosts, protected)
-		slices.Sort(exempt)
-		exempt = slices.Compact(exempt)
-		if len(next) == 0 {
-			exempt = nil
-		}
-		failed := node.AttemptedRevision == node.DesiredRevision && node.ApplyError != ""
-		if !failed && slices.Equal(next, snap.BlockedSources) && slices.Equal(exempt, snap.BlacklistExemptHosts) {
-			revisions[node.ID] = node.DesiredRevision
-			continue
-		}
-		if err := guardMigration(tx, node.ID); err != nil {
+		desired, applied, err := revisionsForNode(tx, node)
+		if err != nil {
 			return err
 		}
-		if node.DesiredRevision == 0 {
-			snap, err = resolveSnapshot(tx, node.ID, func(protocol.Site) bool { return false })
-			if err != nil {
-				return err
-			}
-		}
-		snap.BlockedSources, snap.BlacklistExemptHosts = next, exempt
-		if err := checkCapabilities(node, snap); err != nil {
+		machine, snap, err := prepareBlacklist(tx, node, desired, applied, rules, protected)
+		if err != nil {
 			return err
+		}
+		machines[id] = machine
+		if machine.State == "blocked" {
+			return problem(409, "%s：%s", node.Name, machine.BlockedReason)
+		}
+		if machine.State != "draft" && machine.State != "failed" {
+			continue
 		}
 		if _, err := validateRendered(snap); err != nil {
 			return err
 		}
-		if err := saveRevision(tx, &node, snap); err != nil {
+		changes = append(changes, change{node, snap})
+	}
+	for _, change := range changes {
+		if err := saveRevision(tx, &change.node, change.snapshot); err != nil {
 			return err
 		}
-		revisions[node.ID] = node.DesiredRevision
-	}
-	for _, id := range nodeIDs {
-		if !slices.Contains(updated, id) {
-			return problem(409, "机器 %s 不在所选黑名单规则的下发范围内，或其域名尚未发布", id)
-		}
+		id := change.node.ID
+		revisions[id] = change.node.DesiredRevision
+		machine := machines[id]
+		machine.State, machine.Error, machine.DesiredRevision = "queued", "", change.node.DesiredRevision
+		machines[id] = machine
 	}
 	return nil
 }

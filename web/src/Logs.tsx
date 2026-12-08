@@ -71,7 +71,7 @@ export default function Logs() {
   const [search, setSearch] = useState(filter)
   const [tail, setTail] = useState(false)
   const [active, setActive] = useState<LogRow>()
-  const [block, setBlock] = useState<{ row: LogRow; nodeId?: string }>()
+  const [block, setBlock] = useState<LogRow>()
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
   useEffect(() => { setSearch(filter); setActive(undefined) }, [filter, nodeId, service, range, preset])
@@ -552,7 +552,7 @@ export default function Logs() {
                         <div className="actions log-source-actions">
                           <button type="button" className="log-chip-btn mono" title="按此 IP 筛选"
                             onClick={() => applyQuickKeyword(r.client)}>{r.client}</button>
-                          <LinkButton onClick={() => setBlock({ row: r, nodeId: node?.id })}>加入黑名单</LinkButton>
+                          <LinkButton onClick={() => setBlock(r)}>加入黑名单</LinkButton>
                         </div>
                       ) : '—'}
                       {r.location && <small className="subline log-field" title={r.location}>{r.location}</small>}
@@ -612,7 +612,7 @@ export default function Logs() {
                   <LinkButton onClick={() => applyQuickKeyword(active.client)}>按客户端 IP 筛选</LinkButton>
                 )}
                 {active.kind === 'access' && active.client && (
-                  <LinkButton onClick={() => setBlock({ row: active, nodeId: node?.id })}>加入黑名单</LinkButton>
+                  <LinkButton onClick={() => setBlock(active)}>加入黑名单</LinkButton>
                 )}
                 {active.requestId && (
                   <LinkButton onClick={() => applyQuickKeyword(active.requestId)}>
@@ -669,8 +669,8 @@ export default function Logs() {
       {(displayRows.some((row) => row.locationSource === 'maxmind') || active?.locationSource === 'maxmind') && (
         <small className="hint"><a href="https://www.maxmind.com/" target="_blank" rel="noreferrer">IP 地理位置由 MaxMind 提供</a></small>
       )}
-      {block?.row.client && (
-        <BlockIP client={block.row.client} host={block.row.host} siteId={block.row.siteId} nodeId={block.nodeId}
+      {block?.client && (
+        <BlockIP client={block.client} host={block.host} siteId={block.siteId}
           close={() => setBlock(undefined)} />
       )}
     </>

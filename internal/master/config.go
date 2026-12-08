@@ -93,10 +93,13 @@ func (s *Server) configRoutes() {
 	s.migrationRoutes()
 }
 func ok() any { return map[string]bool{"ok": true} }
+func defaultLogPolicy() protocol.LogPolicy {
+	return protocol.LogPolicy{Enabled: true, MaxMegabytes: 32, KeepFiles: 5, ErrorLevel: "warn"}
+}
 func logPolicy(db queryer) (protocol.LogPolicy, error) {
 	p, err := load[protocol.LogPolicy](db, "system", "logPolicy")
 	if errors.Is(err, sql.ErrNoRows) {
-		return protocol.LogPolicy{Enabled: true, MaxMegabytes: 32, KeepFiles: 5, ErrorLevel: "warn"}, nil
+		return defaultLogPolicy(), nil
 	}
 	return p, err
 }
