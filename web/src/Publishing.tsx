@@ -34,7 +34,7 @@ export function sitePublication(plans: PublicationPlan[], site: Site, observedNo
     : observedNodeIds.includes(plan.nodeId)))
 }
 
-const actionLabels = { publish: '发布草稿', sync: '请求同步', retry: '重试发布' }
+const actionLabels = { publish: '确认发布', sync: '请求同步', retry: '重试发布' }
 const changeLabels = { added: '新增服务', updated: '更新服务', removed: '移除服务' }
 
 export function publicationAction(plan: PublicationPlan) {
@@ -125,7 +125,7 @@ export function PublishDialog({ title, nodeIds, siteId, close, saved }: {
         <PublicationChanges plan={plan} />
       </div>)}
     </div>}
-    {!!data && !plans.some((plan) => plan.token) && <p className="hint">当前没有可处理的机器。</p>}
+    {!!data && !plans.some((plan) => plan.token) && <p className="hint">当前没有可发布的配置。请查看上方的机器状态。</p>}
     <div className="actions"><Refresh click={reload} loading={loading} /></div>
   </FormDialog>
 }

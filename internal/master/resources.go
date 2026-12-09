@@ -3,7 +3,9 @@ package master
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 
 	"super-ngp/internal/protocol"
 	"super-ngp/internal/worker"
@@ -34,6 +36,37 @@ func resolveUpstream(u protocol.Upstream, node string) (protocol.Upstream, error
 func resolveSite(db queryer, draft protocol.Site, node string) (protocol.Site, []protocol.Upstream, error) {
 	site := draft
 	site.NodeIDs = nil
+	if site.ManagedIngress != nil && site.RedirectHTTPS {
+		if site.HTTPPort == 0 || site.HTTPSPort == 0 {
+			return site, nil, problem(400, "HTTP 跳转 HTTPS 需要同时开启两个监听端口")
+		}
+		if strings.TrimSpace(site.ManagedIngress.HTTP) != "" {
+			return site, nil, problem(400, "启用自动跳转前，请清空 HTTP 自定义配置")
+		}
+		status := site.RedirectHTTPSStatus
+		switch status {
+		case 0:
+			status = 308
+		case 301, 308:
+		default:
+			return site, nil, problem(400, "HTTPS 跳转状态码须为 301 或 308")
+		}
+		port := ""
+		if site.HTTPSPort != 443 {
+			port = fmt.Sprintf(":%d", site.HTTPSPort)
+		}
+		ingress := *site.ManagedIngress
+		redirect := fmt.Sprintf("return %d https://$host%s$request_uri;", status, port)
+		ingress.HTTP = "    location / { " + redirect + " }"
+		if site.AccessPolicyID != "" {
+			// Run the reusable access policy before entering the redirect location.
+			ingress.HTTP = "    location / { try_files \"\" @ngp_https_redirect; }\n" +
+				"    location @ngp_https_redirect { " + redirect + " }"
+		}
+		// Publish as a managed server body so already deployed Workers can apply it.
+		site.ManagedIngress = &ingress
+		site.RedirectHTTPS, site.RedirectHTTPSStatus = false, 0
+	}
 	site.Routes = slices.Clone(draft.Routes)
 	var upstreams []protocol.Upstream
 	seen := map[string]bool{}

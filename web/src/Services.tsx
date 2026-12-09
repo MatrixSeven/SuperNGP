@@ -156,7 +156,7 @@ export default function Services() {
 
       {!detail && newDraft && <div role="status" className="health-banner warn">
         <span>服务草稿「{newDraft.name}」已保存</span>
-        {sitePublication(publicationPlans, newDraft).length > 0 && <Button type="primary" onClick={() => startService(newDraft)}>查看待发布项</Button>}
+        {sitePublication(publicationPlans, newDraft).length > 0 && <Button type="primary" onClick={() => startService(newDraft)}>发布配置</Button>}
         <LinkButton onClick={() => setNewDraft(undefined)}>关闭</LinkButton>
       </div>}
 
@@ -256,10 +256,11 @@ export default function Services() {
         saved={(record, domain) => { refresh(); openDomain(record, domain, true) }} />}
 
       {site && <SiteForm initial={site} nodes={workerState.data || []} upstreams={upstreams} certs={certificates}
-        policies={data?.policies || []} close={() => setSite(undefined)} saved={(record) => {
+        policies={data?.policies || []} close={() => setSite(undefined)} saved={(record, reviewPublication) => {
           setSite(undefined); refresh()
           if (tab === 'domains' && record.domains[0]) openDomain(record, record.domains[0], true)
           else setNewDraft(record)
+          if (reviewPublication) startService(record, record.nodeIds)
         }} />}
       {focusedCert && (
         <CertSheet

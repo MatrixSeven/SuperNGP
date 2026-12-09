@@ -103,11 +103,6 @@ export default function ServiceDetail({ site, nodes, allNodes = nodes, groups, c
     <div className="tabs-line"><Segments tabs value={tab} onChange={open} items={[
       ['overview', '概览与流量'], ['routing', '域名与路由'], ['security', '证书与安全'], ['logs', '访问日志'], ['deploy', '发布与历史'],
     ]} /></div>
-    {draftSaved && <div className="health-banner warn" role="status">
-      <span>草稿已保存{publishable.length ? ` · ${publishable.length} 台机器待发布` : ''}</span>
-      {!!publishable.length && <Button type="primary" onClick={() => publishNodes()}>发布</Button>}
-      <Button type="text" onClick={() => open('deploy')}>对比</Button>
-    </div>}
     {tab === 'overview' && <ServiceOverview site={site} nodes={nodes} />}
     {tab === 'routing' && <>
       <Panel title="绑定域名" tools={<Button onClick={() => { setNewDomain(''); setAdding(true) }}>快速添加域名</Button>} flush>
@@ -116,7 +111,6 @@ export default function ServiceDetail({ site, nodes, allNodes = nodes, groups, c
           { title: '启用', cell: ({ host }) => <Switch aria-label={host + ' 入口'} checked={domainEnabled(site, host)} disabled={!site.enabled} onChange={(enabled) => setDomain({ host, enabled })} /> },
         ]} />
       </Panel>
-      <div className="actions gap-top"><Button type="primary" onClick={openEditor}>编辑配置</Button></div>
     </>}
     {(tab === 'overview' || tab === 'routing' || tab === 'security') && <ServiceWorkspace
       section={tab === 'routing' ? 'routes' : tab} openRoutes={() => open('routing')}
@@ -148,15 +142,19 @@ export default function ServiceDetail({ site, nodes, allNodes = nodes, groups, c
       from={params.get('from')} fallback="#services" actions={<>
         <Switch aria-label="启用服务" checked={site.enabled} onChange={setEnabled} />
         <Chip tone={site.enabled ? 'good' : 'neutral'}>{site.enabled ? '已启用' : '已停用'}</Chip>
-        {!!publishable.length && <Button type="primary" onClick={() => publishNodes()}>立即发布 · {publishable.length} 台</Button>}
+        <Button onClick={openEditor}>编辑配置</Button>
+        {!!publishable.length && <Button type="primary" onClick={() => publishNodes()}>发布配置 · {publishable.length} 台</Button>}
         <RowMenu items={[
           { label: '克隆服务', run: () => setClone(true) },
           { label: '下线或删除…', danger: true, run: () => open('deploy') },
         ]} />
       </>}>
-      {deployment.data && !draftSaved && !!pending.length && <div className="health-banner warn" role="status">
-        <span>{pending.some((row) => row.applyError) ? '机器发布失败' : `${pending.length} 台机器待生效`}</span>
-        <Button type="text" onClick={() => open('deploy')}>查看发布与历史</Button>
+      {(draftSaved && !revisions || !!pending.length) && <div className="health-banner warn" role="status">
+        <span>{pending.some((row) => row.applyError) ? '机器发布失败'
+          : pending.some((row) => row.action === 'publish') ? '配置有变更，发布后生效'
+          : pending.length ? '等待机器生效'
+          : site.nodeIds?.length ? '草稿已保存' : '草稿已保存，请先绑定机器'}</span>
+        <Button type="text" onClick={() => open('deploy')}>查看发布记录</Button>
       </div>}
       {results.length > 0 && <div className="stack" aria-label="发布进度">
         {results.map((item) => <Panel key={item.id} title={item.name + ' · 发布进度'}
@@ -173,11 +171,14 @@ export default function ServiceDetail({ site, nodes, allNodes = nodes, groups, c
     {(edit || clone) && editor.data?.id === site.id && <SiteForm initial={clone
       ? { ...editor.data, id: '', name: editor.data.name + ' 副本', domains: [], nodeIds: [], enabled: false, defaultHttp: false, defaultHttps: false }
       : editor.data} nodes={allNodes} upstreams={groups} certs={certificates} policies={policies}
-      close={clone ? () => setClone(false) : closeEditor} saved={(record) => {
+      close={clone ? () => setClone(false) : closeEditor} saved={(record, reviewPublication) => {
         refresh()
         if (clone) { setClone(false); navigate('services/detail', { id: record.id, from: location.hash }); return }
         closeEditor()
         setDraftSaved(true)
+        if (reviewPublication) {
+          publish(record, [...new Set([...(site.nodeIds || []), ...(record.nodeIds || []), ...(observed || []).map((row) => row.nodeId)])])
+        }
       }} />}
     {enabled !== undefined && <FormDialog title={(enabled ? '启用 ' : '停用 ') + site.name} ok="确认并下发" close={() => setEnabled(undefined)}
       submit={async () => {

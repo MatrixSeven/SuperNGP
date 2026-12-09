@@ -25,7 +25,7 @@ export default function SiteForm({
   certs: Cert[]
   policies: AccessPolicy[]
   close: () => void
-  saved: (site: Site) => void
+  saved: (site: Site, reviewPublication: boolean) => void
   embedded?: boolean
 }) {
   const [site, setSite] = useState(() => ({
@@ -48,8 +48,11 @@ export default function SiteForm({
     setSite((p) => ({ ...p, [key]: v }))
   }
   const targets = site.nodeIds || []
+  const canReview = !!(targets.length || initial.nodeIds?.length)
   const options = bindingNodes(nodes, [...targets, ...site.routes.flatMap((route) => Object.keys(route.staticPaths || {}))])
   const custom = !!(site.localIngress || site.managedIngress)
+  const automaticHTTP = !!(site.managedIngress && site.redirectHttps)
+  const hasCustomHTTP = !!site.managedIngress?.http?.trim()
   const needs = [
     ...(site.localIngress ? ['local-ingress-profile'] : []),
     ...(site.managedIngress ? ['managed-ingress'] : []),
@@ -64,7 +67,7 @@ export default function SiteForm({
     ...(site.ipv6 ? ['ipv6'] : []),
     ...(site.hsts ||
     site.maxBodyMiB === -1 ||
-    (site.redirectHttps && site.redirectHttpsStatus === 301) ||
+    (!custom && site.redirectHttps && site.redirectHttpsStatus === 301) ||
     site.routes.some((r) => r.cacheStatic)
       ? ['site-http-policy']
       : []),
@@ -79,47 +82,48 @@ export default function SiteForm({
     site.ipv6 ||
     site.hsts ||
     site.http2 ||
-    site.redirectHttps ||
     (site.maxBodyMiB && site.maxBodyMiB !== 1)
   )
+  async function save(reviewPublication: boolean) {
+    const payload = {
+      ...site,
+      routes: site.routes.map((route) => route.staticPaths ? {
+        ...route, staticPaths: Object.fromEntries(Object.entries(route.staticPaths).filter(([, path]) => path.trim())),
+      } : route),
+      domains: domains
+        .trim()
+        .split(/[\s,，]+/)
+        .filter(Boolean),
+      serverNamePatterns: custom ? domainPatterns.split('\n').map((pattern) => pattern.trim()).filter(Boolean) : [],
+    }
+    if (!payload.domains.length || !site.routes.length && !site.managedIngress) throw Error('请至少添加一个域名和一条路由')
+    if (site.managedIngress && (
+      site.httpPort > 0 && !automaticHTTP && !hasCustomHTTP ||
+      site.httpsPort > 0 && !site.managedIngress.https?.trim()
+    )) throw Error('请填写已启用的监听对应的 Nginx 配置')
+    for (const r of site.routes) {
+      if (r.upstreamId && !upstreams.some((u) => u.id === r.upstreamId && usable(u, targets)))
+        throw Error(r.path + ' 的上游组未覆盖所选机器')
+      if (r.type === 'static' && !r.path.endsWith('/')) throw Error('静态目录路径前缀应以 / 结尾')
+    }
+    const certificate = certs.find((cert) => cert.id === payload.certificateId)
+    if (payload.httpsPort && certificate) {
+      const restriction = certificateRestriction(certificate)
+      if (restriction) throw Error(restriction)
+    }
+    const result = await request<Site>('/services' + (site.id ? '/' + ident(site.id) : ''), site.id ? 'PUT' : 'POST', payload)
+    Message.success('服务草稿已保存')
+    saved(result, reviewPublication)
+  }
   return (
     <FormDialog
       drawer
       embedded={embedded}
       title={site.id ? '编辑服务' : '新建服务'}
       close={close}
-      ok="保存草稿"
-      submit={async () => {
-        const payload = {
-          ...site,
-          routes: site.routes.map((route) => route.staticPaths ? {
-            ...route, staticPaths: Object.fromEntries(Object.entries(route.staticPaths).filter(([, path]) => path.trim())),
-          } : route),
-          domains: domains
-            .trim()
-            .split(/[\s,，]+/)
-            .filter(Boolean),
-          serverNamePatterns: custom ? domainPatterns.split('\n').map((pattern) => pattern.trim()).filter(Boolean) : [],
-        }
-        if (!payload.domains.length || !site.routes.length && !site.managedIngress) throw Error('请至少添加一个域名和一条路由')
-        if (site.managedIngress && (
-          site.httpPort > 0 && !site.managedIngress.http?.trim() ||
-          site.httpsPort > 0 && !site.managedIngress.https?.trim()
-        )) throw Error('请填写已启用的监听对应的 Nginx 配置')
-        for (const r of site.routes) {
-          if (r.upstreamId && !upstreams.some((u) => u.id === r.upstreamId && usable(u, targets)))
-            throw Error(r.path + ' 的上游组未覆盖所选机器')
-          if (r.type === 'static' && !r.path.endsWith('/')) throw Error('静态目录路径前缀应以 / 结尾')
-        }
-        const certificate = certs.find((cert) => cert.id === payload.certificateId)
-        if (payload.httpsPort && certificate) {
-          const restriction = certificateRestriction(certificate)
-          if (restriction) throw Error(restriction)
-        }
-        const result = await request<Site>('/services' + (site.id ? '/' + ident(site.id) : ''), site.id ? 'PUT' : 'POST', payload)
-        Message.success('服务草稿已保存')
-        saved(result)
-      }}
+      ok={canReview ? '保存并查看发布' : '保存草稿'}
+      submit={() => save(canReview)}
+      secondarySubmit={canReview ? () => save(false) : undefined}
     >
       <section className="form-section">
         <div className="form-section-head">
@@ -215,12 +219,13 @@ export default function SiteForm({
                 defaultHttp: false, defaultHttps: false, maxBodyMiB: initial.maxBodyMiB || 1 })
             }}>返回常规路由</LinkButton>}
           </div>
-          <Field label={listener === 'https' ? 'HTTPS 自定义 Nginx 配置' : 'HTTP 自定义 Nginx 配置'}
+          {automaticHTTP && listener === 'http' ? <p className="hint">HTTP 跳转由下方的监听设置生成。</p> : <Field
+            label={listener === 'https' ? 'HTTPS 自定义 Nginx 配置' : 'HTTP 自定义 Nginx 配置'}
             hint="编辑 server 内部指令。location 配置路径，proxy_set_header 配置代理请求头，client_max_body_size 配置上传上限。">
             <textarea className="nginx-config-field" rows={18} spellCheck={false}
               value={site.managedIngress[listener] || ''}
               onChange={(e) => field('managedIngress', { ...site.managedIngress, [listener]: e.target.value })} />
-          </Field>
+          </Field>}
           <p className="hint">域名、监听和证书在服务表单中配置。发布后由机器检查配置，再热加载。</p>
         </div>}
         {!custom && site.routes.map((r, i) => (
@@ -262,7 +267,10 @@ export default function SiteForm({
               min={0}
               max={65535}
               value={site.httpPort}
-              onChange={(e) => field('httpPort', Number(e.target.value))}
+              onChange={(e) => {
+                const httpPort = Number(e.target.value)
+                setSite({ ...site, httpPort, redirectHttps: httpPort > 0 && site.redirectHttps, defaultHttp: httpPort > 0 && site.defaultHttp })
+              }}
             />
           </Field>
           <Field label="HTTPS 监听端口" hint="0 表示仅使用 HTTP">
@@ -276,6 +284,7 @@ export default function SiteForm({
                 setSite({
                   ...site,
                   httpsPort: Number(e.target.value),
+                  redirectHttps: Number(e.target.value) > 0 && site.redirectHttps,
                   http2: Number(e.target.value) > 0 && site.http2,
                   hsts: Number(e.target.value) > 0 && site.hsts,
                 })
@@ -308,10 +317,29 @@ export default function SiteForm({
             })}
           </select>
         </Field>
+        {!site.localIngress && <div className="form-block stack">
+          <label className="check">
+            <input type="checkbox" checked={site.redirectHttps} disabled={!site.httpsPort || hasCustomHTTP}
+              onChange={(e) => {
+                const redirectHttps = e.target.checked
+                const httpPort = redirectHttps ? site.httpPort || 80 : automaticHTTP ? 0 : site.httpPort
+                setSite({ ...site, redirectHttps, httpPort, defaultHttp: httpPort > 0 && site.defaultHttp })
+              }} />
+            HTTP 自动跳转 HTTPS
+          </label>
+          <small className="hint">{hasCustomHTTP ? '已配置自定义 HTTP 指令。清空 HTTP 配置后可开启自动跳转。'
+            : '开启后由同一服务接收 HTTP 请求并保留原路径和查询参数。未设置 HTTP 端口时使用 80。'}</small>
+          {site.redirectHttps && <Field label="HTTPS 跳转状态码">
+            <select value={site.redirectHttpsStatus || 308} onChange={(e) => field('redirectHttpsStatus', Number(e.target.value))}>
+              <option value={308}>308 · 永久重定向，保留请求方法</option>
+              <option value={301}>301 · 永久重定向</option>
+            </select>
+          </Field>}
+        </div>}
       </section>
 
       {!custom && <details className="form-section-collapse" open={hasAdvanced || undefined}>
-        <summary>5. 高级 HTTP 与安全策略（请求体上限、IPv6、跳转、HSTS、HTTP/2）</summary>
+        <summary>5. 高级 HTTP 与安全策略（请求体上限、IPv6、HSTS、HTTP/2）</summary>
         <div className="stack">
           <div className="form-grid">
             <div className="stack">
@@ -350,14 +378,6 @@ export default function SiteForm({
             <label className="check">
               <input
                 type="checkbox"
-                checked={site.redirectHttps}
-                onChange={(e) => field('redirectHttps', e.target.checked)}
-              />
-              HTTP 跳转 HTTPS
-            </label>
-            <label className="check">
-              <input
-                type="checkbox"
                 checked={!!site.hsts}
                 disabled={!site.httpsPort || !site.certificateId}
                 onChange={(e) => field('hsts', e.target.checked)}
@@ -374,17 +394,6 @@ export default function SiteForm({
               启用入站 HTTP/2
             </label>
           </div>
-          {site.redirectHttps && (
-            <Field label="HTTPS 跳转状态码">
-              <select
-                value={site.redirectHttpsStatus || 308}
-                onChange={(e) => field('redirectHttpsStatus', Number(e.target.value))}
-              >
-                <option value={308}>308 · 永久重定向，保留请求方法</option>
-                <option value={301}>301 · 永久重定向</option>
-              </select>
-            </Field>
-          )}
         </div>
       </details>}
 
