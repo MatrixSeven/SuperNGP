@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Button, Message } from '@arco-design/web-react'
+import { Button, Message, Select } from '@arco-design/web-react'
 import { IconFilter } from '@arco-design/web-react/icon'
 import { fmt, ident, request, time, useResource } from './api'
 import { bytes } from './models'
@@ -34,6 +34,13 @@ const logsPerPage = 100
 import type { Column } from './ui'
 import { routeURL, useHashRoute } from './router'
 const logRange = (query: URLSearchParams) => logWindows.find(([n]) => n === Number(query.get('minutes')))?.[0] || 60
+
+function logQueryKey(params: URLSearchParams, nodeIds: string[]) {
+  const filters = new URLSearchParams(params)
+  filters.delete('view')
+  filters.sort()
+  return JSON.stringify([filters.toString(), nodeIds])
+}
 
 function LogFilterInput({ label, value, save, number = false }: {
   label: string
@@ -86,7 +93,13 @@ export interface LogScope {
 }
 
 export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
-  const { params, setParams } = useHashRoute()
+  const { params, setParams: updateParams } = useHashRoute()
+  const [submittedKey, setSubmittedKey] = useState<string>()
+  const setParams = (patch: Parameters<typeof updateParams>[0]) => {
+    setSubmittedKey(undefined)
+    setActive(undefined)
+    updateParams(patch)
+  }
   const objectDraft = params.get('logObject') || ''
   const [scopeKind, scopeId] = (params.get('scope') || '').split(':', 2)
   const nodeId = embedded?.kind === 'node' ? embedded.id : params.get('node') || (scopeKind === 'node' ? scopeId : '')
@@ -101,13 +114,12 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
   const requestPath = params.get('logPath') || ''
   const preset = (exactStatus ? 'all' : status === '5xx' ? '5xx' : params.get('preset') || 'all') as QuickPreset
   const viewMode = params.get('view') === 'stream' ? 'stream' : 'table'
-  const setNode = (node: string) => setParams({ node, logNodes: undefined })
   const setKind = (kind: string) => setParams({ kind, preset: undefined, status: undefined })
   const setService = (id: string) => setParams({ service: undefined, scope: id ? 'service:' + id : undefined,
     logHost: undefined, host: undefined, node: undefined, logNodes: undefined })
   const setStatus = (status: string) => setParams({ status, preset: undefined, logClasses: undefined })
   const setPreset = (preset: QuickPreset) => setParams({ preset: preset === 'all' ? undefined : preset, status: undefined, logClasses: undefined })
-  const setViewMode = (view: 'table' | 'stream') => setParams({ view })
+  const setViewMode = (view: 'table' | 'stream') => updateParams({ view })
   const [search, setSearch] = useState(filter)
   const [code, setCode] = useState(exactStatus)
   const [viewName, setViewName] = useState<string>()
@@ -137,18 +149,27 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
   )
   const nodes = base.data?.filter((n) => n.status !== 'retired') || []
   const targetSite = siteCatalog.data?.find((site) => site.id === service)
-  const awaitingObject = !embedded && ((objectDraft === 'service' && !service) || (objectDraft === 'domain' && (!service || !host)) ||
-    (objectDraft === 'node' && !nodeId) || (objectDraft === 'upstream' && scopeKind !== 'upstream'))
+  const object = embedded?.kind || objectDraft || scopeKind || (service ? host ? 'domain' : 'service' : nodeId ? 'node' : '')
+  const awaitingObject = !object || (object === 'service' && !service) || (object === 'domain' && (!service || !host)) ||
+    (object === 'node' && !nodeId) || (object === 'upstream' && (scopeKind !== 'upstream' || !scopeId))
   const scopedNodes = (service ? nodes.filter((n) => targetSite?.nodeIds?.includes(n.id)) : nodes)
     .filter((n) => n.status !== 'pending')
   const selected = (params.get('logNodes') || '').split(',').filter(Boolean)
   const queriedNodes = awaitingObject ? [] : scopedNodes.filter((n) => nodeId ? n.id === nodeId : !selected.length || selected.includes(n.id))
+  const machineOptions = scopedNodes.map((n) => ({ value: n.id, label: n.name + (n.status === 'online' ? '' : '（离线）') }))
   const node = queriedNodes.length === 1 ? queriedNodes[0] : undefined
+  const queryNodes = queriedNodes.map((n) => n.id).sort()
+  const currentKey = logQueryKey(params, queryNodes)
+  const submitted = submittedKey === currentKey
+  useEffect(() => {
+    setSubmittedKey((current) => current === currentKey ? current : undefined)
+  }, [currentKey])
   const supportsFollow = queriedNodes.some((n) => n.capabilities?.includes('log-follow'))
   const canPage = queriedNodes.some((n) => n.capabilities?.includes('log-page'))
-  const following = params.get('follow') === '1' && supportsFollow
-  const paged = !following && canPage
-  const scope = canPage && !following ? params.get('logScope') || 'range' : 'range'
+  const followMode = params.get('follow') === '1' && supportsFollow
+  const following = submitted && followMode
+  const paged = !followMode && canPage
+  const scope = params.get('logScope') || (params.has('minutes') ? 'range' : 'today')
   const online = queriedNodes.some((n) => n.status === 'online')
   const path = node ? '/nodes/' + ident(node.id) + '/logs' : ''
   const structured = queriedNodes.some((n) => n.capabilities?.includes('log-structured'))
@@ -187,9 +208,13 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
     since = start.toISOString()
   }
   const validRange = scope !== 'custom' || !!since
-  const usingMerged = canPage && (!following || structured || queriedNodes.length > 1)
-  const merged: LogQuery | undefined = usingMerged && validRange ? {
-    nodeIds: queriedNodes.map((n) => n.id).sort(), kind, siteId: service || undefined,
+  if (since) filters.set('since', since)
+  if (until) filters.set('until', until)
+  const usingMerged = canPage && (!followMode || structured || queriedNodes.length > 1)
+  const canQuery = online && (usingMerged || !!path)
+  const querying = submitted && canQuery && validRange
+  const merged: LogQuery | undefined = querying && usingMerged ? {
+    nodeIds: queryNodes, kind, siteId: service || undefined,
     limit: logsPerPage, since, until, currentFile: scope === 'current',
     search: searchValue || undefined, preset: kind === 'access' && preset !== 'all' ? preset : undefined,
     status: kind === 'access' && exactStatus ? Number(exactStatus) : undefined,
@@ -203,10 +228,9 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
     minDurationMs: minDuration || undefined,
     blocked: blocked || undefined,
   } : undefined
-  const recent = useLogRows(!usingMerged && validRange ? path : '', filters.toString(), range, logsPerPage, online, following)
+  const recent = useLogRows(querying && !usingMerged ? path : '', filters.toString(), range, logsPerPage, online, following)
   const pages = useLogPages(merged, scope === 'range' ? range : undefined, following)
   const logs = usingMerged ? pages : recent
-  const object = embedded?.kind || objectDraft || scopeKind || (service ? host ? 'domain' : 'service' : nodeId ? 'node' : 'all')
   const upstreams = useResource((signal) => object === 'upstream'
     ? request<Upstream[]>('/upstreams', 'GET', undefined, signal) : Promise.resolve([]), [object])
   const domains = (siteCatalog.data || []).flatMap((s) => s.domains.map((name) => ({ id: s.id, name })))
@@ -243,9 +267,9 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
     }
   }, [following, pages.added, pausedRows])
   const orderedRows = useMemo(
-    () => (pausedRows || logs.data || []).slice().sort((a, b) =>
+    () => (querying ? pausedRows || logs.data || [] : []).slice().sort((a, b) =>
       following ? Date.parse(a.time) - Date.parse(b.time) : Date.parse(b.time) - Date.parse(a.time)),
-    [logs.data, following, pausedRows],
+    [logs.data, following, pausedRows, querying],
   )
 
   const displayRows = useMemo(() => {
@@ -284,28 +308,44 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
     : awaitingObject ? '请选择日志查询对象'
     : !queriedNodes.length ? (service ? '该服务尚未分配机器' : '先登记并接入机器')
     : !online ? '机器尚未在线，无法读取本机日志'
+    : !canQuery ? '请选择一台机器查询日志'
     : !validRange ? '填写开始和结束时间后查询'
+    : !submitted ? (followMode ? '选好条件后点击开始跟随' : '选好条件后点击查询')
     : paged && pages.scanLimited ? '这批日志没有匹配记录，可以继续向前查找'
     : '当前条件没有匹配的日志'
 
   const refresh = () => {
     base.reload()
     siteCatalog.reload()
-    if (usingMerged) void pages.start()
-    else recent.reload()
+    if (querying) {
+      if (usingMerged) void pages.start()
+      else recent.reload()
+    }
   }
 
-  function runQuery(keyword = search) {
-    const value = keyword.trim()
+  function runQuery() {
+    if (!canQuery) return
+    const value = search.trim()
+    const requestedStatus = kind === 'access' ? code.trim() : ''
+    if (requestedStatus && !/^[1-5][0-9]{2}$/.test(requestedStatus)) {
+      Message.error('请输入 100 到 599 之间的状态码')
+      return
+    }
     if (scope === 'custom' && !(new Date(to) > new Date(from))) {
       Message.error('请填写开始和结束时间，结束时间必须晚于开始时间')
       return
     }
     const custom = scope === 'custom' ? { logFrom: from, logTo: to } : {}
-    const changes = value !== filter || (scope === 'custom' && (from !== savedFrom || to !== savedTo))
-    if (changes) setParams({ ...custom, q: value, ...(value && !structured ? { logHost: undefined, host: undefined, logPath: undefined } : {}) })
-    else if (usingMerged) void pages.start()
-    else recent.reload()
+    updateParams({ ...custom, q: value,
+      ...(requestedStatus !== exactStatus ? { status: requestedStatus, preset: undefined, logClasses: undefined } : {}),
+      ...(value !== filter && value && !structured ? { logHost: undefined, host: undefined, logPath: undefined } : {}),
+    })
+    const nextKey = logQueryKey(new URLSearchParams(location.hash.split('?', 2)[1]), queryNodes)
+    setSubmittedKey(nextKey)
+    if (querying && submittedKey === nextKey) {
+      if (usingMerged) void pages.start()
+      else recent.reload()
+    }
     setActive(undefined)
   }
 
@@ -325,7 +365,8 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
   function applyQuickKeyword(value?: string) {
     if (!value) return
     setSearch(value)
-    runQuery(value)
+    setSubmittedKey(undefined)
+    setActive(undefined)
   }
 
   function reset() {
@@ -367,7 +408,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
   }
 
   function changeObject(value: string) {
-    setParams({ logObject: value === 'all' ? undefined : value, scope: undefined, service: undefined, host: undefined, logHost: undefined, node: undefined,
+    setParams({ logObject: value, scope: undefined, service: undefined, host: undefined, logHost: undefined, node: undefined,
       logNodes: undefined, logUpstream: undefined, upstreamId: undefined })
   }
 
@@ -490,43 +531,40 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
   return (
     <>
       {!embedded && <Heading title="日志中心">
-        <Refresh click={refresh} loading={logs.loading && !logs.data} />
+        <Refresh click={refresh} loading={querying && logs.loading && !logs.data} />
       </Heading>}
-      <ErrorBox error={base.error || siteCatalog.error || logs.error || pages.statsError} />
+      <ErrorBox error={base.error || siteCatalog.error || (querying ? logs.error || pages.statsError : '')} />
       <Panel title="查询条件" tools={<Button onClick={reset}>重置</Button>}>
         <FilterBar>
           {!embedded && <Field label="对象">
-            <select value={object} onChange={(e) => changeObject(e.target.value)}>
-              <option value="all">全部流量</option><option value="service">服务</option>
-              <option value="domain">域名</option><option value="node">机器</option><option value="upstream">上游</option>
-            </select>
+            <Select aria-label="对象" showSearch allowClear placeholder="选择查询对象" value={object || undefined}
+              onChange={(value) => changeObject(value || '')} options={[
+                { value: 'node', label: '机器' }, { value: 'service', label: '服务' },
+                { value: 'domain', label: '域名' }, { value: 'upstream', label: '上游' },
+                { value: 'all', label: '全部流量' },
+              ]} />
           </Field>}
           {object === 'service' && !embedded && <Field label="服务">
-            <select value={service} onChange={(e) => setService(e.target.value)}>
-              <option value="">选择服务</option>
-              {siteCatalog.data?.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
+            <Select aria-label="服务" showSearch allowClear placeholder="选择服务" value={service || undefined}
+              onChange={(value) => setService(value || '')}
+              options={siteCatalog.data?.map((s) => ({ value: s.id, label: s.name })) || []} />
           </Field>}
           {object === 'domain' && !embedded && <Field label="域名">
-            <select value={service && host ? service + '/' + host : ''} onChange={(e) => {
-              const choice = domains.find((d) => d.id + '/' + d.name === e.target.value)
-              setParams({ scope: choice ? 'domain:' + choice.id : undefined, logHost: choice?.name, host: undefined })
-            }}>
-              <option value="">选择域名</option>
-              {domains.map((d) => <option key={d.id + '/' + d.name} value={d.id + '/' + d.name}>{d.name}</option>)}
-            </select>
+            <Select aria-label="域名" showSearch allowClear placeholder="选择域名" value={service && host ? service + '/' + host : undefined}
+              onChange={(value) => {
+                const choice = domains.find((d) => d.id + '/' + d.name === value)
+                setParams({ scope: choice ? 'domain:' + choice.id : undefined, logHost: choice?.name, host: undefined })
+              }} options={domains.map((d) => ({ value: d.id + '/' + d.name, label: d.name }))} />
           </Field>}
           {object === 'upstream' && <Field label="上游">
-            <select value={upstreamId} onChange={(e) => setParams({ scope: e.target.value ? 'upstream:' + e.target.value : undefined })}>
-              <option value="">选择上游</option>
-              {upstreams.data?.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-            </select>
+            <Select aria-label="上游" showSearch allowClear placeholder="选择上游" value={upstreamId || undefined}
+              onChange={(value) => setParams({ scope: value ? 'upstream:' + value : undefined })}
+              options={upstreams.data?.map((item) => ({ value: item.id, label: item.name })) || []} />
           </Field>}
           {object === 'node' && !embedded && <Field label="机器">
-            <select value={nodeId} onChange={(e) => setParams({ scope: e.target.value ? 'node:' + e.target.value : undefined, node: undefined })}>
-              <option value="">选择机器</option>
-              {scopedNodes.map((n) => <option key={n.id} value={n.id}>{n.name}{n.status === 'online' ? '' : '（离线）'}</option>)}
-            </select>
+            <Select aria-label="机器" showSearch allowClear placeholder="选择机器" value={nodeId || undefined}
+              onChange={(value) => setParams({ scope: value ? 'node:' + value : undefined, node: undefined })}
+              options={machineOptions} />
           </Field>}
           <Field label="日志类型">
             <select value={kind} onChange={(e) => setKind(e.target.value)}>
@@ -536,12 +574,13 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
           <Field label="时间范围">
             <select value={scope === 'range' ? String(range) : scope} onChange={(e) => {
               const value = e.target.value
-              if (Number(value)) setParams({ minutes: Number(value), logScope: following ? params.get('logScope') || undefined : undefined })
-              else setParams({ logScope: value, follow: undefined })
+              if (Number(value)) setParams({ minutes: Number(value), logScope: 'range' })
+              else setParams({ logScope: value, minutes: undefined, follow: value === 'today' ? params.get('follow') || undefined : undefined })
             }}>
+              <option value="today">今天</option>
               <optgroup label="相对时间">{logWindows.map(([v, l]) => <option value={v} key={v}>{l}</option>)}</optgroup>
-              {canPage && !following && <optgroup label="日历">
-                <option value="today">今天</option><option value="yesterday">昨天</option><option value="custom">自定义时间段</option>
+              {canPage && !followMode && <optgroup label="日历">
+                <option value="yesterday">昨天</option><option value="custom">自定义时间段</option>
                 <option value="retained">全部保留日志</option>
                 {scope === 'current' && <option value="current">当前日志文件</option>}
               </optgroup>}
@@ -550,26 +589,21 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
           <Field label="关键词（全文匹配）">
             <div className="input-action">
               <input aria-label="日志关键词" placeholder="路径、IP、Request ID…" value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => { setSearch(e.target.value); setSubmittedKey(undefined) }}
                 onKeyDown={(e) => { if (e.key === 'Enter') runQuery() }} />
-              <Button type="primary" disabled={!online} onClick={() => runQuery()}>查询</Button>
+              <Button type="primary" disabled={!canQuery} onClick={() => runQuery()}>{followMode ? '开始跟随' : '查询'}</Button>
             </div>
           </Field>
           <Button onClick={() => setShowMore((enabled) => !enabled)} aria-expanded={showMore}>更多筛选</Button>
         </FilterBar>
-        {service && scopedNodes.length > 1 && <details className="log-machines">
-          <summary>该服务跨 {scopedNodes.length} 台机器，当前显示 {node?.name || queriedNodes.length + ' 台'}，切换</summary>
-          <div className="actions gap-top">
-            <Button onClick={() => setNode('')}>全部机器</Button>
-            {scopedNodes.map((n) => <label className="check" key={n.id}>
-              <input type="checkbox" checked={queriedNodes.some((row) => row.id === n.id)} onChange={(e) => {
-                const ids = queriedNodes.filter((row) => row.id !== n.id).map((row) => row.id)
-                if (e.target.checked) ids.push(n.id)
-                if (ids.length) setParams({ node: undefined, logNodes: ids.join(',') })
-              }} /> {n.name}{n.status === 'online' ? '' : '（离线）'}
-            </label>)}
-          </div>
-        </details>}
+        {service && scopedNodes.length > 1 && <div className="log-machines">
+          <Field label="机器">
+            <Select aria-label="机器" mode="multiple" showSearch allowClear placeholder="全部绑定机器"
+              value={nodeId ? [nodeId] : selected}
+              onChange={(ids) => setParams({ node: undefined, logNodes: ids.join(',') })}
+              options={machineOptions} />
+          </Field>
+        </div>}
         {(host || requestPath || requestID || client || upstream || blocked || minDuration > 0 || methods.length || classes.length || filter) && <div className="actions gap-top" aria-label="当前筛选">
           {host && (embedded?.host ? <Chip>{host}</Chip> : <LinkButton onClick={() => setParams({ logHost: undefined, host: undefined })}>域名 {host} ×</LinkButton>)}
           {requestPath && <LinkButton onClick={() => setParams({ logPath: undefined })}>路径 {requestPath} ×</LinkButton>}
@@ -614,9 +648,9 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
           </>}
         </div>}
         {scope === 'custom' && <div className="log-filter-bar gap-top">
-          <Field label="开始时间"><input type="datetime-local" step={1} value={from} onChange={(e) => setFrom(e.target.value)}
+          <Field label="开始时间"><input type="datetime-local" step={1} value={from} onChange={(e) => { setFrom(e.target.value); setSubmittedKey(undefined) }}
             onKeyDown={(e) => { if (e.key === 'Enter') runQuery() }} /></Field>
-          <Field label="结束时间"><input type="datetime-local" step={1} value={to} onChange={(e) => setTo(e.target.value)}
+          <Field label="结束时间"><input type="datetime-local" step={1} value={to} onChange={(e) => { setTo(e.target.value); setSubmittedKey(undefined) }}
             onKeyDown={(e) => { if (e.key === 'Enter') runQuery() }} /></Field>
         </div>}
         {scope === 'retained' && pages.earliest && <p className="hint">可回溯到 {time(pages.earliest)}</p>}
@@ -635,10 +669,10 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
               ]}
             />
             <div className="segments" role="group" aria-label="日志读取模式">
-              <button type="button" className={!following ? 'selected' : ''} aria-pressed={!following}
+              <button type="button" className={!followMode ? 'selected' : ''} aria-pressed={!followMode}
                 onClick={() => { setActive(undefined); setParams({ follow: undefined }) }}>历史查询</button>
-              <button type="button" className={following ? 'selected' : ''} aria-pressed={following} disabled={!supportsFollow}
-                onClick={() => { setActive(undefined); setParams({ follow: 1 }) }}>实时跟随</button>
+              <button type="button" className={followMode ? 'selected' : ''} aria-pressed={followMode} disabled={!supportsFollow}
+                onClick={() => { setActive(undefined); setParams({ follow: 1, logScope: scope === 'range' ? 'range' : 'today' }) }}>实时跟随</button>
             </div>
           </>
         }
@@ -647,13 +681,13 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
         <div className="panel-toolbar log-result-tools">
           <Field label="精确状态码"><input aria-label="HTTP 状态码" disabled={kind !== 'access'}
             placeholder="例如 502" inputMode="numeric" maxLength={3} value={code}
-            onChange={(e) => setCode(e.target.value)} onBlur={applyStatus}
-            onKeyDown={(e) => { if (e.key === 'Enter') applyStatus() }} /></Field>
+            onChange={(e) => { setCode(e.target.value); setSubmittedKey(undefined) }} onBlur={applyStatus}
+            onKeyDown={(e) => { if (e.key === 'Enter') runQuery() }} /></Field>
           {paged && kind === 'access' && <Button onClick={pages.summarize}
             disabled={!pages.ready || pages.loading} loading={pages.statsLoading}>统计时间范围</Button>}
           {!embedded && <><Button onClick={() => setViewName('')}>保存当前筛选</Button>
             {!!Object.keys(savedViews).length && <select aria-label="已保存视图" value="" onChange={(e) => {
-              if (savedViews[e.target.value]) location.hash = savedViews[e.target.value]
+              if (savedViews[e.target.value]) { setSubmittedKey(undefined); location.hash = savedViews[e.target.value] }
             }}>
               <option value="">已保存视图</option>
               {Object.keys(savedViews).map((name) => <option key={name}>{name}</option>)}
@@ -736,7 +770,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
         )}
 
         <div ref={resultsStart} className="log-results-start" />
-        {paged && pageControls('top')}
+        {querying && paged && pageControls('top')}
         {following && <div className="log-page-bar">
           <span className="hint">实时跟随 · 显示最近 {logsPerPage} 条</span>
           <LinkButton onClick={() => setParams({ follow: undefined })}>查看历史并翻页</LinkButton>
@@ -785,7 +819,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
             </div>
           ) : (
             <div className="panel-body">
-              <p className="hint">{logs.loading ? '正在读取日志…' : empty}</p>
+              <p className="hint">{querying && logs.loading ? '正在读取日志…' : empty}</p>
             </div>
           )
         ) : (
@@ -793,7 +827,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
             className="log-table log-inventory"
             rows={displayRows}
             rowKey={(r) => String(r.rowId)}
-            loading={logs.loading && (paged || !logs.data)}
+            loading={querying && logs.loading && (paged || !logs.data)}
             empty={empty}
             paginate={false}
             columns={logColumns}

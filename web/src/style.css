@@ -1884,8 +1884,8 @@ pre {
 .filter-bar > .field:has(.input-action) { flex: 2 1 250px; }
 .log-result-tools .field { width: 112px; }
 .log-options { padding: 4px 0; }
-.log-machines { margin-top: 12px; }
-.log-machines summary, .log-options summary { cursor: pointer; color: var(--brand); }
+.log-machines { margin-top: 12px; max-width: 440px; }
+.log-options summary { cursor: pointer; color: var(--brand); }
 .log-table th { white-space: nowrap; }
 .log-table .mono { font-size: var(--size-body); }
 .ngp-settings-layout { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 16px; }

@@ -56,7 +56,7 @@ export function useLogRows(
     async function pull() {
       update(true)
       const query = new URLSearchParams(filters)
-      query.set('since', new Date(Date.now() - minutes * 60000).toISOString())
+      if (!query.has('since')) query.set('since', new Date(Date.now() - minutes * 60000).toISOString())
       query.set('limit', String(limit))
       let delay = 5000
       try {

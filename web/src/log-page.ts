@@ -123,6 +123,8 @@ export function useLogPages(query: LogQuery | undefined, minutes?: number, follo
   useEffect(() => {
     setLoading(false)
     setError('')
+    setSelection(undefined)
+    setStatsFor('')
     if (followState.current.key !== key) followState.current = { key, count: 0, rows: [] }
     let closed = false
     let timer: number | undefined
@@ -139,7 +141,7 @@ export function useLogPages(query: LogQuery | undefined, minutes?: number, follo
     }
   }, [key])
 
-  const entries = (current || selection)?.page.entries
+  const entries = current?.page.entries
   const data = useMemo(() => entries?.map((entry, rowId) => ({ ...entry, rowId })), [entries])
   return {
     key,
