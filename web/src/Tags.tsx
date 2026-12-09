@@ -128,7 +128,8 @@ function TagManager({ catalog, removed }: { catalog: TagControls; removed: (id: 
   const visible = catalog.tags.filter((tag) => tag.name.toLowerCase().includes(search.trim().toLowerCase()))
   const usage = (tag: Tag, kind: TagKind) => Object.values(catalog.data?.assignments[kind] || {}).filter((ids) => ids.includes(tag.id)).length
   return <>
-    <Modal visible={!editing && !deleting} title="管理标签" onCancel={() => catalog.setManaging(false)} footer={null}>
+    <Modal visible={!editing && !deleting} title="管理标签" onCancel={() => catalog.setManaging(false)} footer={null}
+      style={{ width: 540, maxWidth: 'calc(100vw - 24px)' }}>
       <div className="tag-manager-tools">
         <input type="search" aria-label="搜索标签" placeholder="搜索标签" value={search} onChange={(e) => setSearch(e.target.value)} />
         <Button type="primary" icon={<IconPlus />} onClick={() => setEditing(blankTag)}>新建标签</Button>
