@@ -152,7 +152,7 @@ export default function Overview() {
         <span className="health-banner-title"><i className="pulse-dot" />
           {!inventory.data || !workerState.data ? (inventory.error || workerState.error) ? '无法读取集群状态' : '正在读取集群状态' : hasFailed ? '运行有失败' : hasWarnings ? '运行需要关注' : '集群运行正常'}
         </span>
-        {!!failedMachines && <a href="#nodes?status=failed">{failedMachines} 台发布失败</a>}
+        {!!failedMachines && <a href="#nodes?status=error">{failedMachines} 台发布失败</a>}
         {!!offline.length && <a href="#nodes?status=offline">{offline.length} 台机器离线</a>}
         {!!pending && <a href="#nodes?status=pending">{pending} 台机器待接入</a>}
       </div>

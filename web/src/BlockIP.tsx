@@ -2,7 +2,9 @@ import { useState } from 'react'
 import { Button, Input, Message, Radio, Select } from '@arco-design/web-react'
 import { ident, message, request, time, useResource } from './api'
 import type { NodeRow, Site } from './models'
-import { Chip, ErrorBox, Field, FormDialog, Grid, Heading, LinkButton, Panel, Refresh, Segments } from './ui'
+import { Chip, ErrorBox, Field, FilterBar, FormDialog, Grid, Heading, LinkButton, Panel, Refresh, Segments } from './ui'
+
+import { useHashRoute } from './router'
 
 type Receipt = { state: 'draft' | 'queued' | 'applied' | 'failed' | 'outdated' | 'revoke' | 'removing'; error?: string }
 export type BlacklistRule = {
@@ -438,10 +440,16 @@ function AuditList() {
 export function Blocklist() {
   const records = useResource((signal) => request<BlacklistData>('/blacklist', 'GET', undefined, signal), [], 5000)
   const targets = useTargets()
-  const [query, setQuery] = useState('')
-  const [status, setStatus] = useState<'all' | 'applied' | 'draft' | 'removed' | 'failed' | 'expired'>('all')
-  const [scope, setScope] = useState('all')
-  const [tab, setTab] = useState<'rules' | 'audit'>('rules')
+  const { params, setParams } = useHashRoute()
+  const query = params.get('blacklistQ') || ''
+  const state = params.get('blacklistStatus')
+  const status = state === 'applied' || state === 'draft' || state === 'removed' || state === 'failed' || state === 'expired' ? state : 'all'
+  const scope = params.get('blacklistScope') || 'all'
+  const tab = params.get('blacklistTab') === 'audit' ? 'audit' : 'rules'
+  const setTab = (blacklistTab: string) => setParams({ blacklistTab })
+  const setStatus = (blacklistStatus: string) => setParams({ blacklistStatus })
+  const setScope = (blacklistScope: string) => setParams({ blacklistScope })
+  const setQuery = (blacklistQ: string) => setParams({ blacklistQ }, { replace: true })
   const [selected, setSelected] = useState<string[]>([])
   const [editing, setEditing] = useState<Rule>()
   const [importing, setImporting] = useState(false)
@@ -486,7 +494,7 @@ export function Blocklist() {
       <Button type="primary" disabled={!records.data || !!records.error} onClick={() => setEditing({ id: '', cidr: '' })}>添加规则</Button>
     </Heading>
     <ErrorBox error={records.error || targets.error} />
-    <Segments value={tab} items={[['rules', '规则清单'], ['audit', '操作记录']]} onChange={setTab} />
+    <Segments tabs value={tab} items={[['rules', '规则清单'], ['audit', '操作记录']]} onChange={setTab} />
     {tab === 'audit' ? <AuditList /> : <>
     {publishable.length > 0 && !records.error && <div className="attention-line">
       <span>{publishable.length} 台机器有未下发或失败的黑名单变更</span>
@@ -495,7 +503,9 @@ export function Blocklist() {
     <Panel title="黑名单清单" flush tools={<>
       <span className="hint">{draftCount} 条</span>
     </>}>
-      <div className="actions panel-toolbar">
+      <FilterBar className="panel-toolbar" reset={status !== 'all' || scope !== 'all' || query ? () => {
+        setParams({ blacklistStatus: undefined, blacklistScope: undefined, blacklistQ: undefined }); setSelected([])
+      } : undefined}>
         <Segments value={status} onChange={(value) => { setStatus(value); setSelected([]) }} items={[
           ['all', '全部'], ['applied', '已生效'], ['draft', '待下发'], ['removed', '待撤销'], ['failed', '下发失败'], ['expired', '已过期'],
         ]} />
@@ -503,8 +513,7 @@ export function Blocklist() {
           { value: 'all', label: '全部范围' }, { value: 'global', label: '全局' }, { value: 'domain', label: '按域名' },
         ]} />
         <Input allowClear value={query} onChange={(value) => { setQuery(value); setSelected([]) }} aria-label="搜索黑名单" placeholder="搜索 IP、域名或备注" />
-        {(status !== 'all' || scope !== 'all' || query) && <LinkButton onClick={() => { setStatus('all'); setScope('all'); setQuery(''); setSelected([]) }}>重置</LinkButton>}
-      </div>
+      </FilterBar>
       <Grid rows={matching} rowKey={(item) => item.id} empty={rules.length ? '无匹配规则' : '暂无黑名单规则'} loading={records.loading && !records.data}
         rowSelection={{ selectedRowKeys: selection.map((rule) => rule.id), onChange: (keys) => setSelected(keys.map(String)) }}
         columns={[

@@ -100,8 +100,10 @@ export function Segments<T extends string>({
   )
 }
 
-export function FilterBar({ children, reset }: { children: ReactNode; reset?: () => void }) {
-  return <div className="filter-bar" data-filter-bar>
+export function FilterBar({ children, reset, className = '' }: {
+  children: ReactNode; reset?: () => void; className?: string
+}) {
+  return <div className={'filter-bar ' + className} data-filter-bar>
     {children}
     {reset && <Button className="push-right" onClick={reset}>重置</Button>}
   </div>

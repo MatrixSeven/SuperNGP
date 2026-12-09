@@ -763,7 +763,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
               {
                 title: kind === 'access' ? '请求地址' : '请求 / 消息',
                 cell: (r) => (
-                  <button
+                  <div className="actions log-request-cell"><button
                     type="button"
                     className="log-chip-btn ellipsis mono"
                     title={r.message || logAddress(r)}
@@ -771,6 +771,9 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
                   >
                     {[r.method, logAddress(r)].filter(Boolean).join(' ') || r.message || '—'}
                   </button>
+                  {r.path && <button type="button" className="log-chip-btn log-filter-icon"
+                    aria-label={'按路径筛选 ' + r.path} title="按路径筛选" onClick={() => applyField('logPath', r.path!)}><IconFilter /></button>}
+                  </div>
                 ),
               },
               ...(kind === 'access' ? [

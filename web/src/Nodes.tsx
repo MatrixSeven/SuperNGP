@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Button, Message, Modal } from '@arco-design/web-react'
 import { IconPlus } from '@arco-design/web-react/icon'
 import { ago, fmt, ident, message, request, time, useResource } from './api'
-import { Chip, ErrorBox, FormDialog, Grid, Heading, LinkButton, MeterBar, Panel, Refresh, RowMenu, Segments } from './ui'
+import { Chip, ErrorBox, FilterBar, FormDialog, Grid, Heading, LinkButton, MeterBar, Panel, Refresh, RowMenu, Segments } from './ui'
 import { JoinCommands } from './JoinCommands'
 import { NodeDetail, type NodeTab as DetailTab } from './NodeSheet'
 import { NodeForm, rejoinNode, RetirementDialog, type ExitMode } from './node-dialogs'
@@ -158,7 +158,8 @@ export default function Nodes() {
           batch={() => setPublish({ title: '发布全部机器配置', nodeIds: publishable.map((plan) => plan.nodeId) })} />
       ) : (
         <Panel title="机器清单" flush>
-          <div className="panel-toolbar">
+          <FilterBar className="panel-toolbar" reset={statusFilter !== 'all' || search || scope !== 'active'
+            ? () => setParams({ status: undefined, q: undefined, scope: undefined }) : undefined}>
             {scope === 'active' && (
               <div className="filter-pills" role="group" aria-label="状态筛选">
                 {(
@@ -184,24 +185,24 @@ export default function Nodes() {
             )}
             <div className="actions push-right">
               <select
-                aria-label="节点使用状态"
+                aria-label="机器使用状态"
                 className="compact-select"
                 value={scope}
                 onChange={(e) => setParams({ scope: e.target.value, status: 'all' })}
               >
-                <option value="active">在用节点</option>
+                <option value="active">在用机器</option>
                 <option value="retired">退出记录</option>
               </select>
               <input
                 type="search"
                 className="compact-select"
-                aria-label="搜索节点"
+                aria-label="搜索机器"
                 placeholder="搜索名称、主机或地址"
                 value={search}
                 onChange={(e) => setParams({ q: e.target.value }, { replace: true })}
               />
             </div>
-          </div>
+          </FilterBar>
             {chosen.length > 0 && scope === 'active' && <div className="panel-toolbar" role="group" aria-label="批量机器操作">
               <span>已选 {chosen.length} 台机器</span>
               <Button disabled={!chosenPublish.length} onClick={() => setPublish({

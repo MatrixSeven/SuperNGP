@@ -1926,3 +1926,6 @@ pre {
 }
 .mobile-publish-link { border: 0; background: var(--nav-hover); color: var(--nav-text); cursor: pointer; padding: 10px; }
 .log-follow-end { min-height: 1px; }
+.log-request-cell { flex-wrap: nowrap; }
+.log-request-cell > .ellipsis { min-width: 0; }
+.log-filter-icon { flex: 0 0 auto; color: var(--brand); }

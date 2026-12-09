@@ -8,7 +8,7 @@ import type { Cert, HostReport, NodeRow, Site, Upstream } from './models'
 import { certificateHealth, deploymentState, siteStatus } from './service-health'
 import { useDeploymentSummaries } from './ServiceDeployments'
 import { publicationAction, sitePublication, type PublicationPlan } from './Publishing'
-import { Chip, DomainActions, Field, FormDialog, Grid, LinkButton, Panel, RowMenu, Segments } from './ui'
+import { Chip, DomainActions, Field, FilterBar, FormDialog, Grid, LinkButton, Panel, RowMenu, Segments } from './ui'
 
 import { routeURL, useHashRoute } from './router'
 const pageSize = 20
@@ -102,7 +102,8 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
   return <>
     <Panel title="域名入口" tools={<Button type="primary" onClick={() => setAdding(true)}>快速添加域名</Button>} flush>
       {error && <p className="panel-toolbar danger-text">{error}</p>}
-      <div className="panel-toolbar domain-filters">
+      <FilterBar className="panel-toolbar domain-filters" reset={root || search || worker || mode !== 'all' || kind !== 'all'
+        ? () => setParams({ root: undefined, domain: undefined, worker: undefined, mode: undefined, kind: undefined }) : undefined}>
         <div className="actions domain-filters-row">
           {roots.length > 5 ? <select className="compact-select" aria-label="根域名" value={root}
             onChange={(e) => setParams({ root: e.target.value })}>
@@ -132,7 +133,7 @@ export default function DomainEntries({ sites, nodes, upstreams, reports, certs,
           <input type="search" className="compact-select" aria-label="搜索域名入口" placeholder="搜索具体域名" value={search}
             onChange={(e) => setParams({ domain: e.target.value }, { replace: true })} />
         </div>
-      </div>
+      </FilterBar>
       <Grid className="domain-inventory" loading={loading} paginate={false} rows={rows} rowKey={(row) => row.id} empty="暂无匹配的域名入口" columns={[
         { title: '域名 / 服务', width: '24%', cell: ({ site, domain }) => {
           const enabled = domainEnabled(site, domain)

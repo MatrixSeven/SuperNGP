@@ -6,7 +6,7 @@ import { blankUpstream } from './models'
 import type { Backend, NodeRow, Site, Upstream } from './models'
 import UpstreamForm, { algorithms, backendsFor, scopeLabel, usable } from './upstream-editor'
 import { bindingNodes } from './node-ui'
-import { Chip, ErrorBox, FormDialog, Grid, Heading, LinkButton, Panel, Refresh } from './ui'
+import { Chip, ErrorBox, FilterBar, FormDialog, Grid, Heading, LinkButton, Panel, Refresh } from './ui'
 
 function BackendSummary({ rows }: { rows: Backend[] }) {
   if (!rows.length) return <span className="hint">—</span>
@@ -101,7 +101,9 @@ export default function Upstreams({ embedded = false, saved }: { embedded?: bool
         }
         flush
       >
-        <div className="toolbar upstream-toolbar">
+        <FilterBar className="toolbar upstream-toolbar" reset={filtersActive ? () => {
+          setParams({ q: undefined, upstreamScope: undefined, upstreamNode: undefined }); setSelected([])
+        } : undefined}>
           <input
             type="search"
             aria-label="搜索上游组"
@@ -139,18 +141,6 @@ export default function Upstreams({ embedded = false, saved }: { embedded?: bool
               </option>
             ))}
           </select>
-          {filtersActive && (
-            <LinkButton
-              onClick={() => {
-                setSearch('')
-                setScope('')
-                setWorker('')
-                setSelected([])
-              }}
-            >
-              清除筛选
-            </LinkButton>
-          )}
           <div className="actions upstream-bulk">
             <small className="hint">
               {filtersActive ? `匹配 ${rows.length} / ${upstreams.length} 组` : `共 ${upstreams.length} 组`}
@@ -165,7 +155,7 @@ export default function Upstreams({ embedded = false, saved }: { embedded?: bool
             </Button>
             {checked.length > 100 && <small className="hint">单次最多删除 100 组</small>}
           </div>
-        </div>
+        </FilterBar>
         <Grid
           rows={rows}
           rowKey={(group) => group.id}
