@@ -1,7 +1,6 @@
 package master
 
 import (
-	"compress/gzip"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -29,24 +28,16 @@ func conditionalJSON(w http.ResponseWriter, r *http.Request, data any) (any, err
 	tag := fmt.Sprintf("\"%x\"", sha256.Sum256(body))
 	w.Header().Set("ETag", "W/"+tag)
 	w.Header().Set("Cache-Control", "private, no-store")
-	w.Header().Add("Vary", "Accept-Encoding")
 	for _, header := range r.Header.Values("If-None-Match") {
 		for part := range strings.SplitSeq(header, ",") {
 			validator := strings.TrimPrefix(strings.TrimSpace(part), "W/")
 			if validator == "*" || validator == tag {
+				jsonVaryEncoding(w.Header(), body)
 				w.WriteHeader(http.StatusNotModified)
 				return nil, nil
 			}
 		}
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	if len(body) >= 1024 && acceptsGzip(r.Header.Get("Accept-Encoding")) {
-		w.Header().Set("Content-Encoding", "gzip")
-		compressed := gzip.NewWriter(w)
-		_, _ = compressed.Write(body)
-		_ = compressed.Close()
-		return nil, nil
-	}
-	_, _ = w.Write(body)
+	writeJSONResponse(w, r, http.StatusOK, body)
 	return nil, nil
 }

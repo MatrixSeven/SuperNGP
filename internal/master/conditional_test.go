@@ -57,8 +57,8 @@ func TestConditionalInventoryRequiresSessionAndInvalidatesOnEdit(t *testing.T) {
 		t.Fatal("compressed and identity bodies differ")
 	}
 	fresh, body := get(f.client, path, tag, "gzip")
-	if fresh.StatusCode != http.StatusNotModified || len(body) != 0 {
-		t.Fatalf("expected an empty 304, got %d (%d bytes)", fresh.StatusCode, len(body))
+	if fresh.StatusCode != http.StatusNotModified || len(body) != 0 || !strings.Contains(fresh.Header.Get("Vary"), "Accept-Encoding") {
+		t.Fatalf("expected an empty 304 with encoding negotiation, got %d (%d bytes, %v)", fresh.StatusCode, len(body), fresh.Header)
 	}
 	denied, _ := get(http.DefaultClient, path, tag, "identity")
 	if denied.StatusCode != http.StatusUnauthorized || denied.Header.Get("ETag") != "" {

@@ -250,7 +250,7 @@ func (a *wechatLogin) proofStatus(v wechatResponse) string {
 }
 
 func (s *Server) wechatStatus(w http.ResponseWriter, r *http.Request) {
-	send(w, 200, map[string]bool{
+	send(w, r, 200, map[string]bool{
 		"enabled": s.wechat != nil,
 		"mobile":  s.wechat != nil && s.wechat.onPublicHost(r),
 	})
@@ -258,13 +258,13 @@ func (s *Server) wechatStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) wechatQR(w http.ResponseWriter, r *http.Request) {
 	if !wechatSameOrigin(r) {
-		wechatError(w, 403, "请从当前后台发起登录")
+		wechatError(w, r, 403, "请从当前后台发起登录")
 		return
 	}
 	a := s.wechat
 	id, flow := a.begin(r, "qr", "", wechatQRTTL)
 	if id == "" {
-		wechatError(w, 429, "微信登录请求过多，请稍后再试")
+		wechatError(w, r, 429, "微信登录请求过多，请稍后再试")
 		return
 	}
 	data, err := a.authorize(r.Context(), "qrcode/generate", "", "", "")
@@ -272,14 +272,14 @@ func (s *Server) wechatQR(w http.ResponseWriter, r *http.Request) {
 	if err != nil || data.Status != 0 || !wechatTicket.MatchString(data.QRKey) ||
 		parseErr != nil || qr.Scheme != "https" || qr.Hostname() == "" || qr.User != nil {
 		a.settle(id, wechatFlow{})
-		wechatError(w, 502, "微信二维码暂时不可用，请稍后再试")
+		wechatError(w, r, 502, "微信二维码暂时不可用，请稍后再试")
 		return
 	}
 	flow.qrKey = data.QRKey
 	flow.expires = time.Now().Add(wechatQRTTL)
 	a.settle(id, flow)
 	a.cookie(w, r, flow.nonce, int(wechatQRTTL.Seconds()))
-	send(w, 200, map[string]any{"id": id, "url": data.URL, "expires_in": int(wechatQRTTL.Seconds())})
+	send(w, r, 200, map[string]any{"id": id, "url": data.URL, "expires_in": int(wechatQRTTL.Seconds())})
 }
 
 func (s *Server) wechatPoll(w http.ResponseWriter, r *http.Request) {
@@ -287,7 +287,7 @@ func (s *Server) wechatPoll(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	flow, status := a.checkout(r, id, "qr")
 	if status != "" {
-		send(w, 200, map[string]string{"status": status})
+		send(w, r, 200, map[string]string{"status": status})
 		return
 	}
 	flow.pollAfter = time.Now().Add(wechatPollDelay)
@@ -295,7 +295,7 @@ func (s *Server) wechatPoll(w http.ResponseWriter, r *http.Request) {
 	data, err := a.authorize(r.Context(), "qrcode/query", "qrKey", flow.qrKey, "")
 	switch {
 	case err != nil:
-		wechatError(w, 502, "微信状态暂时不可用，请稍后再试")
+		wechatError(w, r, 502, "微信状态暂时不可用，请稍后再试")
 		return
 	case !time.Now().Before(flow.expires):
 		status = "expired"
@@ -315,20 +315,20 @@ func (s *Server) wechatPoll(w http.ResponseWriter, r *http.Request) {
 	result := map[string]string{"status": status}
 	if status == "confirmed" {
 		if err := s.startSession(w, r, nil); err != nil {
-			wechatError(w, 500, "创建后台会话失败")
+			wechatError(w, r, 500, "创建后台会话失败")
 			return
 		}
-		send(w, 200, result)
+		send(w, r, 200, result)
 		return
 	}
-	send(w, 200, result)
+	send(w, r, 200, result)
 }
 
 func (s *Server) wechatStart(w http.ResponseWriter, r *http.Request) {
 	a := s.wechat
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	if !a.onPublicHost(r) || !wechatSameOrigin(r) {
-		wechatError(w, 403, "请从配置的后台入口发起微信授权")
+		wechatError(w, r, 403, "请从配置的后台入口发起微信授权")
 		return
 	}
 	hash := r.URL.Query().Get("next")
@@ -337,7 +337,7 @@ func (s *Server) wechatStart(w http.ResponseWriter, r *http.Request) {
 	}
 	id, flow := a.begin(r, "mobile", hash, wechatFlowTTL)
 	if id == "" {
-		wechatError(w, 429, "微信登录请求过多，请稍后再试")
+		wechatError(w, r, 429, "微信登录请求过多，请稍后再试")
 		return
 	}
 	a.settle(id, flow)
@@ -403,12 +403,12 @@ func (s *Server) wechatFinish(w http.ResponseWriter, r *http.Request) {
 	a := s.wechat
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	if !a.onPublicHost(r) || !wechatSameOrigin(r) {
-		wechatError(w, 403, "请从当前后台完成登录")
+		wechatError(w, r, 403, "请从当前后台完成登录")
 		return
 	}
 	id := r.URL.Query().Get("state")
 	if _, status := a.checkout(r, id, "mobile-ready"); status != "" {
-		wechatError(w, 409, "微信授权已失效，请重新登录")
+		wechatError(w, r, 409, "微信授权已失效，请重新登录")
 		return
 	}
 	a.settle(id, wechatFlow{})
@@ -418,10 +418,10 @@ func (s *Server) wechatFinish(w http.ResponseWriter, r *http.Request) {
 		err = s.startSession(w, r, nil)
 	}
 	if err != nil {
-		wechatError(w, 500, "创建后台会话失败")
+		wechatError(w, r, 500, "创建后台会话失败")
 		return
 	}
-	send(w, 200, map[string]string{"username": admin.Username, "version": s.opts.Version})
+	send(w, r, 200, map[string]string{"username": admin.Username, "version": s.opts.Version})
 }
 
 func (s *Server) consumeWechatToken(key string, ttl time.Duration) string {
@@ -456,8 +456,8 @@ func (s *Server) verifyWechatProof(data wechatResponse) string {
 	}
 	return "confirmed"
 }
-func wechatError(w http.ResponseWriter, code int, msg string) {
-	send(w, code, map[string]string{"error": msg})
+func wechatError(w http.ResponseWriter, r *http.Request, code int, msg string) {
+	send(w, r, code, map[string]string{"error": msg})
 }
 func (s *Server) wechatRoutes() {
 	for pattern, fn := range map[string]http.HandlerFunc{
@@ -473,11 +473,11 @@ func (s *Server) wechatRoutes() {
 			w.Header().Set("Referrer-Policy", "no-referrer")
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			if !s.consoleIP.allowed(r) {
-				wechatError(w, 403, "当前 IP 不在控制台白名单内")
+				wechatError(w, r, 403, "当前 IP 不在控制台白名单内")
 				return
 			}
 			if s.wechat == nil && pattern != "GET /api/auth/wechat" {
-				wechatError(w, 503, "微信登录尚未配置")
+				wechatError(w, r, 503, "微信登录尚未配置")
 				return
 			}
 			fn(w, r)

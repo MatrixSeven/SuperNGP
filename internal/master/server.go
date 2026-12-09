@@ -190,7 +190,7 @@ func (s *Server) routes() {
 	s.wechatRoutes()
 	s.releaseRoutes()
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
-		send(w, 404, map[string]string{"error": "API 路径不存在"})
+		send(w, r, 404, map[string]string{"error": "API 路径不存在"})
 	})
 	if s.opts.UI != nil {
 		s.mux.Handle("/", s.opts.UI)
@@ -201,20 +201,20 @@ func (s *Server) route(pattern string, admin bool, fn handler) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if (admin || pattern == "POST /api/login") && !s.consoleIP.allowed(r) {
-			send(w, 403, map[string]string{"error": "当前 IP 不在控制台白名单内"})
+			send(w, r, 403, map[string]string{"error": "当前 IP 不在控制台白名单内"})
 			return
 		}
 		if r.Method != "GET" && r.Method != "HEAD" {
 			if origin := r.Header.Get("Origin"); origin != "" {
 				want := s.baseURL(r)
 				if origin != want {
-					send(w, 403, map[string]string{"error": "请求来源不匹配"})
+					send(w, r, 403, map[string]string{"error": "请求来源不匹配"})
 					return
 				}
 			}
 		}
 		if admin && !s.authenticated(r) {
-			send(w, 401, map[string]string{"error": "请先登录"})
+			send(w, r, 401, map[string]string{"error": "请先登录"})
 			return
 		}
 		out, err := fn(w, r)
@@ -223,18 +223,13 @@ func (s *Server) route(pattern string, admin bool, fn handler) {
 			if code == 500 {
 				log.Printf("master: %s %s: %v", r.Method, r.URL.Path, err)
 			}
-			send(w, code, map[string]string{"error": msg})
+			send(w, r, code, map[string]string{"error": msg})
 			return
 		}
 		if out != nil {
-			send(w, 200, out)
+			send(w, r, 200, out)
 		}
 	})
-}
-func send(w http.ResponseWriter, status int, x any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(x)
 }
 func read(r *http.Request, out any) error {
 	limited := &io.LimitedReader{R: r.Body, N: (4 << 20) + 1}

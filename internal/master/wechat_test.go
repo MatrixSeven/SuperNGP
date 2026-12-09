@@ -62,7 +62,7 @@ func newWX(t *testing.T) *wxFixture {
 			http.NotFound(w, r)
 			return
 		}
-		send(w, 200, map[string]any{"code": 200, "data": data})
+		send(w, r, 200, map[string]any{"code": 200, "data": data})
 	}))
 	t.Cleanup(provider.Close)
 	f.panel = httptest.NewUnstartedServer(nil)
