@@ -26,7 +26,7 @@ import { AcmeFields, canReissue, certificateBusy, defaultAcme, defaultAcmeEmail,
 import SSLMonitors from './SSLMonitors'
 import { navigate, routeURL, useHashRoute } from './router'
 
-interface Check {
+export interface Check {
   scope: string
   id: string
   nodeId: string
@@ -463,7 +463,7 @@ export default function Certificates() {
   const renew = data?.certs.find((c) => c.id === renewId)
   return (
     <>
-      <Heading title="证书与安全" description="托管证书用于部署到机器。SSL 到期监控通过 HTTPS 地址检查实际对外提供的证书。">
+      <Heading title="证书与域名" description="托管证书用于部署到机器。SSL 到期监控通过 HTTPS 地址检查实际对外提供的证书。">
         {tab !== 'monitors' && <Refresh click={reload} loading={loading} />}
         {tab !== 'monitors' && (
           <Button
@@ -506,6 +506,7 @@ export default function Certificates() {
         >
           <Grid
             className="certificate-inventory"
+            loading={loading}
             rows={data?.certs.filter((c) =>
               [c.name, ...c.domains].join(' ').toLowerCase().includes(search.trim().toLowerCase()),
             )}
@@ -588,6 +589,7 @@ export default function Certificates() {
         <Panel title="托管域名" flush>
           <Grid
             rows={data?.domains}
+            loading={loading}
             rowKey={(d) => d.id}
             empty="尚未添加托管域名"
             columns={[

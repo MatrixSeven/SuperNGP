@@ -180,6 +180,9 @@ func queueMetrics(existing []protocol.Metrics, newest protocol.Metrics) []protoc
 		if age > 90*24*time.Hour {
 			return
 		} // Beyond the longest Master retention policy.
+		if age > 24*time.Hour {
+			m.BlocklistHits = nil
+		}
 		width := time.Minute
 		if age >= 48*time.Hour {
 			width = 24 * time.Hour
@@ -241,6 +244,18 @@ func mergeMetrics(a, b protocol.Metrics) (protocol.Metrics, bool) {
 	if len(byHost) > protocol.MaxHostMetrics {
 		return protocol.Metrics{}, false
 	}
+	hits := a.BlocklistHits
+	if len(b.BlocklistHits) > 0 {
+		hits = make(map[string]int64, len(a.BlocklistHits)+len(b.BlocklistHits))
+		maps.Copy(hits, a.BlocklistHits)
+		for id, count := range b.BlocklistHits {
+			hits[id] += count
+		}
+		if len(hits) > protocol.MaxHostMetrics {
+			return protocol.Metrics{}, false
+		}
+	}
+	b.BlocklistHits = hits
 	b.Hosts = slices.Collect(maps.Values(byHost))
 	sort.Slice(b.Hosts, func(i, j int) bool {
 		if b.Hosts[i].SiteID != b.Hosts[j].SiteID {

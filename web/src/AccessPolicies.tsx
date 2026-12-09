@@ -83,18 +83,19 @@ function PolicyEditor({ initial, close, reload }: {
   </FormDialog>
 }
 
-export default function AccessPolicies({ policies, services, reload }: {
+export default function AccessPolicies({ policies, services, reload, loading }: {
   policies: AccessPolicy[]
   services: Site[]
   reload: () => void
+  loading?: boolean
 }) {
   const [editing, setEdit] = useState<AccessPolicy>()
   const [deleting, setDelete] = useState<AccessPolicy>()
   return <>
-    <Panel title="访问控制策略组" flush tools={
+    <Panel title="访问策略组" flush tools={
       <Button type="primary" onClick={() => setEdit({ id: '', name: '', mode: 'allow_only', entries: [] })}>新建策略组</Button>
     }>
-      <Grid rows={policies} rowKey={(item) => item.id} empty="暂无访问控制策略组" columns={[
+      <Grid rows={policies} loading={loading} rowKey={(item) => item.id} empty="暂无访问策略组" columns={[
         { title: '策略名称', cell: (item) => <LinkButton onClick={() => setEdit(item)}>{item.name}</LinkButton> },
         { title: '模式', cell: (item) => <Chip tone={item.mode === 'allow_only' ? 'good' : 'warn'}>{item.mode === 'allow_only' ? '白名单' : '黑名单'}</Chip> },
         { title: '规则', cell: (item) => <><strong>{item.entries.length} 条</strong><small className="subline mono">{item.entries.slice(0, 2).map((row) => row.cidr).join('、')}</small></> },

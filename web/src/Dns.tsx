@@ -237,6 +237,7 @@ export function Records({ domain, close }: { domain: Domain; close: () => void }
       >
         <ErrorBox error={rows.error} />
         <Grid
+          loading={rows.loading}
           rows={rows.data?.filter((r) => ['A', 'AAAA', 'CNAME'].includes(r.type))}
           rowKey={(r) => r.id || r.name + r.type + r.value}
           empty="暂无已读取的 DNS 解析记录"

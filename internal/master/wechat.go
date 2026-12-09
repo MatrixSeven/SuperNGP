@@ -472,6 +472,10 @@ func (s *Server) wechatRoutes() {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Referrer-Policy", "no-referrer")
 			w.Header().Set("X-Content-Type-Options", "nosniff")
+			if !s.consoleIP.allowed(r) {
+				wechatError(w, 403, "当前 IP 不在控制台白名单内")
+				return
+			}
 			if s.wechat == nil && pattern != "GET /api/auth/wechat" {
 				wechatError(w, 503, "微信登录尚未配置")
 				return

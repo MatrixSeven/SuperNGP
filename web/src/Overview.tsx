@@ -4,7 +4,6 @@ import { fmt, request, useResource } from './api'
 import { bytes } from './models'
 import type { Cert, NodeRow, Report, Site } from './models'
 import { Chip, ErrorBox, Grid, Heading, Panel, Refresh, Segments } from './ui'
-import { NodeSheet } from './NodeSheet'
 import Trends from './Trends'
 import OverviewAttention from './OverviewAttention'
 import { routeURL, useHashRoute } from './router'
@@ -19,17 +18,16 @@ function errorRate(r: Report) {
 }
 
 export default function Overview() {
-  const { params, setParams } = useHashRoute()
+  const { params, setParams, navigate } = useHashRoute()
   const range = readReportRange(params.get('range'))
   const group = params.get('group') === 'node' ? 'node' : 'service'
   const setRange = (range: ReportRange) => setParams({ range })
   const [sortKey, setSortKey] = useState<SortKey>('requests'),
     [sortAsc, setSortAsc] = useState(false),
-    [epoch, setEpoch] = useState(0),
-    [focus, setFocus] = useState('')
+    [epoch, setEpoch] = useState(0)
   const reportLink = (row: Report, view?: 'traffic') => group === 'service'
-    ? routeURL('overview/service', { site: row.id, range, view })
-    : routeURL('overview/node', { node: row.id, range, view })
+    ? routeURL('services/detail', { id: row.id, range, view, from: location.hash })
+    : routeURL('nodes/detail', { id: row.id, range, view, from: location.hash })
 
   const inventory = useResource(
     async (s) => {
@@ -60,16 +58,17 @@ export default function Overview() {
     online = nodes.filter((n) => n.status === 'online'),
     offline = nodes.filter((n) => n.status === 'offline'),
     pending = nodes.length - online.length - offline.length,
-    sampled = online.filter((n) => freshMetrics(n)),
-    focused = nodes.find((n) => n.id === focus)
+    sampled = online.filter((n) => freshMetrics(n))
   const rates = sampled.map((n) => n.requestsPerSecond).filter((v): v is number => v != null)
   const certById = new Map((inventory.data?.certs || []).map((cert) => [cert.id, cert]))
+  const failedMachines = nodes.filter((node) => node.applyError).length
+  const missingPlacement = inventory.data?.sites.filter((site) => site.enabled && !site.nodeIds?.length).length || 0
   const hasFailed = nodes.some((node) => node.applyError || (node.status === 'offline' &&
     inventory.data?.sites.some((site) => site.enabled && site.nodeIds?.includes(node.id)))) ||
     inventory.data?.sites.some((site) => site.enabled && certificateHealth(site, certById.get(site.certificateId || '')).tone === 'bad')
   const hasWarnings = !!(offline.length || pending || nodes.some((node) => node.desiredRevision !== node.appliedRevision) ||
     inventory.data?.sites.some((site) => site.enabled &&
-      (!site.nodeIds?.length || certificateHealth(site, certById.get(site.certificateId || '')).tone === 'warn')))
+      certificateHealth(site, certById.get(site.certificateId || '')).tone === 'warn'))
 
   const refresh = () => {
     inventory.reload()
@@ -113,7 +112,7 @@ export default function Overview() {
       value: workerState.data ? `${online.length} / ${nodes.length}` : '—',
       sub: !workerState.data ? '正在读取' : offline.length || pending ? [offline.length ? offline.length + ' 台离线' : '', pending ? pending + ' 台待接入' : ''].filter(Boolean).join(' · ') : nodes.length ? '全部在用节点在线' : '尚未接入节点',
       icon: IconDesktop,
-      href: '#nodes',
+      href: '#nodes?status=online',
     },
     {
       title: '启用服务',
@@ -151,11 +150,14 @@ export default function Overview() {
       <ErrorBox error={inventory.error || workerState.error || serviceReports.error || reports.error} />
       <div className={'health-banner overview-health' + (hasFailed ? ' bad' : hasWarnings ? ' warn' : '')}>
         <span className="health-banner-title"><i className="pulse-dot" />
-          {!inventory.data || !workerState.data ? (inventory.error || workerState.error) ? '无法读取集群状态' : '正在读取集群状态' : hasFailed ? '集群有异常' : hasWarnings ? '集群有待关注事项' : '集群运行正常'}
+          {!inventory.data || !workerState.data ? (inventory.error || workerState.error) ? '无法读取集群状态' : '正在读取集群状态' : hasFailed ? '运行有失败' : hasWarnings ? '运行需要关注' : '集群运行正常'}
         </span>
-        {!!offline.length && <a href="#nodes">{offline.length} 台机器离线</a>}
-        {!!pending && <a href="#nodes">{pending} 台机器待接入</a>}
+        {!!failedMachines && <a href="#nodes?status=failed">{failedMachines} 台发布失败</a>}
+        {!!offline.length && <a href="#nodes?status=offline">{offline.length} 台机器离线</a>}
+        {!!pending && <a href="#nodes?status=pending">{pending} 台机器待接入</a>}
       </div>
+
+      {missingPlacement > 0 && <p className="hint"><a href="#services">{missingPlacement} 个服务待分配机器</a></p>}
 
       <section className="cluster-rollup" aria-label="当前集群状态">
         {stats.map(({ title, sub, value, icon: Icon, href }) => {
@@ -176,7 +178,7 @@ export default function Overview() {
           reports={serviceReports.data || []}
           minutes={reportMinutes[range]}
           ready={!!inventory.data && !!workerState.data && !!serviceReports.data && !inventory.error && !workerState.error && !serviceReports.error}
-          inspectNode={setFocus}
+          inspectNode={(id) => navigate('nodes/detail', { id, from: location.hash })}
         />
         <Trends nodes={nodes} sites={inventory.data?.sites || []} range={range} epoch={epoch} onRange={setRange} />
       </div>
@@ -200,6 +202,7 @@ export default function Overview() {
         </div>
         <Grid
           rows={sortedReports}
+          loading={reports.loading}
           rowKey={(r) => r.id}
           empty="此维度尚无访问统计"
           columns={[
@@ -280,14 +283,6 @@ export default function Overview() {
           ]}
         />
       </Panel>
-      {focused && (
-        <NodeSheet
-          node={focused}
-          sites={inventory.data?.sites || []}
-          close={() => setFocus('')}
-          saved={refresh}
-        />
-      )}
     </>
   )
 }

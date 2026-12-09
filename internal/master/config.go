@@ -64,6 +64,7 @@ func (s *Server) configRoutes() {
 	s.lifecycleRoutes()
 	s.route("POST /api/services/switch-certificate", true, s.switchServiceCertificates)
 	s.route("GET /api/services/{id}/certificate-options", true, s.serviceCertificateOptions)
+	s.route("GET /api/services/{id}/preview", true, s.servicePreview)
 	s.route("PUT /api/services/{id}/domain-state", true, s.setDomainState)
 	s.route("PUT /api/services/{id}/ip-access", true, s.saveIPAccess)
 	s.upstreamRoutes()
@@ -80,6 +81,10 @@ func (s *Server) configRoutes() {
 		}
 		if _, _, err := worker.RuntimeLimits(p, "linux"); err != nil {
 			return nil, problem(400, "Nginx 并发配置无效：%s", err)
+		}
+		p.HTTPExtra = strings.TrimSpace(p.HTTPExtra)
+		if err := worker.ValidateHTTPExtra(p.HTTPExtra); err != nil {
+			return nil, problem(400, "全局 http 片段无效：%s", err)
 		}
 		return p, put(s.db, "system", "logPolicy", p)
 	})
@@ -172,7 +177,15 @@ func validateRendered(snap protocol.Snapshot) (string, error) {
 	if snap.Revision == 0 {
 		snap.Revision = 1
 	}
-	// Pick a preview-only loopback probe port distinct from managed listeners.
+	out, e := worker.Render(snap, "/managed/revisions/"+strconv.FormatInt(snap.Revision, 10), previewPort(snap), "preview", true)
+	if e != nil {
+		return "", problem(400, "Nginx 配置无效：%s", e)
+	}
+	return out, nil
+}
+
+// Pick a preview-only loopback probe port distinct from managed listeners.
+func previewPort(snap protocol.Snapshot) int {
 	port := 18999
 	for _, site := range snap.Sites {
 		if site.HTTPPort == port || site.HTTPSPort == port {
@@ -193,13 +206,58 @@ func validateRendered(snap protocol.Snapshot) (string, error) {
 			}
 		}
 	}
-	out, e := worker.Render(snap, "/managed/revisions/"+strconv.FormatInt(snap.Revision, 10), port, "preview", true)
-	if e != nil {
-		return "", problem(400, "Nginx 配置无效：%s", e)
+	return port
+}
+
+func (s *Server) servicePreview(_ http.ResponseWriter, r *http.Request) (any, error) {
+	nodeID, siteID := r.URL.Query().Get("node"), r.PathValue("id")
+	var snap, applied, desired protocol.Snapshot
+	err := transaction(s.db, func(tx *sql.Tx) error {
+		item, err := load[protocol.Site](tx, "site", siteID)
+		if err != nil {
+			return err
+		}
+		if nodeID == "" && len(item.NodeIDs) == 1 {
+			nodeID = item.NodeIDs[0]
+		}
+		if nodeID == "" || !slices.Contains(item.NodeIDs, nodeID) {
+			return problem(400, "请选择承载该服务的机器")
+		}
+		node, err := activeNode(tx, nodeID)
+		if err != nil {
+			return err
+		}
+		if node.AppliedRevision != 0 {
+			applied, _ = revision(tx, nodeID, node.AppliedRevision)
+		}
+		if node.DesiredRevision != 0 {
+			desired, _ = revision(tx, nodeID, node.DesiredRevision)
+		}
+		snap, err = build(tx, nodeID, nil)
+		return err
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	render := func(view protocol.Snapshot) (string, error) {
+		if len(view.Sites) == 0 {
+			return "", nil
+		}
+		view.Revision, view.Challenges = 1, nil
+		return worker.RenderServiceServers(view, "/managed/revisions/1", previewPort(view), siteID)
+	}
+	cfg, err := render(snap)
+	if err != nil {
+		return nil, problem(400, "Nginx 配置无效：%s", err)
+	}
+	current, _ := render(applied)
+	target, _ := render(desired)
+	return map[string]string{"config": cfg, "desiredConfig": target, "appliedConfig": current}, nil
 }
 func checkRuntimeCapabilities(n Node, snap protocol.Snapshot) error {
+	if snap.LogPolicy.HTTPExtra != "" && !slices.Contains(n.Capabilities, protocol.HTTPExtraCapability) {
+		return problem(409, "机器 %s 需要升级后才能下发全局 http 片段", n.Name)
+	}
 	procs, conns, err := worker.RuntimeLimits(snap.LogPolicy, n.OS)
 	if err != nil {
 		return problem(400, "Nginx 并发配置无效：%s", err)

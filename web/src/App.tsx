@@ -8,56 +8,84 @@ import {
   IconDashboard,
   IconDesktop,
   IconExport,
-  IconLocation,
   IconLock,
   IconMenu,
   IconNotification,
   IconRight,
   IconSafe,
   IconSearch,
-  IconSettings,
   IconShareAlt,
   IconStorage,
 } from '@arco-design/web-react/icon'
 import { ApiError, message, request, useResource } from './api'
-import { ErrorBox } from './ui'
+import { ErrorBox, Segments } from './ui'
 import Overview from './Overview'
-import { useHashRoute } from './router'
+import { normalizeRoute, useHashRoute } from './router'
 import Nodes from './Nodes'
 import Certificates from './Certificates'
 import Logs from './Logs'
 import Settings from './Settings'
-import SystemSettings from './SystemSettings'
+import SystemSettings, { PasswordResetDoc } from './SystemSettings'
 import WechatLogin from './WechatLogin'
 import CommandPalette from './CommandPalette'
 import { Blocklist } from './BlockIP'
+import AccessPolicies from './AccessPolicies'
+import { GlobalPublishCenter } from './PublishCenter'
+import type { AccessPolicy, Site } from './models'
 
 const TopologyPage = lazy(() => import('./TopologyPage'))
 const Services = lazy(() => import('./Services'))
-const ServiceTrafficPage = lazy(() => import('./ServiceTrafficPage'))
-const GeoIP = lazy(() => import('./GeoIP'))
+const Upstreams = lazy(() => import('./Upstreams'))
+
+function Policies() {
+  const resource = useResource(async (signal) => {
+    const [policies, services] = await Promise.all([
+      request<AccessPolicy[]>('/access-policies', 'GET', undefined, signal),
+      request<Site[]>('/services?view=summary', 'GET', undefined, signal),
+    ])
+    return { policies, services }
+  }, [])
+  return <>
+    <ErrorBox error={resource.error} />
+    <AccessPolicies policies={resource.data?.policies || []} services={resource.data?.services || []}
+      reload={resource.reload} loading={resource.loading} />
+  </>
+}
+
+function Security() {
+  const { params, setParams } = useHashRoute()
+  const tab = params.get('tab') === 'policies' ? 'policies' : 'blacklist'
+  return <>
+    <Segments tabs value={tab} onChange={(tab) => setParams({ tab, q: undefined })}
+      items={[[ 'blacklist', 'IP 黑名单' ], [ 'policies', '访问策略组' ]]} />
+    {tab === 'policies' ? <Policies /> : <Blocklist />}
+  </>
+}
+
+function Alerts() {
+  const { params, setParams } = useHashRoute()
+  const tab = params.get('tab') === 'settings' ? 'settings' : 'alerts'
+  return <>
+    <Segments tabs value={tab} onChange={(tab) => setParams({ tab, section: undefined })}
+      items={[[ 'alerts', '告警' ], [ 'settings', '系统设置' ]]} />
+    {tab === 'settings' ? <SystemSettings /> : <Settings />}
+  </>
+}
 
 const pages = [
   { id: 'overview', name: '运行总览', icon: IconDashboard, view: Overview, group: '总览与观测' },
-  { id: 'topology', name: '流量拓扑', icon: IconShareAlt, view: TopologyPage, group: '总览与观测' },
   { id: 'logs', name: '日志中心', icon: IconCodeBlock, view: Logs, group: '总览与观测' },
-  { id: 'services', name: '代理服务', icon: IconBranch, view: Services, group: '流量与证书' },
-  { id: 'domains', name: '域名入口', icon: IconShareAlt, view: Services, group: '流量与证书' },
-  { id: 'upstreams', name: '上游服务', icon: IconStorage, view: Services, group: '流量与证书' },
-  { id: 'blocklist', name: 'IP 黑名单', icon: IconLock, view: Blocklist, group: '流量与证书' },
-  { id: 'certificates', name: '证书与安全', icon: IconSafe, view: Certificates, group: '流量与证书' },
-  { id: 'nodes', name: '机器管理', icon: IconDesktop, view: Nodes, group: '节点与运维' },
-  { id: 'alerts', name: '告警中心', icon: IconNotification, view: Settings, group: '告警与系统' },
-  { id: 'geoip', name: 'IP 地理位置', icon: IconLocation, view: GeoIP, group: '告警与系统' },
-  { id: 'system', name: '系统设置', icon: IconSettings, view: SystemSettings, group: '告警与系统' },
+  { id: 'topology', name: '流量拓扑', icon: IconShareAlt, view: TopologyPage, group: '总览与观测' },
+  { id: 'domains', name: '域名入口', icon: IconShareAlt, view: Services, group: '流量与安全' },
+  { id: 'services', name: '代理服务', icon: IconBranch, view: Services, group: '流量与安全' },
+  { id: 'upstreams', name: '上游服务', icon: IconStorage, view: Upstreams, group: '流量与安全' },
+  { id: 'security', name: '安全与拦截', icon: IconLock, view: Security, group: '流量与安全' },
+  { id: 'certificates', name: '证书与域名', icon: IconSafe, view: Certificates, group: '流量与安全' },
+  { id: 'nodes', name: '机器管理', icon: IconDesktop, view: Nodes, group: '基础设施与系统' },
+  { id: 'alerts', name: '告警与设置', icon: IconNotification, view: Alerts, group: '基础设施与系统' },
 ]
 
-const trafficPages = {
-  'overview/service': { id: 'overview/service', name: '服务流量详情', view: ServiceTrafficPage },
-  'overview/node': { id: 'overview/node', name: '机器流量详情', view: ServiceTrafficPage },
-}
-
-const groups = ['总览与观测', '流量与证书', '节点与运维', '告警与系统'] as const
+const groups = ['总览与观测', '流量与安全', '基础设施与系统'] as const
 
 export interface Session {
   username: string
@@ -76,12 +104,13 @@ function Brand() {
   )
 }
 
-function Login({ done }: { done: (s: Session) => void }) {
+function Login({ done, expired }: { done: (s: Session) => void; expired: boolean }) {
   const [name, setName] = useState('admin'),
     [password, setPassword] = useState(''),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
-    [finishing, setFinishing] = useState(false)
+    [finishing, setFinishing] = useState(false),
+    [passwordHelp, setPasswordHelp] = useState(false)
   async function submit(e: FormEvent) {
     e.preventDefault()
     if (finishing || busy) return
@@ -116,7 +145,7 @@ function Login({ done }: { done: (s: Session) => void }) {
             <IconLock />
           </span>
           <h2>管理员登录</h2>
-          <ErrorBox error={error} />
+          <ErrorBox error={error || (expired ? '登录已过期，请重新登录' : '')} />
           <label className="field">
             <span>账号</span>
             <input
@@ -140,6 +169,8 @@ function Login({ done }: { done: (s: Session) => void }) {
             登录控制台
           </Button>
           <WechatLogin done={done} setFinishing={setFinishing} />
+          <button type="button" className="link-button" onClick={() => setPasswordHelp(true)}>密码重置见部署文档</button>
+          {passwordHelp && <PasswordResetDoc close={() => setPasswordHelp(false)} />}
         </form>
       </section>
     </main>
@@ -147,36 +178,63 @@ function Login({ done }: { done: (s: Session) => void }) {
 }
 
 function GlobalPublishPill() {
-  const { data } = useResource(
-    (s) => request<{ failed: number; syncing: number }>('/nodes?view=status', 'GET', undefined, s),
+  const { params, setParams } = useHashRoute()
+  const { data, error, reload } = useResource(
+    (s) => request<{ failed: number; syncing: number; offline: number }>('/publish/status?view=summary', 'GET', undefined, s),
     [],
-    15000,
+    60000,
   )
   const { failed, syncing } = data || { failed: 0, syncing: 0 }
-  if (!failed && !syncing) return null
-  return (
-    <a
-      className={'topbar-status ' + (failed ? 'bad' : 'warn')}
-      href="#services?tab=publish"
-      title="查看逐节点配置同步状态"
+  const open = params.get('publishCenter') === '1'
+  useEffect(() => {
+    let afterChange: number | undefined
+    const changed = () => {
+      window.clearTimeout(afterChange)
+      afterChange = window.setTimeout(reload, 200)
+    }
+    window.addEventListener('publication-changed', changed)
+    return () => {
+      window.removeEventListener('publication-changed', changed)
+      window.clearTimeout(afterChange)
+    }
+  }, [reload])
+  return <>
+    <button
+      type="button"
+      className={'topbar-status ' + (error || !data ? 'neutral' : failed ? 'bad' : syncing ? 'warn' : 'good')}
+      onClick={() => setParams({ publishCenter: 1 })}
+      title={data?.offline ? data.offline + ' 台离线待生效' : '查看待发布变更'}
     >
       <i className="pulse-dot" />
-      {failed ? `${failed} 节点发布失败` : `${syncing} 节点等待生效`}
-    </a>
-  )
+      {error || !data ? '状态未知' : failed ? `${failed} 台失败` : syncing ? `${syncing} 台待生效` : '全部已同步'}
+    </button>
+    {open && <GlobalPublishCenter close={() => setParams({ publishCenter: undefined }, { replace: true })} updated={reload} />}
+  </>
 }
 
 export default function App() {
   const [session, setSession] = useState<Session | null>(),
     [error, setError] = useState(''),
     [mobile, setMobile] = useState(false),
-    [palette, setPalette] = useState(false)
+    [palette, setPalette] = useState(false),
+    [expired, setExpired] = useState(false)
 
-  const { page: pageId } = useHashRoute()
-  const trafficPage = trafficPages[pageId as keyof typeof trafficPages]
-  const page = trafficPage || pages.find((item) => item.id === pageId) || pages[0]
-  const activePage = trafficPage ? 'overview' : page.id
+  const { page: pageId, params, setParams } = useHashRoute()
+  const page = pages.find((item) => item.id === pageId.split('/')[0]) || pages[0]
+  const activePage = page.id
+  const contentKey = page.view === Services ? 'services' : page.id
+  const hasDetail = pageId.endsWith('/detail')
+  const section = params.get('tab')
+  const sectionName = page.id === 'nodes' && section === 'publish' ? '配置发布'
+    : page.id === 'alerts' && section === 'settings' ? '系统设置'
+    : page.id === 'security' ? section === 'policies' ? '访问策略组' : 'IP 黑名单'
+    : ''
   useEffect(() => setMobile(false), [pageId])
+  useEffect(() => {
+    normalizeRoute()
+    window.addEventListener('hashchange', normalizeRoute)
+    return () => window.removeEventListener('hashchange', normalizeRoute)
+  }, [])
 
   async function check() {
     setError('')
@@ -189,11 +247,14 @@ export default function App() {
   }
   useEffect(() => {
     void check()
-    const expired = () => setSession(null)
+    const expired = () => { setExpired(true); setSession(null); setPalette(false) }
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         setPalette((v) => !v)
+      } else if (e.key === '/' && !(e.target instanceof HTMLElement && e.target.closest('input, textarea, select, [contenteditable]'))) {
+        const filter = document.querySelector<HTMLElement>('[data-filter-bar] input, input[type="search"]')
+        if (filter) { e.preventDefault(); filter.focus() }
       }
     }
     window.addEventListener('session-ended', expired)
@@ -205,7 +266,7 @@ export default function App() {
   }, [])
   useEffect(() => {
     document.title = (session ? page.name : '管理员登录') + ' · Super NGP'
-  }, [page, session])
+  }, [page, session, pageId])
 
   if (session === undefined)
     return (
@@ -221,7 +282,7 @@ export default function App() {
         )}
       </div>
     )
-  if (!session) return <Login done={setSession} />
+  if (!session) return <Login expired={expired} done={(next) => { setExpired(false); setSession(next) }} />
   const Page = page.view
   return (
     <div className="shell">
@@ -249,6 +310,9 @@ export default function App() {
             </div>
           ))}
         </nav>
+        {mobile && <button className="mobile-publish-link" type="button" onClick={() => {
+          setMobile(false); setParams({ publishCenter: 1 })
+        }}>待发布变更中心</button>}
         <footer className="side-footer">
           <span className="status-dot" />
           Master <span className="mono">{session.version}</span>
@@ -261,11 +325,11 @@ export default function App() {
               <IconMenu />
             </button>
             <IconApps /> 控制台 <IconRight />
-            {trafficPage && <><a href="#overview">运行总览</a><IconRight /></>}
-            <strong>{page.name}</strong>
+            {hasDetail || sectionName ? <a href={'#' + page.id}>{page.name}</a> : <strong>{page.name}</strong>}
+            {sectionName && <><IconRight /><strong>{sectionName}</strong></>}
           </div>
           <div className="topbar-right">
-            {page.id !== 'overview' && <GlobalPublishPill />}
+            <GlobalPublishPill />
             <button
               type="button"
               className="cmd-trigger"
@@ -274,7 +338,7 @@ export default function App() {
             >
               <IconSearch />
               <span>快速跳转…</span>
-              <kbd>⌘K</kbd>
+              <kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl+K'}</kbd>
             </button>
             <div className="account">
               <span className="avatar">{session.username.slice(0, 1).toUpperCase()}</span>
@@ -296,10 +360,10 @@ export default function App() {
             </div>
           </div>
         </div>
-        <div className="workspace" key={page.id}>
+        <div className="workspace" key={contentKey}>
           <div className={'workspace-inner' + (page.id === 'topology' ? ' workspace-full' : '')}>
             <ErrorBox error={error} />
-            <Suspense fallback={<p className="hint">正在加载页面…</p>}><Page key={page.id} /></Suspense>
+            <Suspense fallback={<p className="hint">正在加载页面…</p>}><Page key={contentKey} /></Suspense>
           </div>
         </div>
       </main>

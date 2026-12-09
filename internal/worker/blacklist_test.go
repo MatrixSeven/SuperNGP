@@ -30,7 +30,8 @@ func TestRealBlacklistScopeRealIPAndExistingAccessRules(t *testing.T) {
 	port, tlsPort, separatePort := testPort(t), testPort(t), testPort(t)
 	cert := testCert(t, alpha)
 	snap := protocol.Snapshot{
-		Revision: 1,
+		Revision:  1,
+		LogPolicy: protocol.LogPolicy{Enabled: true},
 		Sites: []protocol.Site{
 			{ID: "app", Domains: []string{alpha, beta}, Enabled: true, HTTPPort: port, HTTPSPort: tlsPort, RedirectHTTPS: true,
 				CertificateID: cert.ID, IPAccess: &protocol.IPAccess{Mode: "deny", Addresses: []string{"198.51.100.99"}, SourceHeader: "X-Real-IP",
@@ -51,6 +52,10 @@ func TestRealBlacklistScopeRealIPAndExistingAccessRules(t *testing.T) {
 		BlacklistExemptHosts: []string{console},
 	}
 	if err := r.Apply(snap); err != nil {
+		t.Fatal(err)
+	}
+	sampler, err := newSampler(r)
+	if err != nil {
 		t.Fatal(err)
 	}
 	pool := x509.NewCertPool()
@@ -90,6 +95,17 @@ func TestRealBlacklistScopeRealIPAndExistingAccessRules(t *testing.T) {
 	check("http", separatePort, "127.0.0.4", "", console, "/", 403, "")
 	check("http", port, "127.0.0.3", "", "wild.managed.test", "/", 403, "")
 	check("http", port, "127.0.0.3", "", "unlisted.test", "/", 204, "")
+	page := r.query(protocol.LogQuery{Page: true, Kind: "access", Limit: 10, Blocked: true})
+	if page.Error != "" || len(page.Entries) != 5 {
+		t.Fatalf("expected five real Nginx blacklist logs, got %+v", page)
+	}
+	metrics, err := sampler.collect(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hits := metrics.BlocklistHits; hits["domain"] != 2 || hits["global"] != 2 || hits["wildcard"] != 1 {
+		t.Fatalf("unexpected blacklist hit counts: %+v", hits)
+	}
 	// Render the real HTTP-01 listener, then remap port 80 for the
 	// unprivileged test process while retaining Nginx's location processing.
 	snap.Revision++

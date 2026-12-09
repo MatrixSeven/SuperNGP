@@ -591,6 +591,7 @@ func probeTLS(ctx context.Context, c *certCheck, conf *tls.Config) {
 	c.OK = true
 }
 func (s *Server) startBackground() {
+	s.maintenanceStarted = time.Now()
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()

@@ -33,10 +33,10 @@
   align-items: center;
   gap: 7px;
   color: var(--ink-2);
-  font-size: 13px;
+  font-size: var(--size-body);
 }
 .cluster-stat-label svg { color: var(--kpi-color, var(--good)); }
-.cluster-rollup small { color: var(--muted); font-size: 11px; }
+.cluster-rollup small { color: var(--muted); font-size: var(--size-aux); }
 .operations-overview {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(290px, 1fr);
@@ -93,7 +93,7 @@
   margin: 14px 0 18px;
 }
 .traffic-totals dt {
-  font-size: 11px;
+  font-size: var(--size-aux);
   color: #536c63;
 }
 .traffic-totals dd {
@@ -122,7 +122,7 @@
 }
 .attention-count {
   border-radius: 6px;
-  font-size: 11px;
+  font-size: var(--size-aux);
   color: #70421c;
   background: #fff1dd;
   padding: 3px 7px;
@@ -144,7 +144,7 @@
 }
 .attention-list li strong {
   color: #29413c;
-  font-size: 13px;
+  font-size: var(--size-body);
   overflow-wrap: anywhere;
 }
 .attention-list small,
@@ -153,7 +153,7 @@
   display: block;
   margin-top: 3px;
   color: #61747f;
-  font-size: 11px;
+  font-size: var(--size-aux);
   line-height: 1.52;
   overflow-wrap: anywhere;
 }
@@ -171,7 +171,7 @@
   align-items: center;
   padding: 14px 16px;
   color: #46635a;
-  font-size: 12px;
+  font-size: var(--size-aux);
 }
 .overview-workers li,
 .service-worker-list li {
@@ -210,14 +210,14 @@
   margin-top: 6px;
   overflow-wrap: anywhere;
   color: #536f66;
-  font-size: 12px;
+  font-size: var(--size-aux);
 }
 .service-identity-bar {
   justify-content: space-between;
   padding: 7px 18px;
   border-top: 1px solid #e8eeeb;
   color: #496157;
-  font-size: 12px;
+  font-size: var(--size-aux);
 }
 .service-identity-bar span svg {
   margin-right: 4px;
@@ -236,7 +236,7 @@
   margin-bottom: 8px;
 }
 .service-detail :is(.service-routes, .service-tls) header span {
-  font-size: 11px;
+  font-size: var(--size-aux);
   color: #587078;
 }
 .service-routes li {
@@ -254,17 +254,17 @@
 }
 .service-routes li span:not(.chip) {
   color: #5c6f78;
-  font-size: 11px;
+  font-size: var(--size-aux);
 }
 .service-routes li code {
   color: #184d42;
-  font-size: 12px;
+  font-size: var(--size-aux);
   font-weight: 650;
   margin-right: 6px;
 }
 .service-routes li b {
   color: #2d4742;
-  font-size: 12px;
+  font-size: var(--size-aux);
   font-weight: 500;
 }
 .service-route-flags {
@@ -289,13 +289,13 @@
 }
 .service-facts {
   gap: 3px 13px;
-  font-size: 11px;
+  font-size: var(--size-aux);
   color: #51685f;
   margin-top: 5px;
 }
 .workspace-empty {
   color: #60737c;
-  font-size: 12px;
+  font-size: var(--size-aux);
   padding: 13px 15px;
 }
 .service-empty h2 {
@@ -342,7 +342,7 @@
 }
 
 .topology-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 13px; }
-.topology-key { display: flex; flex-wrap: wrap; gap: 6px 12px; color: var(--muted); font-size: 11px; }
+.topology-key { display: flex; flex-wrap: wrap; gap: 6px 12px; color: var(--muted); font-size: var(--size-aux); }
 .topology-key span::before { content: ''; display: inline-block; width: 11px; margin: 0 4px 3px 0; border-top: 2px solid var(--flow); }
 .topology-key :is(.bad, .idle)::before { border-top-style: dashed; }
 .topology-key .good, .topology-links .good { --flow: var(--flow-good); }
@@ -361,7 +361,7 @@
 .topology-links g > path.flow-motion { stroke: var(--surface); stroke-width: 1; stroke-dasharray: 3 9; animation: route-flow 1.4s linear infinite; }
 @keyframes route-flow { to { stroke-dashoffset: -24; } }
 .topology-column { min-width: 0; display: flex; flex-direction: column; gap: 8px; position: relative; }
-.topology-column h3 { display: flex; gap: 6px; align-items: center; color: var(--ink-2); font-size: 12px; margin-bottom: 2px; }
+.topology-column h3 { display: flex; gap: 6px; align-items: center; color: var(--ink-2); font-size: var(--size-aux); margin-bottom: 2px; }
 .topology-column h3 svg { flex: none; color: var(--brand); }
 .topology-card {
   width: 100%; min-width: 0; text-align: left; display: grid; gap: 4px;
@@ -371,7 +371,7 @@
 :is(a, button).topology-card { cursor: pointer; }
 .topology-card.highlighted { border-color: var(--brand); }
 .topology-card.faded, .topology-links .faded { opacity: 0.22; }
-.topology-card strong { display: flex; align-items: center; gap: 6px; font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
+.topology-card strong { display: flex; align-items: center; gap: 6px; font-size: var(--size-body); min-width: 0; overflow-wrap: anywhere; }
 .topology-card strong i, .status-pin {
   display: inline-block; width: 6px; height: 6px; border-radius: 50%;
   flex: none; background: var(--flow-idle);
@@ -379,7 +379,7 @@
 .topology-card strong i.good, .status-pin.good { background: var(--good); }
 .topology-card strong i.bad, .status-pin.bad { background: var(--bad); }
 .topology-card strong i.warn, .status-pin.warn { background: var(--warn); }
-.topology-card small { color: var(--muted); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
+.topology-card small { color: var(--muted); font-size: var(--size-aux); line-height: 1.4; overflow-wrap: anywhere; }
 .topology-card small.topology-pending { color: var(--warn); }
 .topology-tags, .inline-badges { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .topology-expand { margin-top: 12px; }
@@ -390,12 +390,12 @@
 .meter-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .meter {
   min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 4px;
-  font-size: 10px; color: var(--ink-2); --meter: var(--flow-idle);
+  font-size: var(--size-aux); color: var(--ink-2); --meter: var(--flow-idle);
 }
 .meter.good { --meter: var(--good); }
 .meter.warn { --meter: var(--warn); }
 .meter.bad { --meter: var(--bad); }
-.meter strong { font-size: 10px; color: var(--meter); font-variant-numeric: tabular-nums; }
+.meter strong { font-size: var(--size-aux); color: var(--meter); font-variant-numeric: tabular-nums; }
 .meter.idle strong { color: var(--muted); }
 .meter-track { grid-column: 1 / -1; display: block; height: 6px; border-radius: 999px; background: var(--line-soft); overflow: hidden; }
 .meter-track span { display: block; height: 100%; border-radius: inherit; background: var(--meter); }
@@ -412,7 +412,7 @@
   gap: 7px 15px; padding: 12px 14px; margin-top: 12px; border-radius: 7px;
   background: var(--surface-subtle); border: 1px solid var(--line-soft);
 }
-.traffic-empty p { flex-basis: 100%; color: var(--ink-2); font-size: 12px; }
+.traffic-empty p { flex-basis: 100%; color: var(--ink-2); font-size: var(--size-aux); }
 .health-banner.overview-health { margin-bottom: 14px; }
 @media (prefers-reduced-motion: reduce) {
   .topology-links g > path.flow-motion { animation: none; }
@@ -421,10 +421,10 @@
   .topology-board { gap: 12px; padding: 6px; }
   .topology-card { padding: 6px 5px; }
   .topology-card .meter-pair { grid-template-columns: 1fr; gap: 4px; }
-  .topology-card strong, .topology-column h3 { font-size: 11px; }
+  .topology-card strong, .topology-column h3 { font-size: var(--size-aux); }
   .topology-column h3 { gap: 3px; }
-  .topology-card .chip { padding: 1px 4px; font-size: 10px; }
-  .topology-onboard a { padding: 7px; font-size: 12px; }
+  .topology-card .chip { padding: 1px 4px; font-size: var(--size-aux); }
+  .topology-onboard a { padding: 7px; font-size: var(--size-aux); }
 }
 
 .topology-caption { display: flex; flex-wrap: wrap; gap: 5px 12px; justify-content: space-between; margin-bottom: 9px; }
@@ -437,11 +437,11 @@
 .topology-entry-line button {
   min-width: 0; flex: 1; display: flex; align-items: center; gap: 5px;
   border: 0; background: transparent; text-align: left; color: var(--ink);
-  padding: 0; cursor: pointer; font-weight: 650; font-size: 12px; overflow-wrap: anywhere;
+  padding: 0; cursor: pointer; font-weight: 650; font-size: var(--size-aux); overflow-wrap: anywhere;
 }
 .topology-entry-line button svg { flex: none; }
 .topology-entry-line a { color: var(--brand); text-decoration: none; padding: 0 3px; }
-.topology-entry-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; color: var(--muted); font-size: 10px; }
+.topology-entry-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; color: var(--muted); font-size: var(--size-aux); }
 .domain-cert.good { color: var(--good); }
 .domain-cert.warn { color: var(--warn); }
 .domain-cert.bad { color: var(--bad); }
@@ -451,7 +451,7 @@
 .topology-dense .topology-column:first-child .topology-entry-line { flex: 1; }
 .topology-dense .topology-column:first-child .topology-entry-line button { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .topology-dense .topology-column:first-child .topology-entry-line i { margin-right: 4px; }
-.topology-dense .topology-column:first-child .topology-entry-meta { flex: none; gap: 4px; font-size: 9px; }
+.topology-dense .topology-column:first-child .topology-entry-meta { flex: none; gap: 4px; font-size: var(--size-aux); }
 .topology-summary { padding: 8px 5px; display: flex; flex-wrap: wrap; gap: 6px; background: var(--brand-soft); border-radius: 5px; }
 .entry-cell { min-width: 0; display: grid; gap: 3px; align-content: center; }
 .entry-cell-label { display: none; }
@@ -461,7 +461,7 @@
 .entry-domain .domain-actions > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .entry-domain .domain-actions > :is(a, button) { flex: none; }
 .entry-domain > .link-button { justify-self: start; max-width: 100%; padding: 0; }
-.entry-secondary { color: var(--muted); font-size: 11px; }
+.entry-secondary { color: var(--muted); font-size: var(--size-aux); }
 .entry-port { white-space: nowrap; }
 .entry-port + .entry-secondary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .entry-certificate { display: inline-flex; padding: 0; border-radius: 999px; }
@@ -473,9 +473,9 @@
 .entry-workers > small { color: var(--muted); }
 .entry-traffic { font-variant-numeric: tabular-nums; }
 .entry-requests, .entry-error-rate { display: flex; align-items: baseline; gap: 5px; white-space: nowrap; }
-.entry-requests strong { font-size: 13px; }
+.entry-requests strong { font-size: var(--size-body); }
 .entry-requests small { color: var(--muted); }
-.entry-error-rate small { font-size: 10px; color: var(--bad); }
+.entry-error-rate small { font-size: var(--size-aux); color: var(--bad); }
 .entry-actions { display: flex; align-items: center; gap: 8px; }
 .entry-actions .link-button { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; text-decoration: none; }
 .entry-actions .link-button:hover { text-decoration: underline; }
@@ -489,20 +489,20 @@
   .topology-dense .topology-column:first-child .topology-card { display: grid; }
   .topology-dense .topology-column:first-child .topology-entry-meta { flex-wrap: nowrap; overflow: hidden; white-space: nowrap; }
   .topology-dense .topology-column:first-child .topology-entry-meta span:last-child:not(.domain-cert) { display: none; }
-  .topology-entry-line button { font-size: 11px; }
+  .topology-entry-line button { font-size: var(--size-aux); }
 }
 
 .cert-list-name { text-align: left; justify-self: start; max-width: 100%; padding: 0; }
 .cert-list-usage { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .cert-list-usage > button { flex: none; }
 .cert-list-dates { display: grid; gap: 2px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.data-table .cert-failure-reason { padding-block: 0; margin-block: 0; font-size: 11px; max-width: 100%; }
+.data-table .cert-failure-reason { padding-block: 0; margin-block: 0; font-size: var(--size-aux); max-width: 100%; }
 .data-table .cert-failure-reason small { display: none; }
 .cert-list-dates small { color: var(--muted); margin-inline-end: 3px; }
 .traffic-detail-overview { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
-.traffic-detail-overview h2 { font-size: 16px; margin: 0 0 4px; overflow-wrap: anywhere; }
+.traffic-detail-overview h2 { font-size: var(--size-title); margin: 0 0 4px; overflow-wrap: anywhere; }
 .traffic-detail-overview > div:last-child { display: grid; gap: 4px; }
-.traffic-detail-overview strong { font-size: 24px; font-variant-numeric: tabular-nums; }
+.traffic-detail-overview strong { font-size: var(--size-page); font-variant-numeric: tabular-nums; }
 
 /* Shared density rules for machines, services, domains and certificates. */
 .data-table table { width: 100%; table-layout: fixed; }
@@ -583,9 +583,12 @@
   .data-table tbody tr > :is(td:first-child, td:last-child) { grid-column: 1 / -1; }
   .data-table tbody .arco-table-td { display: block; border: 0; height: auto; padding: 0; width: auto; min-width: 0; }
   .data-table tbody .arco-table-td:has(.data-cell) .data-cell::before {
-    display: block; content: attr(data-label); color: var(--muted); font-size: 10px; line-height: 15px;
+    display: block; content: attr(data-label); color: var(--muted); font-size: var(--size-aux); line-height: 15px;
   }
   .data-table tbody :is(td:first-child, td:last-child) .data-cell::before { display: none; }
   .domain-filters .domain-filters-row > .segments { max-width: 100%; overflow-x: auto; }
   .domain-filters .domain-filters-row > .segments > button { flex: none; }
 }
+
+button.chart-legend-item { border: 0; background: transparent; color: inherit; cursor: pointer; }
+button.chart-legend-item[aria-pressed="false"] { text-decoration: line-through; color: var(--muted); }

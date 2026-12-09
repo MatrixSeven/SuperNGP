@@ -60,6 +60,8 @@ func openStore(dir string) (*sql.DB, error) {
 		CREATE INDEX IF NOT EXISTS revision_worker ON revisions(worker,id);
 		CREATE TABLE IF NOT EXISTS samples (worker TEXT NOT NULL, time INTEGER NOT NULL, body BLOB NOT NULL, PRIMARY KEY(worker,time));
 		CREATE INDEX IF NOT EXISTS samples_time ON samples(time);
+		CREATE TABLE IF NOT EXISTS blacklist_hit_samples (worker TEXT NOT NULL, time INTEGER NOT NULL, hits TEXT NOT NULL, PRIMARY KEY(worker,time));
+		CREATE INDEX IF NOT EXISTS blacklist_hit_samples_time ON blacklist_hit_samples(time);
 		CREATE INDEX IF NOT EXISTS auth_session ON auth(token_hash);
 		CREATE TABLE IF NOT EXISTS notices (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, created INTEGER NOT NULL, body BLOB NOT NULL);
 		CREATE INDEX IF NOT EXISTS notice_key ON notices(key,created);

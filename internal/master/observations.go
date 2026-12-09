@@ -15,15 +15,20 @@ import (
 )
 
 type logJob struct {
-	node   string
-	query  protocol.LogQuery
-	result chan protocol.LogResult
+	node     string
+	query    protocol.LogQuery
+	result   chan protocol.LogResult
+	queuedAt time.Time
 }
 
 func (s *Server) observationRoutes() {
 	s.route("GET /api/nodes/{id}/logs", true, s.requestLogs)
 	s.route("POST /api/nodes/{id}/logs/follow", true, s.requestLogs)
 	s.route("POST /api/nodes/{id}/logs/page", true, s.requestLogs)
+	s.route("POST /api/logs/query", true, s.logQuery)
+	s.route("POST /api/logs/export", true, s.startLogExport)
+	s.route("GET /api/logs/export/{id}", true, s.logExportStatus)
+	s.route("GET /api/logs/export/{id}/download", true, s.downloadLogExport)
 	s.route("GET /api/nodes/{id}/metrics", true, s.nodeMetrics)
 	s.conditionalRoute("GET /api/metrics/series", s.metricsSeries)
 	s.conditionalRoute("GET /api/reports", s.reports)
@@ -79,26 +84,29 @@ func (s *Server) requestLogs(_ http.ResponseWriter, r *http.Request) (any, error
 			return nil, problem(400, "日志起始时间无效")
 		}
 	}
-	if query.Page {
-		if query.Limit > protocol.MaxLogPageEntries {
-			return nil, problem(400, "按页查询每页最多 100 条")
-		}
-		query.Preset = q.Get("preset")
-		query.CurrentFile = q.Get("scope") == "current"
-		if !slices.Contains([]string{"", "errors", "5xx", "slow"}, query.Preset) || query.Preset != "" && query.Kind != "access" {
-			return nil, problem(400, "日志筛选方式无效")
-		}
-		if v := q.Get("until"); v != "" {
-			query.Until, err = time.Parse(time.RFC3339Nano, v)
-			if err != nil || !query.Until.After(query.Since) {
-				return nil, problem(400, "日志结束时间无效")
+	if query.Page && query.Limit > protocol.MaxLogPageEntries {
+		return nil, problem(400, "按页查询每页最多 100 条")
+	}
+	query.Preset = q.Get("preset")
+	query.CurrentFile = query.Page && q.Get("scope") == "current"
+	if v := q.Get("status"); v != "" {
+		if v == "5xx" {
+			query.Preset = "5xx"
+		} else {
+			query.Status, err = strconv.Atoi(v)
+			if err != nil || query.Status < 100 || query.Status > 599 {
+				return nil, problem(400, "状态码无效")
 			}
+			query.Preset = ""
 		}
 	}
-	if v := q.Get("status"); v != "" {
-		query.Status, err = strconv.Atoi(v)
-		if err != nil || query.Status < 100 || query.Status > 599 {
-			return nil, problem(400, "状态码无效")
+	if !slices.Contains([]string{"", "errors", "5xx", "slow"}, query.Preset) || query.Preset != "" && query.Kind != "access" {
+		return nil, problem(400, "日志筛选方式无效")
+	}
+	if v := q.Get("until"); v != "" {
+		query.Until, err = time.Parse(time.RFC3339Nano, v)
+		if err != nil || !query.Until.After(query.Since) {
+			return nil, problem(400, "日志结束时间无效")
 		}
 	}
 	if q.Get("detail") == "traffic" {
@@ -114,19 +122,30 @@ func (s *Server) requestLogs(_ http.ResponseWriter, r *http.Request) (any, error
 		}
 		query.Traffic = true
 	}
-	job := &logJob{node, query, make(chan protocol.LogResult, 1)}
+	result, err := s.queryNodeLogs(r.Context(), node, query)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case query.Traffic:
+		return result.Traffic, nil
+	case query.Page || query.Follow:
+		result.ID = ""
+		return result, nil
+	default:
+		return result.Entries, nil
+	}
+}
+
+func (s *Server) queryNodeLogs(ctx context.Context, node string, query protocol.LogQuery) (protocol.LogResult, error) {
+	if ctx.Err() != nil {
+		return protocol.LogResult{}, problem(408, "日志请求已取消")
+	}
+	job := &logJob{node: node, query: query, result: make(chan protocol.LogResult, 1), queuedAt: time.Now()}
 	s.logMu.Lock()
 	if len(s.logs) >= 128 {
 		s.logMu.Unlock()
-		return nil, problem(429, "请等待正在查询的日志")
-	}
-	if query.Page {
-		for _, pending := range s.logs {
-			if pending.node == node && pending.query.Page {
-				s.logMu.Unlock()
-				return nil, problem(429, "这台机器正在查询日志，请稍后再试")
-			}
-		}
+		return protocol.LogResult{}, problem(429, "请等待正在查询的日志")
 	}
 	s.logs[query.ID] = job
 	s.logMu.Unlock()
@@ -137,62 +156,61 @@ func (s *Server) requestLogs(_ http.ResponseWriter, r *http.Request) (any, error
 	select {
 	case result := <-job.result:
 		if result.Error != "" {
-			return nil, problem(502, "Worker 读取失败：%s", result.Error)
+			return protocol.LogResult{}, problem(502, "机器读取日志失败：%s", result.Error)
 		}
 		if query.Traffic {
 			if result.Traffic == nil {
-				return nil, problem(502, "Worker 未返回响应流量明细")
+				return protocol.LogResult{}, problem(502, "机器未返回响应流量明细")
 			}
-			return result.Traffic, nil
-		}
-		entries := result.Entries
-		if entries == nil {
-			entries = []protocol.LogEntry{}
-		}
-		if query.Kind == "access" && len(entries) <= query.Limit {
-			s.geoIP.locate(entries)
-		}
-		if query.Page {
-			if len(entries) > query.Limit || len(result.Cursor) > protocol.MaxLogCursor || len(result.PageStart) > protocol.MaxLogCursor ||
-				result.More != (result.Cursor != "") || result.More && result.Cursor == query.Cursor || query.Cursor == "" && result.PageStart == "" {
-				return nil, problem(502, "机器未返回有效的日志分页结果")
-			}
-			result.ID, result.Entries = "", entries
 			return result, nil
 		}
-		if query.Follow {
-			if len(entries) > query.Limit || len(result.Cursor) > protocol.MaxLogCursor || (query.Cursor == "" && result.Cursor == "") {
-				return nil, problem(502, "Worker 未返回有效的增量日志结果")
+		if result.Entries == nil {
+			result.Entries = []protocol.LogEntry{}
+		}
+		if query.Page {
+			if len(result.Entries) > query.Limit || len(result.Cursor) > protocol.MaxLogCursor || len(result.PageStart) > protocol.MaxLogCursor ||
+				result.More != (result.Cursor != "") || result.More && result.Cursor == query.Cursor || query.Cursor == "" && result.PageStart == "" {
+				return protocol.LogResult{}, problem(502, "机器未返回有效的日志分页结果")
 			}
-			return struct {
-				Entries []protocol.LogEntry `json:"entries"`
-				Cursor  string              `json:"cursor,omitempty"`
-				More    bool                `json:"more,omitempty"`
-				Gap     bool                `json:"gap,omitempty"`
-			}{entries, result.Cursor, result.More, result.Gap}, nil
+		} else if query.Follow {
+			if len(result.Entries) > query.Limit || len(result.Cursor) > protocol.MaxLogCursor || query.Cursor == "" && result.Cursor == "" {
+				return protocol.LogResult{}, problem(502, "机器未返回有效的增量日志结果")
+			}
+		} else if len(result.Entries) > query.Limit {
+			result.Entries = result.Entries[:query.Limit]
 		}
-		if len(entries) > query.Limit {
-			entries = entries[:query.Limit]
+		if query.Kind == "access" {
+			s.geoIP.locate(result.Entries)
 		}
-		return entries, nil
+		slices.SortStableFunc(result.Entries, func(a, b protocol.LogEntry) int {
+			if query.Follow {
+				return a.Time.Compare(b.Time)
+			}
+			return b.Time.Compare(a.Time)
+		})
+		return result, nil
 	case <-timer.C:
-		return nil, problem(504, "等待 Worker 日志超时")
-	case <-r.Context().Done():
-		return nil, problem(408, "日志请求已取消")
+		return protocol.LogResult{}, problem(504, "等待机器返回日志超时")
+	case <-ctx.Done():
+		return protocol.LogResult{}, problem(408, "日志请求已取消")
 	case <-s.ctx.Done():
-		return nil, problem(503, "Master 正在关闭")
+		return protocol.LogResult{}, problem(503, "Master 正在关闭")
 	}
 }
 func (s *Server) nextLog(node string, readingPage bool) *protocol.LogQuery {
 	s.logMu.Lock()
 	defer s.logMu.Unlock()
+	var next *logJob
 	for _, job := range s.logs {
-		if job.node == node && !(readingPage && job.query.Page) {
-			q := job.query
-			return &q
+		if job.node == node && !(readingPage && job.query.Page) && (next == nil || job.queuedAt.Before(next.queuedAt)) {
+			next = job
 		}
 	}
-	return nil
+	if next == nil {
+		return nil
+	}
+	q := next.query
+	return &q
 }
 func (s *Server) finishLog(node string, result protocol.LogResult) {
 	s.logMu.Lock()
@@ -299,10 +317,28 @@ func (s *Server) metricsSeries(_ http.ResponseWriter, r *http.Request) (any, err
 	if group == "" {
 		group = "cluster"
 	}
-	if group != "cluster" && group != "node" && group != "machine" && group != "service" {
+	if group != "cluster" && group != "node" && group != "machine" && group != "service" && group != "host" {
 		return nil, problem(400, "分组无效")
 	}
 	targetID := r.URL.Query().Get("id")
+	host := strings.ToLower(r.URL.Query().Get("host"))
+	var configuredHosts map[string]bool
+	if group == "host" {
+		if targetID == "" || host == "" {
+			return nil, problem(400, "域名趋势需要服务和域名")
+		}
+		site, err := load[protocol.Site](s.db, "site", targetID)
+		if err != nil {
+			return nil, err
+		}
+		configuredHosts = make(map[string]bool, len(site.Domains))
+		for _, domain := range site.Domains {
+			configuredHosts[strings.ToLower(domain)] = true
+		}
+		if !configuredHosts[host] {
+			return []seriesPoint{}, nil
+		}
+	}
 
 	allowedWorkers := map[string]bool{}
 	if group == "node" && targetID != "" {
@@ -374,7 +410,15 @@ func (s *Server) metricsSeries(_ http.ResponseWriter, r *http.Request) (any, err
 		if ts > a.t {
 			a.t = ts
 		}
-		if group == "service" {
+		if group == "host" {
+			for _, observed := range m.Hosts {
+				if observed.SiteID == targetID && protocol.ConfiguredHost(configuredHosts, observed.Host) == host {
+					a.requests += observed.Requests
+					a.e4 += observed.Errors4xx
+					a.e5 += observed.Errors5xx
+				}
+			}
+		} else if group == "service" {
 			for _, sm := range m.Sites {
 				if targetID != "" && sm.SiteID != targetID {
 					continue

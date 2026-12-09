@@ -7,14 +7,57 @@ const aliases: Record<string, { page: string; tab?: string }> = {
   releases: { page: 'nodes', tab: 'releases' },
   'ssl-monitors': { page: 'certificates', tab: 'monitors' },
   settings: { page: 'alerts' },
+  blocklist: { page: 'security', tab: 'blacklist' },
+  geoip: { page: 'alerts', tab: 'settings' },
+  system: { page: 'alerts', tab: 'settings' },
 }
 
 function read(hash: string) {
   const [id, query] = hash.slice(1).split('?', 2)
   const params = new URLSearchParams(query)
   const alias = aliases[id]
-  if (alias?.tab && !params.has('tab')) params.set('tab', alias.tab)
-  return { page: alias?.page || id || 'overview', params }
+  let page = alias?.page || id || 'overview'
+  if (alias?.tab) params.set('tab', alias.tab)
+  if (id === 'geoip') params.set('section', 'logs')
+  const tab = params.get('tab')
+  if (page === 'services') {
+    if (tab === 'access') { page = 'security'; params.set('tab', 'policies') }
+    else if (tab === 'publish') page = 'nodes'
+    else if (tab === 'domains' || tab === 'upstreams') { page = tab; params.delete('tab') }
+    else if (tab === 'sites') params.delete('tab')
+  }
+  if (page === 'overview/service' || (page === 'services' && params.has('site'))) {
+    const site = params.get('site') || ''
+    const detail = params.get('serviceTab')
+    page = params.has('host') ? 'domains/detail' : 'services/detail'
+    if (page === 'services/detail') {
+      params.set('id', site)
+      params.delete('site')
+      if (detail === 'edit') params.set('edit', '1')
+      if (detail) params.set('tab', detail === 'edit' ? 'routing' : detail === 'routes' ? 'security' : detail)
+    }
+    params.delete('serviceTab')
+    if (!params.has('from')) params.set('from', id === 'overview/service' ? '#overview' : '#services')
+  }
+  if ((page === 'nodes' && params.has('focus')) || page === 'overview/node') {
+    const node = params.get(page === 'overview/node' ? 'node' : 'focus') || ''
+    params.set('id', node)
+    if (params.has('nodeTab')) params.set('tab', params.get('nodeTab')!)
+    else params.delete('tab')
+    if (!params.has('from')) params.set('from', page === 'overview/node' ? '#overview' : '#nodes')
+    page = 'nodes/detail'
+    params.delete('focus')
+    params.delete('node')
+    params.delete('nodeTab')
+  }
+  return { page, params }
+}
+
+export function normalizeRoute() {
+  if (!location.hash) return
+  const { page, params } = read(location.hash)
+  const canonical = routeURL(page, params)
+  if (canonical !== location.hash) history.replaceState(history.state, '', canonical)
 }
 
 export function routeURL(page: string, params?: Params | URLSearchParams) {

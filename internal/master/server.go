@@ -33,25 +33,28 @@ type Options struct {
 	UI           http.Handler
 }
 type Server struct {
-	wechat       *wechatLogin
-	db           *sql.DB
-	opts         Options
-	mux          *http.ServeMux
-	ctx          context.Context
-	cancel       context.CancelFunc
-	wg           sync.WaitGroup
-	loginMu      sync.Mutex
-	attempts     map[string]attempt
-	logMu        sync.Mutex
-	logs         map[string]*logJob
-	nodeMu       sync.Mutex
-	watch        map[string]chan struct{}
-	dnsMu        sync.Mutex
-	issueMu      sync.Mutex
-	issuing      map[string]bool
-	deliveryWake chan struct{}
-	deltas       releaseDeltaCache
-	geoIP        geoIPStore
+	wechat             *wechatLogin
+	db                 *sql.DB
+	opts               Options
+	mux                *http.ServeMux
+	ctx                context.Context
+	cancel             context.CancelFunc
+	wg                 sync.WaitGroup
+	loginMu            sync.Mutex
+	attempts           map[string]attempt
+	logMu              sync.Mutex
+	logs               map[string]*logJob
+	logExports         map[string]*logExport
+	nodeMu             sync.Mutex
+	watch              map[string]chan struct{}
+	dnsMu              sync.Mutex
+	issueMu            sync.Mutex
+	issuing            map[string]bool
+	deliveryWake       chan struct{}
+	maintenanceStarted time.Time
+	deltas             releaseDeltaCache
+	geoIP              geoIPStore
+	consoleIP          consoleIPStore
 }
 type attempt struct {
 	count int
@@ -97,6 +100,11 @@ func New(opts Options) (*Server, error) {
 		return nil, err
 	}
 	if err := s.beginRestore(opts.RestoreID); err != nil {
+		cancel()
+		db.Close()
+		return nil, err
+	}
+	if err := s.loadConsoleIP(); err != nil {
 		cancel()
 		db.Close()
 		return nil, err
@@ -166,11 +174,13 @@ func (s *Server) routes() {
 		return map[string]string{"status": "ready"}, nil
 	})
 	s.route("POST /api/login", false, s.login)
+	s.consoleIPRoutes()
 	s.route("POST /api/logout", true, s.logout)
 	s.route("GET /api/session", true, func(http.ResponseWriter, *http.Request) (any, error) {
 		a, e := load[administrator](s.db, "system", "admin")
 		return map[string]any{"username": a.Username, "version": s.opts.Version}, e
 	})
+	s.accountRoutes()
 	s.nodeRoutes()
 	s.configRoutes()
 	s.observationRoutes()
@@ -190,6 +200,10 @@ func (s *Server) route(pattern string, admin bool, fn handler) {
 	s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if (admin || pattern == "POST /api/login") && !s.consoleIP.allowed(r) {
+			send(w, 403, map[string]string{"error": "当前 IP 不在控制台白名单内"})
+			return
+		}
 		if r.Method != "GET" && r.Method != "HEAD" {
 			if origin := r.Header.Get("Origin"); origin != "" {
 				want := s.baseURL(r)

@@ -33,11 +33,13 @@ func settings(db queryer) (notificationSettings, error) {
 }
 
 type alertEvent struct {
-	ID      string    `json:"id"`
-	Type    string    `json:"type"`
-	Title   string    `json:"title"`
-	Message string    `json:"message"`
-	Time    time.Time `json:"time"`
+	ID         string    `json:"id"`
+	Type       string    `json:"type"`
+	Title      string    `json:"title"`
+	Message    string    `json:"message"`
+	Time       time.Time `json:"time"`
+	Resource   string    `json:"resource,omitempty"`
+	ResourceID string    `json:"resourceId,omitempty"`
 }
 
 type deliveryReceipt struct {
@@ -131,6 +133,19 @@ func (s *Server) testNotification(_ http.ResponseWriter, r *http.Request) (any, 
 }
 func (s *Server) notice(key, kind, title, message string) {
 	event := alertEvent{ID: id(), Type: kind, Title: title, Message: message, Time: time.Now().UTC()}
+	switch parts := strings.SplitN(key, ":", 4); parts[0] {
+	case "offline", "deploy", "tls", "public-tls", "expiry":
+		if len(parts) > 1 {
+			event.Resource, event.ResourceID = "certificate", parts[1]
+			if parts[0] == "offline" || parts[0] == "deploy" {
+				event.Resource = "node"
+			}
+		}
+	case "cert":
+		if len(parts) > 2 && parts[1] == "issue" {
+			event.Resource, event.ResourceID = "certificate", parts[2]
+		}
+	}
 	err := transaction(s.db, func(tx *sql.Tx) error {
 		var last int64
 		e := tx.QueryRow("SELECT created FROM notices WHERE key=? ORDER BY id DESC LIMIT 1", key).Scan(&last)

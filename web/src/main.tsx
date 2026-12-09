@@ -2,6 +2,7 @@ import ReactDOM from 'react-dom/client'
 import { ConfigProvider } from '@arco-design/web-react'
 import zhCN from '@arco-design/web-react/es/locale/zh-CN'
 import '@arco-design/web-react/es/Table/style/css.js'
+import "@arco-design/web-react/es/Skeleton/style/css.js"
 import '@arco-design/web-react/es/Drawer/style/css.js'
 import '@arco-design/web-react/es/Modal/style/css.js'
 import '@arco-design/web-react/es/Message/style/css.js'

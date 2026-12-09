@@ -37,7 +37,7 @@ type blacklistGuards struct {
 
 func renderBlacklist(b *strings.Builder, rules []protocol.BlockedSource, exempt []string) (blacklistGuards, error) {
 	type groupKey struct{ siteID, domain string }
-	groups := make(map[groupKey][]string)
+	groups := make(map[groupKey]map[string]string)
 	var order []groupKey
 	ids := make(map[string]bool)
 	for _, rule := range rules {
@@ -53,10 +53,14 @@ func renderBlacklist(b *strings.Builder, rules []protocol.BlockedSource, exempt 
 		}
 		ids[rule.ID] = true
 		key := groupKey{rule.SiteID, rule.Domain}
-		if _, exists := groups[key]; !exists {
+		if groups[key] == nil {
 			order = append(order, key)
+			groups[key] = make(map[string]string)
 		}
-		groups[key] = append(groups[key], prefix.String())
+		address := prefix.String()
+		if existing := groups[key][address]; existing == "" || rule.ID < existing {
+			groups[key][address] = rule.ID
+		}
 	}
 	for _, domain := range exempt {
 		if !validDomain(domain) || strings.HasPrefix(domain, "*.") {
@@ -69,11 +73,14 @@ func renderBlacklist(b *strings.Builder, rules []protocol.BlockedSource, exempt 
 			continue
 		}
 		blocked := fmt.Sprintf("$ngp_blacklist_ip_%d", i)
-		addresses := groups[key]
+		addresses := make([]string, 0, len(groups[key]))
+		for address := range groups[key] {
+			addresses = append(addresses, address)
+		}
 		slices.Sort(addresses)
 		fmt.Fprintf(b, "  geo %s {\n    default 0;\n", blocked)
-		for _, address := range slices.Compact(addresses) {
-			fmt.Fprintf(b, "    %s 1;\n", address)
+		for _, address := range addresses {
+			fmt.Fprintf(b, "    %s r_%s;\n", address, groups[key][address])
 		}
 		b.WriteString("  }\n")
 		if key.domain == "" {

@@ -26,6 +26,8 @@ interface Event {
   title: string
   message: string
   time: string
+  resource?: 'certificate' | 'node'
+  resourceId?: string
 }
 interface Delivery {
   id: string
@@ -71,6 +73,7 @@ function Editor({ current, close, saved }: { current: Settings; close: () => voi
     [webhook, setWebhook] = useState(''),
     [removeBark, setRemoveBark] = useState(false),
     [removeWebhook, setRemoveWebhook] = useState(false)
+  const [showEndpoints, setShowEndpoints] = useState(false)
   const changes = {
     enabled,
     ...(removeBark || bark ? { barkUrl: removeBark ? '' : bark } : {}),
@@ -84,12 +87,15 @@ function Editor({ current, close, saved }: { current: Settings; close: () => voi
         await request('/notifications', 'PUT', changes)
         saved()
         close()
+        Message.success('通知渠道已更新，新告警立即使用当前配置')
       }}
     >
       <label className="check">
         <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
         启用告警通知
       </label>
+      <label className="check"><input type="checkbox" checked={showEndpoints}
+        onChange={(event) => setShowEndpoints(event.target.checked)} /> 显示输入的推送地址</label>
       <Field
         label="Bark 推送地址"
         hint={
@@ -97,7 +103,7 @@ function Editor({ current, close, saved }: { current: Settings; close: () => voi
         }
       >
         <input
-          type="password"
+          type={showEndpoints ? 'text' : 'password'}
           autoComplete="new-password"
           disabled={removeBark}
           value={bark}
@@ -123,7 +129,7 @@ function Editor({ current, close, saved }: { current: Settings; close: () => voi
         }
       >
         <input
-          type="password"
+          type={showEndpoints ? 'text' : 'password'}
           autoComplete="new-password"
           disabled={removeWebhook}
           value={webhook}
@@ -145,14 +151,15 @@ function Editor({ current, close, saved }: { current: Settings; close: () => voi
 }
 import { useHashRoute } from './router'
 
-export default function SettingsPage() {
+export default function SettingsPage({ embedded = false }: { embedded?: boolean }) {
   const [retry, setRetry] = useState<Delivery>(),
     [edit, setEdit] = useState(false),
     [testing, setTesting] = useState(''),
-    [testError, setTestError] = useState('')
+    [testError, setTestError] = useState(''),
+    [retryAll, setRetryAll] = useState(false)
   const { params, setParams } = useHashRoute()
-  const tab = params.get('tab') === 'deliveries' ? 'deliveries' : 'events'
-  const { data, error, loading, reload } = useResource(
+  const tab = params.get('alertTab') === 'deliveries' || params.get('tab') === 'deliveries' ? 'deliveries' : 'events'
+  const { data, error, loading, reload, updatedAt } = useResource(
     async (s) => {
       const [settings, events, deliveries] = await Promise.all([
         request<Settings>('/notifications', 'GET', undefined, s),
@@ -176,7 +183,7 @@ export default function SettingsPage() {
       setTestError(message(e))
     } finally {
       setTesting('')
-      setParams({ tab: 'deliveries' })
+      setParams({ alertTab: 'deliveries' })
       reload()
     }
   }
@@ -185,16 +192,13 @@ export default function SettingsPage() {
   )
   return (
     <>
-      <Heading
-        title="告警中心"
+      {!embedded && <Heading
+        title="告警与通知"
         description="配置 Bark 与通用 Webhook 通知渠道，测试接收端并追踪每次告警投递状态。"
       >
-        <a className="link-button" href="#system">
-          数据保留与系统设置 →
-        </a>
         <Refresh click={reload} loading={loading} />
-      </Heading>
-      <ErrorBox error={testError || error} />
+      </Heading>}
+      <ErrorBox error={testError || error} updatedAt={testError ? undefined : updatedAt} retry={reload} />
       <Panel
         title="Webhook 与 Bark 通知"
         tools={
@@ -231,25 +235,31 @@ export default function SettingsPage() {
       <Panel
         title="告警记录"
         tools={
-          <Segments
+          <><Segments
             value={tab}
-            onChange={(tab) => setParams({ tab })}
+            onChange={(alertTab) => setParams({ alertTab, ...(params.get('tab') === 'deliveries' ? { tab: 'alerts' } : {}) })}
             items={[
               ['events', '事件'],
               ['deliveries', '渠道投递'],
             ]}
           />
+          {tab === 'deliveries' && <Button disabled={!data?.deliveries.some((row) => row.canRetry)}
+            onClick={() => setRetryAll(true)}>全部重试</Button>}</>
         }
         flush
       >
         {tab === 'events' ? (
           <Grid
             rows={data?.events}
+            loading={loading}
             rowKey={(r) => r.id}
             empty="暂无告警事件"
             columns={[
               { title: '时间', cell: (r) => time(r.time) },
-              { title: '事件', cell: (r) => r.title },
+              { title: '事件', cell: (r) => r.resourceId && r.resource ? <a className="link-button"
+                href={(r.resource === 'node' ? '#nodes/detail?id=' : '#certificates?id=') + ident(r.resourceId)}>
+                {r.title}
+              </a> : r.title },
               { title: '类型', cell: (r) => <Chip>{r.type}</Chip> },
               { title: '内容', cell: (r) => r.message },
             ]}
@@ -257,6 +267,7 @@ export default function SettingsPage() {
         ) : (
           <Grid
             rows={data?.deliveries}
+            loading={loading}
             rowKey={(r) => r.id}
             empty="暂无投递记录"
             columns={[
@@ -283,6 +294,16 @@ export default function SettingsPage() {
           />
         )}
       </Panel>
+      {retryAll && <FormDialog title="重试失败的告警投递" close={() => setRetryAll(false)} ok="确认重试" submit={async () => {
+        let queued = 0
+        let failed = 0
+        for (const row of data?.deliveries.filter((item) => item.canRetry) || []) {
+          try { await request('/deliveries/' + ident(row.id) + '/retry', 'POST', {}); queued++ } catch { failed++ }
+        }
+        setRetryAll(false); reload()
+        if (failed) setTestError(queued + ' 条已排队，' + failed + ' 条无法重试，请刷新投递记录')
+        else Message.success(queued + ' 条已加入投递队列')
+      }}><p>将当前所有可重试的失败通知加入投递队列。</p></FormDialog>}
       {retry && (
         <FormDialog
           title="重新投递告警"

@@ -1,12 +1,12 @@
 import { useEffect, useId, useMemo, useState } from 'react'
 import type { KeyboardEvent } from 'react'
-import { Button, Modal } from '@arco-design/web-react'
+import { Button, Modal, Steps } from '@arco-design/web-react'
 import hljs from 'highlight.js/lib/core'
 import bash from 'highlight.js/lib/languages/bash'
 import powershell from 'highlight.js/lib/languages/powershell'
-import { ident, request } from './api'
+import { ident, message, request } from './api'
 import type { Join, NodeRow } from './models'
-import { KVCode, Segments } from './ui'
+import { ErrorBox, KVCode, Segments } from './ui'
 
 hljs.registerLanguage('bash', bash)
 hljs.registerLanguage('powershell', powershell)
@@ -39,10 +39,12 @@ export function JoinCommands({
   info,
   close,
   defaultOS,
+  regenerate,
 }: {
   info: Join
   close: () => void
   defaultOS?: string
+  regenerate?: () => Promise<void>
 }) {
   const [os, setOS] = useState<Platform>(defaultOS === 'windows' ? 'windows' : 'linux')
   const rejoin = os === 'linux' ? info.linux_rejoin_command : info.windows_rejoin_command
@@ -52,25 +54,54 @@ export function JoinCommands({
   const [selected, setSelected] = useState<Mode>()
   const [format, setFormat] = useState<'quick' | 'script'>('quick')
   const [liveNode, setLiveNode] = useState<NodeRow>()
+  const [elapsed, setElapsed] = useState(0)
+  const [expiresAt, setExpiresAt] = useState(0)
+  const [now, setNow] = useState(Date.now())
+  const [pollError, setPollError] = useState('')
+  const [generation, setGeneration] = useState(0)
+  const [regenerating, setRegenerating] = useState(false)
+  const expiresIn = expiresAt ? Math.max(0, Math.ceil((expiresAt - now) / 1000)) : undefined
   useEffect(() => {
+    const started = Date.now()
     const controller = new AbortController()
     let timer: number | undefined
+    setLiveNode(undefined)
+    setElapsed(0)
+    setExpiresAt(0)
+    const clock = window.setInterval(() => {
+      const stamp = Date.now()
+      setNow(stamp)
+      setElapsed(Math.floor((stamp - started) / 1000))
+    }, 1000)
     async function poll() {
       try {
-        const found = await request<NodeRow>('/nodes/' + ident(info.id), 'GET', undefined, controller.signal)
-        setLiveNode(found)
-        if (found.status === 'online') return
-      } catch {
-        // Ignore transient poll errors while waiting for join
+        const result = await request<{ node: NodeRow; online: boolean; expires: number }>('/nodes/' + ident(info.id) + '/join-status', 'GET', undefined, controller.signal)
+        if (controller.signal.aborted) return
+        setPollError('')
+        setExpiresAt(result.expires * 1000)
+        if (result.online) {
+          setLiveNode(result.node)
+          window.clearInterval(clock)
+          return
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) setPollError('查询接入状态失败 · ' + message(error))
       }
       if (!controller.signal.aborted) timer = window.setTimeout(poll, 3000)
     }
     void poll()
     return () => {
       controller.abort()
+      window.clearInterval(clock)
       window.clearTimeout(timer)
     }
-  }, [info.id])
+  }, [info, generation])
+  async function reissue() {
+    if (!regenerate) return
+    setRegenerating(true)
+    try { await regenerate() } catch (error) { setPollError(message(error)) }
+    finally { setRegenerating(false) }
+  }
   const commands: { mode: Mode; label: string; raw: string }[] = []
   if (rejoin) commands.push({ mode: 'rejoin', label: '原目录重新接入', raw: rejoin })
   if (!info.rejoinOnly) {
@@ -125,6 +156,11 @@ export function JoinCommands({
       style={{ width: 780, maxWidth: 'calc(100vw - 24px)' }}
     >
       <div className="join-command">
+        <Steps size="small" current={liveNode ? 3 : 2}>
+          <Steps.Step title="命名" />
+          <Steps.Step title="复制命令" />
+          <Steps.Step title={liveNode ? '已上线' : '等待上线'} status={liveNode ? 'finish' : 'wait'} />
+        </Steps>
         <div role="tablist" aria-label="目标操作系统" className="join-platforms">
           {platforms.map((p) => (
             <button
@@ -196,13 +232,19 @@ export function JoinCommands({
             </section>
           )}
           <p className="hint">
-            接入令牌仅可使用一次，有效期 {info.expiresInHours} 小时。在节点详情可查看最近心跳与运行版本。
+            接入令牌仅可使用一次，有效期 {info.expiresInHours} 小时。
+            {expiresIn !== undefined && !liveNode && (expiresIn > 0 ? ` 剩余 ${Math.ceil(expiresIn / 60)} 分钟。` : ' 令牌已过期。')}
           </p>
+          <ErrorBox error={pollError} />
+          <div className="actions">
+            {pollError && <Button size="mini" onClick={() => setGeneration((n) => n + 1)}>重新检查</Button>}
+            {expiresIn === 0 && regenerate && <Button type="primary" size="mini" loading={regenerating} onClick={() => void reissue()}>重新生成</Button>}
+          </div>
           <div className={'join-live' + (liveNode?.status === 'online' ? ' online' : '')}>
             <span>
               {liveNode?.status === 'online'
                 ? `✓ ${liveNode.name} 已上线（${[liveNode.os, liveNode.arch].filter(Boolean).join('/') || '未知平台'}${liveNode.nginxVersion ? ' · Nginx ' + liveNode.nginxVersion : ''}）`
-                : '正在等待目标机器执行命令并回报首次心跳…'}
+                : `正在等待目标机器执行命令并回报首次心跳 · 已等待 ${elapsed} 秒`}
             </span>
             {liveNode?.status === 'online' && (
               <Button

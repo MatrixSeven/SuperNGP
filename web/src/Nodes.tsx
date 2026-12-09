@@ -1,10 +1,10 @@
 import { useState } from 'react'
-import { Button } from '@arco-design/web-react'
+import { Button, Message, Modal } from '@arco-design/web-react'
 import { IconPlus } from '@arco-design/web-react/icon'
-import { ago, fmt, ident, request, time, useResource } from './api'
-import { Chip, ErrorBox, Grid, Heading, LinkButton, MeterBar, Panel, Refresh, RowMenu, Segments } from './ui'
+import { ago, fmt, ident, message, request, time, useResource } from './api'
+import { Chip, ErrorBox, FormDialog, Grid, Heading, LinkButton, MeterBar, Panel, Refresh, RowMenu, Segments } from './ui'
 import { JoinCommands } from './JoinCommands'
-import { NodeSheet, type NodeTab as SheetTab } from './NodeSheet'
+import { NodeDetail, type NodeTab as DetailTab } from './NodeSheet'
 import { NodeForm, rejoinNode, RetirementDialog, type ExitMode } from './node-dialogs'
 import { NodeStatus, rev } from './node-ui'
 import Migrations from './Migrations'
@@ -14,45 +14,65 @@ import type { Join, NodeRow, Release, Site } from './models'
 import { freshMetrics } from './service-health'
 import { availableUpgrade, displayVersion, latestCompatible, matchesWorker, nodeRecovering, normalizeVersion } from './release-version'
 import { navigate, routeURL, useHashRoute } from './router'
+import PublishCenter from './PublishCenter'
+import { PublishDialog, usePublication } from './Publishing'
 
-type NodeTab = 'list' | 'migrations' | 'releases'
-type StatusFilter = 'all' | 'online' | 'offline' | 'pending' | 'error'
+type NodeTab = 'list' | 'migrations' | 'releases' | 'publish'
+type StatusFilter = 'all' | 'online' | 'offline' | 'pending' | 'error' | 'waiting'
 
 export default function Nodes() {
-  const { params, setParams } = useHashRoute()
-  const tab = (['migrations', 'releases'].includes(params.get('tab') || '') ? params.get('tab') : 'list') as NodeTab
+  const { page, params, setParams } = useHashRoute()
+  const detail = page === 'nodes/detail'
+  const tab = (detail ? 'list' : ['migrations', 'releases', 'publish'].includes(params.get('tab') || '') ? params.get('tab') : 'list') as NodeTab
   const scope = params.get('scope') === 'retired' ? 'retired' : 'active'
   const statusFilter = (params.get('status') || 'all') as StatusFilter
   const search = params.get('q') || ''
-  const focus = params.get('focus') || ''
+  const focus = detail ? params.get('id') || '' : ''
   const [upgrading, setUpgrading] = useState('')
-  const [bulkUpgrade, setBulkUpgrade] = useState(false)
+  const [bulkUpgrade, setBulkUpgrade] = useState<'all' | 'selected'>()
+  const [selected, setSelected] = useState<string[]>([])
+  const [batchDetach, setBatchDetach] = useState(false)
   const [edit, setEdit] = useState<NodeRow | null>()
   const [retiring, setRetiring] = useState<{ node: NodeRow; mode: ExitMode }>()
   const [info, setInfo] = useState<Join>()
   const [joining, setJoining] = useState('')
+  const [publish, setPublish] = useState<{ title: string; nodeIds: string[] }>()
+  const publication = usePublication(tab === 'publish' || selected.length > 0)
+  const publishable = publication.error ? [] : (publication.data || []).filter((plan) => plan.token)
 
   const siteCatalog = useResource((signal) => tab === 'list' ? request<Site[]>('/services?view=summary', 'GET', undefined, signal)
     : Promise.resolve(undefined), [tab])
   const catalog = useResource((signal) => tab === 'list' ? request<Release[]>('/releases', 'GET', undefined, signal)
     : Promise.resolve(undefined), [tab])
-  const { data, error, loading, reload: reloadLive } = useResource((signal) => tab === 'list'
+  const { data, error, loading, reload: reloadLive } = useResource((signal) => (tab === 'list' || tab === 'publish')
     ? request<NodeRow[]>('/nodes?view=summary', 'GET', undefined, signal) : Promise.resolve(undefined), [tab], tab === 'list' ? 7000 : 0)
-  const open = (node: NodeRow, nodeTab: SheetTab = 'overview', nodeAction?: 'reapply') =>
-    setParams({ focus: node.id, nodeTab, nodeAction })
-  const close = () => setParams({ focus: undefined, nodeTab: undefined, nodeAction: undefined })
-  async function join(node: NodeRow) {
+  const open = (node: NodeRow, nodeTab: DetailTab = 'overview', nodeAction?: 'reapply') =>
+    navigate('nodes/detail', { id: node.id, tab: nodeTab, nodeAction, from: location.hash })
+  const close = () => {
+    if (detail) navigate('nodes')
+    else setParams({ focus: undefined, nodeTab: undefined, nodeAction: undefined })
+  }
+  function join(node: NodeRow) {
     if (joining) return
-    setJoining(node.id)
-    try {
-      const commands = await rejoinNode(node)
-      if (commands) setInfo(commands)
-    } finally { setJoining('') }
+    Modal.confirm({
+      title: '重新生成接入命令',
+      content: '将使「' + node.name + '」尚未使用的接入令牌失效。使用新命令接入后会继续使用该机器身份。',
+      okText: '生成命令',
+      cancelText: '取消',
+      onOk: async () => {
+        setJoining(node.id)
+        try {
+          const commands = await rejoinNode(node)
+          if (commands) setInfo(commands)
+        } finally { setJoining('') }
+      },
+    })
   }
   const reload = () => {
     reloadLive()
     siteCatalog.reload()
     catalog.reload()
+    if (tab === 'publish') publication.reload()
   }
   const scopedNodes = (data || []).filter((n) => (scope === 'retired') === (n.status === 'retired'))
   const counts = {
@@ -60,7 +80,8 @@ export default function Nodes() {
     online: scopedNodes.filter((n) => n.status === 'online').length,
     offline: scopedNodes.filter((n) => n.status === 'offline').length,
     pending: scopedNodes.filter((n) => n.status === 'pending').length,
-    error: scopedNodes.filter((n) => !!n.applyError || n.desiredRevision !== n.appliedRevision).length,
+    waiting: scopedNodes.filter((n) => !n.applyError && n.desiredRevision !== n.appliedRevision).length,
+    error: scopedNodes.filter((n) => !!n.applyError).length,
   }
   const nodes = scopedNodes
     .filter((n) => {
@@ -68,7 +89,8 @@ export default function Nodes() {
       if (statusFilter === 'online') return n.status === 'online'
       if (statusFilter === 'offline') return n.status === 'offline'
       if (statusFilter === 'pending') return n.status === 'pending'
-      if (statusFilter === 'error') return !!n.applyError || n.desiredRevision !== n.appliedRevision
+      if (statusFilter === 'waiting') return !n.applyError && n.desiredRevision !== n.appliedRevision
+      if (statusFilter === 'error') return !!n.applyError
       return true
     })
     .filter((n) =>
@@ -77,19 +99,32 @@ export default function Nodes() {
       ),
     )
 
-  const upgradeTargets = newerUpgradeTargets(catalog.data || [], nodes)
+  const upgradeTargets = newerUpgradeTargets(catalog.data || [], data || [])
+  const chosen = nodes.filter((node) => selected.includes(node.id))
+  const chosenPublish = publishable.filter((plan) => chosen.some((node) => node.id === plan.nodeId))
+  const chosenUpgrade = newerUpgradeTargets(catalog.data || [], chosen)
+  const canDetach = chosen.length > 0 && chosen.every((node) => node.status !== 'retired' && !node.detachPending &&
+    !nodeRecovering(node) && node.capabilities?.includes('detach'))
+
   const upgradeNode = data?.find((n) => n.id === upgrading)
   const focused = data?.find((n) => n.id === focus)
+
+  if (detail) return <>
+    <ErrorBox error={error || siteCatalog.error} />
+    {focused ? <NodeDetail key={focused.id} node={focused} sites={siteCatalog.data || []} saved={reload} close={close}
+      initialAction={params.get('nodeAction') === 'reapply' ? 'reapply' : undefined} />
+      : <p className="note">{loading ? '正在读取机器…' : '未找到该机器。'}</p>}
+  </>
 
   return (
     <>
       <Heading
         title="机器管理"
-        description="统一管理受管节点接入、运行状态、跨节点服务迁移与机器版本升级。"
+
       >
         {tab === 'list' && <Refresh click={reload} loading={loading} />}
         {tab === 'list' && upgradeTargets.length > 0 && (
-          <Button onClick={() => setBulkUpgrade(true)}>一键升级落后机器 ({upgradeTargets.length})</Button>
+          <Button onClick={() => setBulkUpgrade('all')}>一键升级落后机器 ({upgradeTargets.length})</Button>
         )}
         {tab === 'list' && (
           <Button type="primary" icon={<IconPlus />} onClick={() => setEdit(null)}>
@@ -100,12 +135,14 @@ export default function Nodes() {
       <ErrorBox error={error || siteCatalog.error || catalog.error} />
       <div className="tabs-line">
         <Segments
+          tabs
           value={tab}
           onChange={(tab) => setParams({ tab, focus: undefined, nodeTab: undefined, nodeAction: undefined, q: undefined })}
           items={[
             ['list', '机器清单'],
             ['migrations', '机器迁移'],
             ['releases', '版本与升级'],
+            ['publish', '配置发布'],
           ]}
         />
       </div>
@@ -114,6 +151,11 @@ export default function Nodes() {
         <Migrations embedded />
       ) : tab === 'releases' ? (
         <Releases embedded />
+      ) : tab === 'publish' ? (
+        <PublishCenter nodes={data || []} publication={publication}
+          inspect={(id) => navigate('nodes/detail', { id, tab: 'publish', from: location.hash })}
+          publish={(nodeIds, title) => setPublish({ title, nodeIds })}
+          batch={() => setPublish({ title: '发布全部机器配置', nodeIds: publishable.map((plan) => plan.nodeId) })} />
       ) : (
         <Panel title="机器清单" flush>
           <div className="panel-toolbar">
@@ -125,7 +167,8 @@ export default function Nodes() {
                     ['online', `在线 ${counts.online}`],
                     ['offline', `离线 ${counts.offline}`],
                     ['pending', `待接入 ${counts.pending}`],
-                    ['error', `待同步/异常 ${counts.error}`],
+                    ['waiting', `待生效 ${counts.waiting}`],
+                    ['error', `失败 ${counts.error}`],
                   ] as const
                 ).map(([k, label]) => (
                   <button
@@ -159,10 +202,22 @@ export default function Nodes() {
               />
             </div>
           </div>
+            {chosen.length > 0 && scope === 'active' && <div className="panel-toolbar" role="group" aria-label="批量机器操作">
+              <span>已选 {chosen.length} 台机器</span>
+              <Button disabled={!chosenPublish.length} onClick={() => setPublish({
+                title: '发布所选机器配置', nodeIds: chosenPublish.map((plan) => plan.nodeId),
+              })}>批量发布</Button>
+              <Button disabled={!chosenUpgrade.length} onClick={() => setBulkUpgrade('selected')}>批量升级</Button>
+              <Button status="danger" disabled={!canDetach} onClick={() => setBatchDetach(true)}>批量解除管理</Button>
+              <LinkButton onClick={() => setSelected([])}>取消选择</LinkButton>
+            </div>}
             <Grid
               rows={nodes}
+              loading={loading}
               className="worker-inventory"
               rowKey={(n) => n.id}
+              rowSelection={scope === 'active' ? { type: 'checkbox', selectedRowKeys: chosen.map((node) => node.id),
+                onChange: (keys) => setSelected(keys.map(String)) } : undefined}
               empty="尚无匹配的机器"
               columns={[
                 {
@@ -177,7 +232,7 @@ export default function Nodes() {
                         <LinkButton onClick={() => open(n)}>{n.name}</LinkButton>
                         {n.version && <small className="hint mono" title={'接入程序 · ' + [n.os, n.arch].join('/')}>{displayVersion(n.version)}</small>}
                       </div>
-                      <div className="worker-line"><small className="subline mono" title={[n.hostname, n.address].filter(Boolean).join(' · ')}>{[n.hostname, n.address].filter(Boolean).join(' · ') || '—'}</small>
+                      <div className="worker-line"><small className="subline mono" title={[n.hostname, n.address, n.os, n.arch].filter(Boolean).join(' · ')}>{[n.hostname, n.address, [n.os, n.arch].filter(Boolean).join('/')].filter(Boolean).join(' · ') || '—'}</small>
                         {n.status !== 'retired' && !n.detachPending && (next && hasUpgradePlatform(n) && !upgradeActive(n)
                           ? <button type="button" className="link-button machine-upgrade-link" onClick={() => setUpgrading(n.id)}>
                               <Chip tone="blue">升级到 {displayVersion(next.version)}</Chip>
@@ -210,7 +265,7 @@ export default function Nodes() {
                   title: '承载服务', width: '10%',
                   cell: (n) => {
                     const sites = (siteCatalog.data || []).filter((site) => site.enabled && site.nodeIds?.includes(n.id))
-                    return <a className="link-button" href={routeURL('services', { tab: 'sites', worker: n.id, from: 'nodes' })}
+                    return <a className="link-button" href={routeURL('services', { worker: n.id, from: 'nodes' })}
                       title={sites.map((site) => site.name).join('、')}><Chip tone="blue">{sites.length} 个服务</Chip></a>
                   },
                 },
@@ -248,13 +303,10 @@ export default function Nodes() {
                     const remove = { label: '彻底移除…', danger: true, run: () => setRetiring({ node: n, mode: 'remove' }) }
                     const detach = { label: '解除管理…', danger: true, run: () => setRetiring({ node: n, mode: 'detach' }) }
                     return <div className="row-actions">
-                      {pending || offline ? <><Button type="text" size="mini" loading={joining === n.id} onClick={() => void join(n)}>
-                        {pending ? '接入命令' : '重新接入'}</Button>
-                        <LinkButton onClick={() => pending ? setEdit(n) : open(n)}>{pending ? '编辑' : '详情'}</LinkButton>
-                      </> : <>
-                        <Button size="mini" type={problem ? 'primary' : 'text'} disabled={recovering}
-                          onClick={() => open(n, 'publish')}>{problem ? '去发布' : '发布'}</Button>
-                        <a className="link-button" href={routeURL('logs', { node: n.id })}>日志</a>
+                      {pending || offline ? <LinkButton onClick={() => open(n)}>{pending ? '查看接入' : '查看详情'}</LinkButton> : <>
+                        {problem ? <Button size="mini" type="primary" disabled={recovering} onClick={() => open(n, 'publish')}>去发布</Button>
+                          : <LinkButton onClick={() => open(n)}>详情</LinkButton>}
+                        <a className="link-button" href={routeURL('nodes/detail', { id: n.id, tab: 'logs', from: location.hash })}>日志</a>
                       </>}
                       <RowMenu items={pending
                         ? [{ label: '查看详情', run: () => open(n) }, remove]
@@ -281,9 +333,24 @@ export default function Nodes() {
         />
       )}
       {retiring && <RetirementDialog {...retiring} close={() => setRetiring(undefined)} saved={() => { setRetiring(undefined); reload() }} />}
-      {info && <JoinCommands info={info} defaultOS={data?.find((node) => node.id === info.id)?.os} close={() => setInfo(undefined)} />}
-      {bulkUpgrade && <BatchRollout targets={upgradeTargets} preselect
-        close={() => setBulkUpgrade(false)} saved={reload} />}
+      {info && <JoinCommands info={info} defaultOS={data?.find((node) => node.id === info.id)?.os} close={() => setInfo(undefined)}
+        regenerate={async () => setInfo(await request('/nodes/' + ident(info.id) + '/rejoin', 'POST', {}))} />}
+      {bulkUpgrade && <BatchRollout targets={bulkUpgrade === 'all' ? upgradeTargets : chosenUpgrade} preselect
+        close={() => setBulkUpgrade(undefined)} saved={reload} />}
+      {batchDetach && <FormDialog title="批量解除管理" ok="确认解除管理" danger close={() => setBatchDetach(false)}
+        disabled={!canDetach} submit={async () => {
+          const results = await Promise.allSettled(chosen.map((node) => request('/nodes/' + ident(node.id) + '/detach', 'POST', {})))
+          reload()
+          const failed = results.flatMap((result, index) => result.status === 'rejected' ? [{ node: chosen[index], message: message(result.reason) }] : [])
+          setSelected(failed.map((row) => row.node.id))
+          if (results.length > failed.length) Message.success(`已向 ${results.length - failed.length} 台机器请求解除管理`)
+          if (failed.length) throw Error(failed.map((row) => row.node.name + ' · ' + row.message).join('；'))
+          setBatchDetach(false)
+        }}>
+        <p>将解除 {chosen.length} 台机器的管理关系。机器确认后清除接入凭据并停止同步，Nginx 继续运行当前配置。</p>
+        <p>{chosen.map((node) => node.name).join('、')}</p>
+        <p>离线机器恢复连接后执行。需要重新接入时，从退出记录重新生成命令。</p>
+      </FormDialog>}
       {upgradeNode && (
         <WorkerUpgradeDialog key={upgradeNode.id} node={upgradeNode} track={false} saved={reload}
           close={() => setUpgrading('')}
@@ -293,9 +360,7 @@ export default function Nodes() {
           }}
         />
       )}
-      {focused && <NodeSheet key={focused.id + (params.get('nodeAction') || '')} node={focused}
-        sites={siteCatalog.data || []} saved={reload} close={close}
-        initialAction={params.get('nodeAction') === 'reapply' ? 'reapply' : undefined} />}
+      {publish && <PublishDialog {...publish} close={() => setPublish(undefined)} saved={reload} />}
     </>
   )
 }

@@ -79,6 +79,7 @@ func (s *Server) releaseRoutes() {
 	s.route("DELETE /api/releases/{id}", true, s.deleteRelease)
 	s.route("POST /api/releases", true, s.uploadRelease)
 	s.route("POST /api/nodes/{id}/update", true, s.targetRelease)
+	s.conditionalRoute("GET /api/nodes/{id}/upgrades", s.nodeUpgradeHistory)
 	s.route("GET "+protocol.ReleasePath+"{id}", false, s.downloadRelease)
 }
 func (s *Server) uploadRelease(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -215,9 +216,23 @@ func (s *Server) targetRelease(_ http.ResponseWriter, r *http.Request) (any, err
 		if !slices.Contains(recentReleaseVersions(releases), normalizeVersion(rel.Version)) {
 			return problem(409, "请选择最近两个已发布的 Worker 版本")
 		}
+		started := time.Now().UTC()
+		if n.ReleaseID != "" {
+			n.settleUpgradeAtTarget()
+			if n.UpgradeStatus == "pending" || n.UpgradeStatus == protocol.UpgradeDownloading || n.UpgradeStatus == "staged" {
+				n.UpgradeStatus = "superseded"
+			}
+			if e = recordUpgradeHistory(tx, n, "", started); e != nil {
+				return e
+			}
+		}
 		n.ReleaseID, n.ExpectedVersion, n.UpgradeStatus, n.UpgradeError = rel.ID, rel.Version, "pending", ""
 		n.UpgradeTransfer = nil
 		n.UpgradeAttempt = id()
+		n.UpgradeStartedAt = &started
+		if e = recordUpgradeHistory(tx, n, n.Version, started); e != nil {
+			return e
+		}
 		result = n
 		return put(tx, "node", node, n)
 	})

@@ -1,12 +1,16 @@
-import { Alert, Button, Drawer, Dropdown, Empty, Menu, Message, Modal, Table } from '@arco-design/web-react'
+import { Alert, Button, Drawer, Dropdown, Empty, Menu, Message, Modal, Skeleton, Table } from '@arco-design/web-react'
 import type { TableProps } from '@arco-design/web-react'
 import { IconCopy, IconLaunch, IconMore, IconRefresh } from '@arco-design/web-react/icon'
-import { cloneElement, isValidElement, useId, useState } from 'react'
+import { cloneElement, isValidElement, useEffect, useId, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
-import { message } from './api'
+import { message, time } from './api'
 
-export function ErrorBox({ error }: { error?: string }) {
-  return error ? <Alert type="error" content={error} className="error" /> : null
+export function ErrorBox({ error, updatedAt, retry }: { error?: string; updatedAt?: number; retry?: () => void }) {
+  return error ? <Alert type={updatedAt ? 'warning' : 'error'} content={updatedAt
+    ? <div className="actions">
+        <span>更新失败 · 数据截至 {time(updatedAt)} · {error}</span>
+        {retry && <LinkButton onClick={retry}>重试</LinkButton>}
+      </div> : error} className="error" /> : null
 }
 export function Heading({
   title,
@@ -61,26 +65,70 @@ export function Segments<T extends string>({
   value,
   items,
   onChange,
+  tabs = false,
 }: {
   value: T
   items: readonly (readonly [T, string])[]
   onChange: (key: T) => void
+  tabs?: boolean
 }) {
   return (
-    <div className="segments">
-      {items.map(([key, text]) => (
+    <div className="segments" role={tabs ? 'tablist' : undefined}>
+      {items.map(([key, text], index) => (
         <button
           key={key}
           type="button"
-          aria-pressed={key === value}
+          role={tabs ? 'tab' : undefined}
+          aria-selected={tabs ? key === value : undefined}
+          aria-pressed={tabs ? undefined : key === value}
+          tabIndex={tabs && key !== value ? -1 : undefined}
           className={key === value ? 'selected' : ''}
           onClick={() => onChange(key)}
+          onKeyDown={tabs ? (event) => {
+            const offset = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0
+            if (!offset) return
+            event.preventDefault()
+            const next = (index + offset + items.length) % items.length
+            onChange(items[next][0])
+            event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus()
+          } : undefined}
         >
           {text}
         </button>
       ))}
     </div>
   )
+}
+
+export function FilterBar({ children, reset }: { children: ReactNode; reset?: () => void }) {
+  return <div className="filter-bar" data-filter-bar>
+    {children}
+    {reset && <Button className="push-right" onClick={reset}>重置</Button>}
+  </div>
+}
+
+export function TaskProgress({ steps, current, elapsed, waiting, error, retry }: {
+  steps: string[]
+  current: number
+  elapsed?: string
+  waiting?: string
+  error?: string
+  retry?: () => void
+}) {
+  return <div className="task-progress">
+    <ol className="task-steps">{steps.map((step, index) =>
+      <li key={step} aria-current={index === current ? 'step' : undefined}>
+        <Chip tone={index < current ? 'good' : index === current ? error ? 'bad' : 'blue' : 'neutral'}>
+          {index < current ? '✓ ' : ''}{step}
+        </Chip>
+      </li>)}</ol>
+    {(elapsed || waiting || retry) && <div className="actions">
+      {elapsed && <small className="hint">用时 {elapsed}</small>}
+      {waiting && <span>{waiting}</span>}
+      {retry && <LinkButton onClick={retry}>重新检查</LinkButton>}
+    </div>}
+    {error && <ErrorBox error={error} />}
+  </div>
 }
 
 export function RowMenu({ items }: {
@@ -133,10 +181,12 @@ export function Grid<T extends object>({
           render: (_v, row: T) => className?.endsWith('-inventory') ? <div className="data-cell" data-label={c.label || (typeof c.title === 'string' ? c.title : undefined)}>{c.cell(row)}</div> : c.cell(row),
         }))}
         data={rows || []}
-        loading={loading}
+        loading={!!loading && !!rows?.length}
         rowSelection={rowSelection}
         pagination={paginate && rows && rows.length > 15 ? { pageSize: 15, showTotal: true } : false}
-        noDataElement={<Empty description={empty} />}
+        noDataElement={loading
+          ? <div aria-busy="true" aria-label="正在加载"><Skeleton animation text={{ rows: 5 }} /></div>
+          : <Empty description={empty} />}
       />
     </div>
   )
@@ -193,7 +243,7 @@ export function Details({ items }: { items: [string, ReactNode][] }) {
 }
 export function Sheet({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
   return (
-    <Drawer title={title} visible width="min(740px, 100vw)" footer={null} onCancel={close} unmountOnExit>
+    <Drawer title={title} visible width="min(560px, 100vw)" footer={null} onCancel={close} maskClosable={false} unmountOnExit>
       {children}
     </Drawer>
   )
@@ -210,6 +260,8 @@ export function FormDialog({
   drawer = false,
   embedded = false,
   reset,
+  secondarySubmit,
+  secondaryOK = '仅保存草稿',
 }: {
   title: string
   close: () => void
@@ -222,26 +274,69 @@ export function FormDialog({
   drawer?: boolean
   embedded?: boolean
   reset?: () => void
+  secondarySubmit?: () => Promise<void>
+  secondaryOK?: string
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const dirty = useRef(false)
+  const closing = useRef<() => void>()
   const id = useId()
-  async function onSubmit(e: FormEvent) {
-    e.preventDefault()
+  async function save(action: () => Promise<void>) {
     if (busy || disabled) return
     setBusy(true)
     setError('')
     try {
-      await submit()
+      await action()
+      dirty.current = false
     } catch (e) {
       setError(message(e))
     } finally {
       setBusy(false)
     }
   }
-  const onCancel = () => {
-    if (!busy) close()
+  function onSubmit(e: FormEvent) {
+    e.preventDefault()
+    void save((e.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'secondary' && secondarySubmit ? secondarySubmit : submit)
   }
+  const onCancel = () => {
+    if (busy) return
+    if (!dirty.current) { close(); return }
+    Modal.confirm({
+      title: '放弃更改？',
+      content: '当前表单有未保存的更改。',
+      okText: '放弃更改',
+      cancelText: '继续编辑',
+      onOk: () => { dirty.current = false; close() },
+    })
+  }
+  closing.current = onCancel
+  useEffect(() => {
+    const openingHash = location.hash
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (dirty.current) event.preventDefault()
+    }
+    const onNavigate = (event: MouseEvent) => {
+      const link = (event.target as HTMLElement).closest<HTMLAnchorElement>('a[href^="#"]')
+      if (!dirty.current || !link || link.hash === location.hash || link.target === '_blank' ||
+        event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+      if (!window.confirm('当前表单有未保存的更改。放弃更改？')) event.preventDefault()
+      else dirty.current = false
+    }
+    const onBack = () => {
+      if (!dirty.current || location.hash === openingHash) return
+      history.replaceState(history.state, '', openingHash)
+      closing.current?.()
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    document.addEventListener('click', onNavigate, true)
+    window.addEventListener('popstate', onBack)
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload)
+      document.removeEventListener('click', onNavigate, true)
+      window.removeEventListener('popstate', onBack)
+    }
+  }, [])
   const footer = (
     <div className="actions end">
       {reset && (
@@ -251,21 +346,25 @@ export function FormDialog({
           onClick={() => {
             setError('')
             reset()
+            dirty.current = false
           }}
         >
           重置
         </Button>
       )}
-      <Button disabled={busy} onClick={close}>
+      <Button disabled={busy} onClick={onCancel}>
         取消
       </Button>
+      {secondarySubmit && (
+        <Button htmlType="submit" form={id} value="secondary" disabled={busy || disabled}>{secondaryOK}</Button>
+      )}
       <Button type="primary" status={danger ? 'danger' : undefined} htmlType="submit" form={id} loading={busy} disabled={disabled}>
         {ok}
       </Button>
     </div>
   )
   const form = (
-    <form id={id} onSubmit={onSubmit} className="form-stack">
+    <form id={id} onSubmit={onSubmit} onChange={() => { dirty.current = true }} className="form-stack">
       <ErrorBox error={error} />
       {children}
     </form>

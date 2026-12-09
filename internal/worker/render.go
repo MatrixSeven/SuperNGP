@@ -205,6 +205,9 @@ func routeBlock(b *strings.Builder, r protocol.Route, ups map[string]protocol.Up
 		location = "= " + location
 	}
 	fmt.Fprintf(b, "    location %s {\n      proxy_pass %s;\n      proxy_http_version 1.1;\n", location, target)
+	if r.UpstreamID != "" {
+		fmt.Fprintf(b, "      set $ngp_upstream_id '%s';\n", r.UpstreamID)
+	}
 	writeAccessRules(b, policy.access, "      ")
 	fmt.Fprintf(b, "      proxy_set_header Host %s;\n      proxy_set_header X-Real-IP $remote_addr;\n      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n      proxy_set_header X-Forwarded-Proto $scheme;\n", host)
 	if policy.hsts {
@@ -246,6 +249,18 @@ func Render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 	return render(s, revisionDir, port, instance, stub, localConfig{})
 }
 func render(s protocol.Snapshot, revisionDir string, port int, instance string, stub bool, local localConfig) (string, error) {
+	return renderConfig(s, revisionDir, port, instance, stub, local, "", nil)
+}
+
+// RenderServiceServers renders the same snapshot as the machine preview and
+// returns the server blocks generated for the selected service.
+func RenderServiceServers(s protocol.Snapshot, revisionDir string, port int, siteID string) (string, error) {
+	var servers strings.Builder
+	_, err := renderConfig(s, revisionDir, port, "preview", true, localConfig{}, siteID, &servers)
+	return servers.String(), err
+}
+
+func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance string, stub bool, local localConfig, siteID string, servers *strings.Builder) (string, error) {
 	if err := local.validate(); err != nil {
 		return "", err
 	}
@@ -300,14 +315,23 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 	}) {
 		peer = "$realip_remote_addr"
 	}
-	fmt.Fprintf(&b, `  log_format ngp escape=json
+	fmt.Fprintf(&b, `  map $host $ngp_blocked_by { default ""; }
+  map $host $ngp_upstream_id { default ""; }
+  log_format ngp escape=json
     '{"time":"$time_iso8601","kind":"access","siteId":"$ngp_site","host":"$host","method":"$request_method","path":"$ngp_request_path",'
     '"scheme":"$scheme","authority":"$http_host","client":"$remote_addr","peer":"%s","httpProtocol":"$server_protocol",'
-    '"requestId":"$request_id","status":$status,"upstream":"$upstream_addr","seconds":$request_time,"bytes":$bytes_sent,"revision":%d,'
+    '"requestId":"$request_id","status":$status,"blockedBy":"$ngp_blocked_by","upstreamId":"$ngp_upstream_id","upstream":"$upstream_addr","seconds":$request_time,"bytes":$bytes_sent,"revision":%d,'
     '"headers":{"User-Agent":"$http_user_agent","Referer":"$ngp_referer","Origin":"$http_origin","Content-Type":"$http_content_type",'
     '"CF-Connecting-IP":"$http_cf_connecting_ip","X-Forwarded-For":"$http_x_forwarded_for","X-Real-IP":"$http_x_real_ip","X-Forwarded-Proto":"$http_x_forwarded_proto"}}';
 `, peer, s.Revision)
 	b.WriteString("  access_log off;\n")
+	if s.LogPolicy.HTTPExtra != "" {
+		if err := ValidateHTTPExtra(s.LogPolicy.HTTPExtra); err != nil {
+			return "", fmt.Errorf("全局 http 片段：%w", err)
+		}
+		b.WriteString(s.LogPolicy.HTTPExtra)
+		b.WriteByte('\n')
+	}
 	if err := renderIngressBundles(&b, s.Sites, local); err != nil {
 		return "", err
 	}
@@ -522,6 +546,7 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 			} else if site.DefaultHTTP {
 				options = " default_server"
 			}
+			serverStart := b.Len()
 			fmt.Fprintf(&b, "  server {\n    %s\n    server_name %s;\n    set $ngp_site '%s';\n", local.listeners(p, true, site.IPv6, options), serverNames, site.ID)
 			guard := httpDomainGuard
 			if tlsPort {
@@ -538,7 +563,7 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 				guards = tlsBlacklist
 			}
 			for _, blocked := range guards {
-				fmt.Fprintf(&b, "    if (%s) { return 403; }\n", blocked)
+				fmt.Fprintf(&b, "    if (%s) { set $ngp_blocked_by %s; return 403; }\n", blocked, blocked)
 			}
 			if legacyGuard {
 				guard := httpGuard
@@ -640,6 +665,9 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 				}
 			}
 			b.WriteString("  }\n")
+			if servers != nil && site.ID == siteID {
+				servers.WriteString(b.String()[serverStart:])
+			}
 		}
 	}
 	names := make([]string, 0, len(challenges))

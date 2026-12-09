@@ -53,7 +53,7 @@ func (s *Server) availableNginxPackages() []string {
 }
 
 func (s *Server) bootstrapNginx(w http.ResponseWriter, r *http.Request) (any, error) {
-	if !s.authenticated(r) {
+	if !s.consoleIP.allowed(r) || !s.authenticated(r) {
 		if err := s.authorizeBootstrap(r); err != nil {
 			return nil, err
 		}

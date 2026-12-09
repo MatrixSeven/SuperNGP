@@ -21,17 +21,19 @@ type publishChange struct {
 }
 
 type publicationPlan struct {
-	NodeID          string          `json:"nodeId"`
-	NodeName        string          `json:"nodeName"`
-	NodeStatus      string          `json:"nodeStatus"`
-	DesiredRevision int64           `json:"desiredRevision"`
-	AppliedRevision int64           `json:"appliedRevision"`
-	Action          string          `json:"action"`
-	Reason          string          `json:"reason,omitempty"`
-	ApplyError      string          `json:"applyError,omitempty"`
-	Changes         []publishChange `json:"changes,omitempty"`
-	RuntimeChanged  bool            `json:"runtimeChanged,omitempty"`
-	Token           string          `json:"token,omitempty"`
+	NodeID           string          `json:"nodeId"`
+	NodeName         string          `json:"nodeName"`
+	NodeStatus       string          `json:"nodeStatus"`
+	DesiredRevision  int64           `json:"desiredRevision"`
+	AppliedRevision  int64           `json:"appliedRevision"`
+	Action           string          `json:"action"`
+	Reason           string          `json:"reason,omitempty"`
+	ApplyError       string          `json:"applyError,omitempty"`
+	Changes          []publishChange `json:"changes,omitempty"`
+	RuntimeChanged   bool            `json:"runtimeChanged,omitempty"`
+	BlacklistAdded   int             `json:"blacklistAdded,omitempty"`
+	BlacklistRemoved int             `json:"blacklistRemoved,omitempty"`
+	Token            string          `json:"token,omitempty"`
 }
 
 func (s *Server) publishStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -63,7 +65,26 @@ func (s *Server) publishStatus(_ http.ResponseWriter, r *http.Request) (any, err
 		}
 		return nil
 	})
-	return result, err
+	if err != nil || r.URL.Query().Get("view") != "summary" {
+		return result, err
+	}
+	summary := struct {
+		Failed  int `json:"failed"`
+		Syncing int `json:"syncing"`
+		Offline int `json:"offline"`
+	}{}
+	for _, row := range result {
+		switch row.Action {
+		case "retry", "blocked":
+			summary.Failed++
+		case "publish", "sync":
+			summary.Syncing++
+			if row.NodeStatus != "online" {
+				summary.Offline++
+			}
+		}
+	}
+	return summary, nil
 }
 
 func preparePublication(tx *sql.Tx, n Node) (plan publicationPlan, snap protocol.Snapshot, err error) {
@@ -117,6 +138,16 @@ func preparePublication(tx *sql.Tx, n Node) (plan publicationPlan, snap protocol
 		}
 		plan.Action = "publish"
 		plan.Changes, plan.RuntimeChanged = publicationChanges(desired, snap)
+		for _, entry := range snap.BlockedSources {
+			if !slices.Contains(desired.BlockedSources, entry) {
+				plan.BlacklistAdded++
+			}
+		}
+		for _, entry := range desired.BlockedSources {
+			if !slices.Contains(snap.BlockedSources, entry) {
+				plan.BlacklistRemoved++
+			}
+		}
 	case plan.ApplyError != "":
 		snap = desired
 		if err = validateReapply(tx, n, snap); err != nil {

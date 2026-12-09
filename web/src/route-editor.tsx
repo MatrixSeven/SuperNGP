@@ -87,7 +87,7 @@ export function RouteEditor({
                 hint={targetIds.includes(id) ? undefined : '预留给后续迁移的目录'}
               >
                 <input
-                  required
+                  required={targetIds.includes(id)}
                   value={paths[id] || ''}
                   placeholder={
                     nodes.find((n) => n.id === id)?.os === 'windows' ? 'D:\\www\\site' : '/srv/www/site'

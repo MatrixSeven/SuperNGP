@@ -23,7 +23,7 @@ export async function request<T>(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
-  if (path === '/login' || path === '/logout') resetValidators()
+  if (path === '/login' || path === '/logout' || path === '/account/password') resetValidators()
   const generation = sessionGeneration
   const previous = method === 'GET' ? validators.get(path) : undefined
   const multipart = body instanceof FormData
@@ -65,6 +65,9 @@ export async function request<T>(
       validators.delete(path)
     }
   }
+  if (method !== 'GET' && /^(?:\/(?:services|upstreams|access-policies|blacklist|log-policy|publish)(?:\/|$)|\/nodes\/[^/]+\/(?:publish|rollback|reapply)$)/.test(path)) {
+    window.dispatchEvent(new Event('publication-changed'))
+  }
   return result as T
 }
 
@@ -76,11 +79,15 @@ export function useResource<T>(
   const [data, setData] = useState<T>()
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [updatedAt, setUpdatedAt] = useState<number>()
   const [version, setVersion] = useState(0)
   const reload = useCallback(() => setVersion((v) => v + 1), [])
   useEffect(() => {
     setData(undefined)
     setError('')
+    setLoading(true)
+    setUpdatedAt(undefined)
   }, dependencies)
   useEffect(() => {
     const controller = new AbortController()
@@ -88,18 +95,22 @@ export function useResource<T>(
     async function run() {
       if (busy) return
       busy = true
-      setLoading(true)
+      setRefreshing(true)
       try {
         const result = await loader(controller.signal)
         if (!controller.signal.aborted) {
           setData(result)
+          setUpdatedAt(Date.now())
           setError('')
         }
       } catch (e) {
         if (!controller.signal.aborted) setError(message(e))
       } finally {
         busy = false
-        if (!controller.signal.aborted) setLoading(false)
+        if (!controller.signal.aborted) {
+          setLoading(false)
+          setRefreshing(false)
+        }
       }
     }
     void run()
@@ -113,7 +124,7 @@ export function useResource<T>(
       window.clearInterval(timer)
     }
   }, [...dependencies, interval, version])
-  return { data, error, loading, reload }
+  return { data, error, loading, refreshing: !loading && refreshing, updatedAt, reload }
 }
 
 export const message = (e: unknown) => (e instanceof Error ? e.message : String(e))

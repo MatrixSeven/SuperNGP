@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { Button, Message } from '@arco-design/web-react'
 import { ident, request, useResource } from './api'
 import type { Site } from './models'
-import { Chip, Details, ErrorBox, FormDialog, Grid, LinkButton, Panel, Refresh, Sheet } from './ui'
+import { Chip, Details, DiffView, ErrorBox, FormDialog, Grid, LinkButton, Panel, Refresh, Sheet } from './ui'
+import { routeURL } from './router'
 import { rev, stateNames } from './node-ui'
 import { deploymentState } from './service-health'
 import { publicationAction, type PublicationPlan } from './Publishing'
@@ -110,6 +111,33 @@ function Config({ title, site }: { title: string; site?: Site }) {
     </section>
   )
 }
+function ServiceConfigDiff({ site, deployment, revision }: { site: string; deployment: Deployment; revision?: string }) {
+  const preview = useResource((signal) => request<{ config: string; desiredConfig?: string; appliedConfig?: string }>(
+    '/services/' + ident(site) + '/preview?node=' + ident(deployment.nodeId), 'GET', undefined, signal),
+  [site, deployment.nodeId, deployment.desiredRevision, deployment.appliedRevision, revision])
+  const revisions = useResource((signal) => request<{ revision: number; createdAt: string; status: string }[]>(
+    '/nodes/' + ident(deployment.nodeId) + '/revisions', 'GET', undefined, signal),
+  [deployment.nodeId, deployment.desiredRevision, deployment.appliedRevision])
+  return <>
+    <ErrorBox error={preview.error || revisions.error} />
+    {preview.loading && <p className="hint">正在读取服务配置预览…</p>}
+    {preview.data && (preview.data.desiredConfig !== undefined
+      ? <DiffView before={preview.data.desiredConfig} after={preview.data.config} />
+      : <pre>{preview.data.config}</pre>)}
+    <section className="form-block">
+      <h3>机器配置历史</h3>
+      <Grid rows={revisions.data} rowKey={(row) => String(row.revision)} loading={revisions.loading} columns={[
+        { title: '版本', cell: (row) => rev(row.revision) },
+        { title: '时间', cell: (row) => new Date(row.createdAt).toLocaleString() },
+        { title: '状态', cell: (row) => <Chip tone={row.status === 'failed' ? 'bad' : row.status === 'applied' ? 'good' : 'neutral'}>
+          {({ failed: '失败', applied: '已生效', pending: '待生效', historical: '历史版本' } as Record<string, string>)[row.status] || row.status}
+        </Chip> },
+      ]} />
+      <a className="link-button" href={routeURL('nodes/detail', { id: deployment.nodeId, tab: 'history', from: location.hash })}>打开机器历史和回退</a>
+    </section>
+  </>
+}
+
 export default function ServiceDeployments({
   site,
   close,
@@ -167,7 +195,7 @@ export default function ServiceDeployments({
         />
       </Panel>
       <Panel
-        title="逐节点部署"
+        title="逐机器部署"
         tools={
           <>
             <Refresh click={refresh} loading={loading} />
@@ -179,6 +207,7 @@ export default function ServiceDeployments({
         <ErrorBox error={error} />
         <Grid
           rows={rows}
+          loading={loading}
           rowKey={(r) => r.nodeId}
           empty={loading ? '正在读取部署状态' : '暂无分配或运行此服务的节点'}
           columns={[
@@ -186,7 +215,7 @@ export default function ServiceDeployments({
               title: '机器',
               cell: (r) => (
                 <>
-                  <LinkButton onClick={() => setExpanded(r.nodeId)}>{r.nodeName}</LinkButton>
+                  <a className="link-button" href={routeURL('nodes/detail', { id: r.nodeId, from: location.hash })}>{r.nodeName}</a>
                   <small className="subline">
                     {stateNames[r.nodeStatus] || r.nodeStatus} · {r.assigned ? '已分配' : '未分配'}
                   </small>
@@ -241,6 +270,7 @@ export default function ServiceDeployments({
           tools={<LinkButton onClick={() => setExpanded('')}>收起</LinkButton>}
         >
           <div className="stack">
+            <ServiceConfigDiff site={site.id} deployment={selected} revision={publication.find((row) => row.nodeId === selected.nodeId)?.token} />
             <Config title="当前草稿" site={selected.assigned && site.enabled ? site : undefined} />
             <Config title={'发布目标 ' + rev(selected.desiredRevision)} site={selected.desiredSite} />
             <Config
@@ -253,7 +283,7 @@ export default function ServiceDeployments({
       <Panel title="下线与删除">
         <div className="stack">
           <p className="hint">
-            下线会停用服务并向已发布节点下发移除配置。Master 收到移除回报后，可删除草稿。
+            下线会停用服务并向已发布机器下发移除配置。Master 收到移除回报后，可删除草稿。
           </p>
           {!!data?.blockers?.length && (
             <div className="note">
@@ -294,12 +324,12 @@ export default function ServiceDeployments({
             refresh()
             Message.success(
               Object.keys(result.revisions || {}).length
-                ? '已创建移除版本，请核对各节点的生效回报'
+                ? '已创建移除版本，请核对各机器的生效状态'
                 : '服务草稿已停用',
             )
           }}
         >
-          <p>从所有包含此服务的目标配置中移除「{site.name}」。节点应用新版本后将停止承接此服务。</p>
+          <p>从所有包含此服务的目标配置中移除「{site.name}」。机器应用新版本后将停止承接此服务。</p>
         </FormDialog>
       )}
       {action === 'delete' && (

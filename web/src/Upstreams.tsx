@@ -28,13 +28,13 @@ import { useHashRoute } from './router'
 export default function Upstreams({ embedded = false, saved }: { embedded?: boolean; saved?: () => void }) {
   const { params, setParams } = useHashRoute()
   const search = params.get('q') || '', scope = params.get('upstreamScope') || '', worker = params.get('upstreamNode') || ''
-  const setSearch = (q: string) => setParams({ tab: 'upstreams', q }, { replace: true })
-  const setScope = (upstreamScope: string) => setParams({ tab: 'upstreams', upstreamScope })
-  const setWorker = (upstreamNode: string) => setParams({ tab: 'upstreams', upstreamNode })
+  const setSearch = (q: string) => setParams({ q }, { replace: true })
+  const setScope = (upstreamScope: string) => setParams({ upstreamScope })
+  const setWorker = (upstreamNode: string) => setParams({ upstreamNode })
   const [selected, setSelected] = useState<string[]>([])
   const [editor, setEditor] = useState<Upstream>()
   const [deletion, setDeletion] = useState<Upstream[]>([])
-  const { data, error, loading, reload } = useResource(async (signal) => {
+  const { data, error, loading, reload, updatedAt } = useResource(async (signal) => {
     const [upstreams, nodes, sites] = await Promise.all([
       request<Upstream[]>('/upstreams', 'GET', undefined, signal),
       request<NodeRow[]>('/nodes?view=summary', 'GET', undefined, signal),
@@ -82,11 +82,11 @@ export default function Upstreams({ embedded = false, saved }: { embedded?: bool
         <Heading title="上游服务" description="为反向代理配置后端、负载均衡和机器使用范围。">
           <Refresh click={reload} loading={loading} />
           <Button type="primary" icon={<IconPlus />} onClick={create}>
-            新建上游组
+            新建上游
           </Button>
         </Heading>
       )}
-      <ErrorBox error={error} />
+      <ErrorBox error={error} updatedAt={updatedAt} retry={reload} />
       <Panel
         title={embedded ? '上游服务组' : undefined}
         tools={
@@ -94,7 +94,7 @@ export default function Upstreams({ embedded = false, saved }: { embedded?: bool
             <>
               <Refresh click={reload} loading={loading} />
               <Button type="primary" size="small" icon={<IconPlus />} onClick={create}>
-                新建上游组
+                新建上游
               </Button>
             </>
           ) : undefined

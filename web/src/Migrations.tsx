@@ -219,7 +219,7 @@ export default function Migrations({ embedded = false }: { embedded?: boolean })
   const create = params.get('create') === '1' || params.has('source')
   const setCreate = (open: boolean) => setParams(open ? { tab: 'migrations', create: '1' } : { create: undefined, source: undefined })
   const
-    [focus, setFocus] = useState(''),
+    [focus, setFocus] = useState(params.get('migration') || ''),
     [editChecks, setEditChecks] = useState<{ version: number; checks: MigrationChecks }>(),
     [action, setAction] = useState<'verify' | 'commit' | 'cancel' | 'retire'>()
   const siteCatalog = useResource((signal) => request<Site[]>('/services?view=summary', 'GET', undefined, signal), [])
@@ -278,6 +278,7 @@ export default function Migrations({ embedded = false }: { embedded?: boolean })
       >
         <Grid
           rows={data?.rows}
+          loading={loading}
           rowKey={(m) => m.id}
           empty="暂无机器迁移"
           columns={[

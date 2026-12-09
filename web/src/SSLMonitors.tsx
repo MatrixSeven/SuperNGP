@@ -178,6 +178,7 @@ export default function SSLMonitors({ embedded = false }: { embedded?: boolean }
       >
         <Grid
           rows={data}
+          loading={loading}
           rowKey={(m) => m.id}
           empty="暂无 SSL 监控目标"
           rowSelection={{

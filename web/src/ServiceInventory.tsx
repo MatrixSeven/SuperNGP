@@ -26,13 +26,14 @@ function referenceURL(site: Site, domain: string) {
 }
 
 export default function ServiceInventory({
-  services, nodes, reports, certificates, upstreams, plans, select, inspect, inspectNode, publication, publish,
+  services, nodes, reports, certificates, upstreams, plans, select, inspect, inspectNode, publication, publish, loading,
 }: {
   services: Site[]; nodes: NodeRow[]; reports: Report[];
   certificates: Map<string, Cert>; upstreams: Upstream[]; plans: Map<string, Cert>;
   select: (site: Site, tab?: 'overview' | 'routes' | 'edit' | 'deploy', action?: 'issue' | 'switch') => void
   inspect: (id: string) => void
   inspectNode: (id: string) => void
+  loading: boolean
   publication: PublicationPlan[]
   publish: (site: Site, nodeIds: string[]) => void
 }) {
@@ -46,12 +47,12 @@ export default function ServiceInventory({
   const targets = (site: Site) => nodes.filter((node) => site.nodeIds?.includes(node.id))
 
   return <>
-  <Grid rows={visible} rowKey={(site) => site.id} className="service-inventory" empty="暂无匹配的服务" paginate={false} columns={[
+  <Grid rows={visible} loading={loading} rowKey={(site) => site.id} className="service-inventory" empty="暂无匹配的服务" paginate={false} columns={[
     { title: '服务 / 域名', width: '22%', cell: (site) => (
       <div className="inventory-site">
-        <a className="link-button" href={routeURL('overview/service', { site: site.id })}>{site.name}</a>
+        <a className="link-button" href={routeURL('services/detail', { id: site.id, from: location.hash })}>{site.name}</a>
         <div className="inventory-primary-domain" title={site.domains.join('、')}>
-          {site.domains[0] && <DomainActions domain={site.domains[0]} href={referenceURL(site, site.domains[0])} />}
+          {site.domains[0] && <DomainActions domain={site.domains[0]} href={referenceURL(site, site.domains[0])} detailHref={routeURL('domains/detail', { site: site.id, host: site.domains[0], from: location.hash })} />}
           {site.domains.length > 1 && <Chip>+{site.domains.length - 1}</Chip>}
         </div>
       </div>

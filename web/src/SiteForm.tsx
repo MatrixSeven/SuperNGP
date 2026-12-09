@@ -34,6 +34,16 @@ export default function SiteForm({
     [domains, setDomains] = useState(initial.domains.join('\n')),
     [domainPatterns, setDomainPatterns] = useState((initial.serverNamePatterns || []).join('\n')),
     [listener, setListener] = useState<'http' | 'https'>(initial.httpsPort ? 'https' : 'http')
+  const requestedDomains = domains.trim().split(/[\s,，]+/).filter(Boolean).map((domain) => domain.toLowerCase().replace(/\.$/, ''))
+  function certificateRestriction(cert: Cert) {
+    const now = Date.now()
+    if (!(Date.parse(cert.expiresAt || '') > now) || Date.parse(cert.issuedAt || '') > now) return '证书不在有效期内'
+    if (requestedDomains.some((domain) => !cert.domains.some((pattern) => {
+      const name = pattern.toLowerCase()
+      return name === domain || !domain.startsWith('*.') && name.startsWith('*.') && domain.substring(domain.indexOf('.') + 1) === name.substring(2)
+    }))) return '证书未覆盖全部域名'
+    return ''
+  }
   function field<K extends keyof Site>(key: K, v: Site[K]) {
     setSite((p) => ({ ...p, [key]: v }))
   }
@@ -45,6 +55,11 @@ export default function SiteForm({
     ...(site.managedIngress ? ['managed-ingress'] : []),
     ...(domainPatterns.trim() || site.defaultHttps ? ['server-name-routing'] : []),
     ...(site.http2 ? ['http2'] : []),
+    ...(site.disabledDomains?.length ? ['domain-state'] : []),
+    ...(site.ipAccess && site.ipAccess.mode !== 'off' ? ['site-ip-access'] : []),
+    ...(site.ipAccess?.sourceHeader ? ['site-ip-realip'] : []),
+    ...(site.routes.some((route) => route.match === 'exact' || route.proxyHost) ? ['route-tuning'] : []),
+    ...(site.routes.some((route) => upstreams.some((upstream) => upstream.id === route.upstreamId && !!upstream.keepalive)) ? ['upstream-keepalive'] : []),
     ...(site.accessPolicyId || site.routes.some((route) => route.accessPolicyId) ? ['access-control'] : []),
     ...(site.ipv6 ? ['ipv6'] : []),
     ...(site.hsts ||
@@ -77,6 +92,9 @@ export default function SiteForm({
       submit={async () => {
         const payload = {
           ...site,
+          routes: site.routes.map((route) => route.staticPaths ? {
+            ...route, staticPaths: Object.fromEntries(Object.entries(route.staticPaths).filter(([, path]) => path.trim())),
+          } : route),
           domains: domains
             .trim()
             .split(/[\s,，]+/)
@@ -92,6 +110,11 @@ export default function SiteForm({
           if (r.upstreamId && !upstreams.some((u) => u.id === r.upstreamId && usable(u, targets)))
             throw Error(r.path + ' 的上游组未覆盖所选机器')
           if (r.type === 'static' && !r.path.endsWith('/')) throw Error('静态目录路径前缀应以 / 结尾')
+        }
+        const certificate = certs.find((cert) => cert.id === payload.certificateId)
+        if (payload.httpsPort && certificate) {
+          const restriction = certificateRestriction(certificate)
+          if (restriction) throw Error(restriction)
         }
         const result = await request<Site>('/services' + (site.id ? '/' + ident(site.id) : ''), site.id ? 'PUT' : 'POST', payload)
         Message.success('服务草稿已保存')
@@ -136,7 +159,7 @@ export default function SiteForm({
           <h3>2. 目标机器（可多选）</h3>
           <small className="hint">已选 {targets.length} 台</small>
         </div>
-        <NodeChecks nodes={options} value={targets} change={(v) => field('nodeIds', v)} />
+        <NodeChecks nodes={options} needs={site.enabled ? needs : []} value={targets} change={(v) => field('nodeIds', v)} />
       </section>
 
       <section className="form-section">
@@ -160,7 +183,7 @@ export default function SiteForm({
         {!custom && (site.ipAccess && site.ipAccess.mode !== 'off' ? (
           <p className="hint">此站点启用了独立 IP 规则。关闭后可改用共享站点策略，单条路径仍可选择覆盖策略。</p>
         ) : <PolicySelect value={site.accessPolicyId} policies={policies} onChange={(id) => field('accessPolicyId', id || undefined)} />)}
-        {missing.length > 0 && (
+        {site.enabled && missing.length > 0 && (
           <p className="note">
             {missing
               .map(
@@ -277,11 +300,12 @@ export default function SiteForm({
             }
           >
             <option value="">不绑定证书</option>
-            {certs.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
+            {certs.map((cert) => {
+              const restriction = certificateRestriction(cert)
+              return <option key={cert.id} value={cert.id} disabled={!!restriction}>
+                {cert.name}{restriction ? ' · ' + restriction : ''}
               </option>
-            ))}
+            })}
           </select>
         </Field>
       </section>

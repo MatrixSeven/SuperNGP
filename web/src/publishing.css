@@ -1,7 +1,7 @@
 .publication-changes {
   margin: 4px 0 0;
   padding-inline-start: 18px;
-  font-size: 12px;
+  font-size: var(--size-aux);
   color: var(--ink-2);
 }
 

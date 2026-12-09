@@ -39,10 +39,12 @@ export function NodeChecks({
   nodes,
   value,
   change,
+  needs = [],
 }: {
   nodes: NodeRow[]
   value: string[]
   change: (v: string[]) => void
+  needs?: string[]
 }) {
   return (
     <div className="checks">
@@ -59,6 +61,7 @@ export function NodeChecks({
             />
             {n.name}
             <NodeStatus node={n} />
+            {needs.some((feature) => !n.capabilities?.includes(feature)) && <small className="hint">需升级</small>}
           </label>
         ))
       ) : (

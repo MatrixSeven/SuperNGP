@@ -2,19 +2,22 @@ import { JoinCommands } from './JoinCommands'
 import { useEffect, useState } from 'react'
 import { Button } from '@arco-design/web-react'
 import { fmt, ident, message, request, time, useResource } from './api'
-import { Chip, Details, DiffView, ErrorBox, FormDialog, Grid, LinkButton, Panel, Refresh, Segments, Sheet } from './ui'
-import type { Join, Policy, Site } from './models'
-import { RecoveryPanel, type RecoveryNode } from './node-recovery'
+import { Chip, Copy, Details, DiffView, ErrorBox, FormDialog, Grid, LinkButton, Panel, Refresh, Segments, TaskProgress } from './ui'
+import type { Join, Site } from './models'
+import type { RecoveryNode } from './node-recovery'
 import { hasUpgradePlatform, upgradeActive, WorkerUpgradeDialog } from './worker-upgrade'
 import { NodeStatus, Revisions, rev } from './node-ui'
 import { RetirementDialog, type ExitMode } from './node-dialogs'
-import { navigate, useHashRoute } from './router'
-import { NginxPolicyDialog } from './SystemSettings'
+import { navigate, routeURL, useHashRoute } from './router'
+import Logs from './Logs'
+import { DetailLayout } from './DetailLayout'
+import { DetailTrends } from './DetailTrends'
+import { NodeTasks } from './NodeTasks'
 import { PublicationChanges, PublicationState, PublishDialog, publicationAction, usePublication } from './Publishing'
 
-export type NodeTab = 'overview' | 'publish' | 'history' | 'danger'
+export type NodeTab = 'overview' | 'publish' | 'logs' | 'tasks' | 'history' | 'danger'
 
-export function NodeSheet({
+export function NodeDetail({
   node,
   sites,
   close,
@@ -30,17 +33,22 @@ export function NodeSheet({
   initialAction?: 'reapply'
 }) {
   const router = useHashRoute()
-  const visibleTab = router.params.get('nodeTab')
+  const visibleTab = router.params.get('tab') as NodeTab | null
   const unavailable = node.status === 'retired' || !!node.detachPending
-  const tab = (unavailable ? visibleTab === 'history' || initialTab === 'history' ? 'history' : 'overview'
-    : visibleTab === 'overview' || visibleTab === 'publish' || visibleTab === 'history' || visibleTab === 'danger' ? visibleTab : initialTab)
+  const tabs: [NodeTab, string][] = [['overview', '概览']]
+  if (!unavailable) tabs.push(['publish', '配置与发布'], ['logs', '日志'])
+  tabs.push(['tasks', '任务'])
+  tabs.push(['history', '历史'])
+  if (!unavailable) tabs.push(['danger', '运维'])
+  const tab = tabs.find(([id]) => id === (visibleTab || initialTab))?.[0] || 'overview'
+  const open = (tab: NodeTab) => router.setParams({ tab })
+  useEffect(() => {
+    if (router.params.has('nodeAction')) router.setParams({ nodeAction: undefined }, { replace: true })
+  }, [router.params])
   const path = '/nodes/' + ident(node.id)
   const [target, setTarget] = useState<number>()
   const [pending, setPending] = useState(false)
-  const [publishError, setPublishError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [policy, setPolicy] = useState<Policy>()
-  const [loadingPolicy, setLoadingPolicy] = useState(false)
   const receipt = useResource((signal) => target !== undefined ? request<RecoveryNode>(path, 'GET', undefined, signal) : Promise.resolve(undefined),
     [target, path], pending ? 1500 : 0)
   const observed = receipt.data?.id === node.id ? receipt.data : node
@@ -49,13 +57,14 @@ export function NodeSheet({
   useEffect(() => {
     if (!pending) return
     if (applied || applyError) { setPending(false); saved(); return }
-    const timer = window.setTimeout(() => setPending(false), 15000)
+    const timer = window.setTimeout(() => setPending(false), 60000)
     return () => window.clearTimeout(timer)
   }, [pending, target, applied, applyError])
   const
-    [previewMode, setPreviewMode] = useState<'none' | 'diff' | 'applied' | 'full'>('diff'),
+    [previewMode, setPreviewMode] = useState<'none' | 'diff' | 'applied' | 'full' | 'effective'>('diff'),
     [publishOpen, setPublishOpen] = useState(false),
     [rollback, setRollback] = useState<number>()
+  const [configSearch, setConfigSearch] = useState('')
   const [retire, setRetire] = useState<ExitMode>(),
     [reapply, setReapply] = useState(initialAction === 'reapply'),
     [upgrading, setUpgrading] = useState(false)
@@ -75,6 +84,10 @@ export function NodeSheet({
       ) : Promise.resolve(undefined),
     [node.id, node.desiredRevision, tab],
   )
+  const upgrades = useResource((signal) => tab === 'history' ?
+    request<{ attempt: string; from?: string; target: string; status: string; error?: string; startedAt?: string; updatedAt: string }[]>(
+      path + '/upgrades', 'GET', undefined, signal) : Promise.resolve(undefined),
+  [path, tab, node.upgradeAttempt, node.upgradeStatus])
   const config = useResource(
     (signal) =>
       tab === 'publish' && previewMode !== 'none'
@@ -90,25 +103,14 @@ export function NodeSheet({
   const reload = () => {
     saved()
     history.reload()
+    upgrades.reload()
     config.reload()
     publication.reload()
   }
   const appliedProcesses = config.data?.appliedConfig?.match(/^worker_processes (\S+);$/m)?.[1]
   const draftProcesses = config.data?.config.match(/^worker_processes (\S+);$/m)?.[1]
-  async function editPolicy() {
-    setLoadingPolicy(true)
-    setPublishError('')
-    try {
-      setPolicy(await request<Policy>('/log-policy'))
-    } catch (error) {
-      setPublishError(message(error))
-    } finally {
-      setLoadingPolicy(false)
-    }
-  }
   async function submit(action: 'rollback' | 'reapply', payload: object = {}) {
     setBusy(true)
-    setPublishError('')
     try {
       const result = await request<{ revision?: number; revisions?: Record<string, number> }>(path + '/' + action, 'POST', payload)
       const revision = result.revision || result.revisions?.[node.id]
@@ -118,29 +120,18 @@ export function NodeSheet({
       setBusy(false)
     }
   }
-  return (
-    <Sheet title={node.name} close={close}>
+  const content = <>
       <div className="tabs-line">
-        <Segments
-          value={tab}
-          onChange={(nodeTab) => router.setParams({ nodeTab })}
-          items={[
-            ['overview', '概览与指标'],
-            ...(!unavailable ? ([['publish', '配置与发布']] as const) : []),
-            ['history', '配置历史'],
-            ...(!unavailable ? ([['danger', '运维操作']] as const) : []),
-          ]}
-        />
+        <Segments tabs value={tab} onChange={open} items={tabs} />
       </div>
 
       {target !== undefined && (
-        <div role="status" className={'health-banner ' + (applyError ? 'bad' : applied ? 'good' : 'warn')}>
-          {applyError ? <><b>{rev(target)} 校验或重载失败</b><pre>{applyError}</pre></>
-            : applied ? <b>✓ {rev(target)} 已生效</b>
-            : <b>{pending ? '已下发 ' + rev(target) + '，等待校验与重载…' : rev(target) + ' 仍在后台同步，可稍后查看'}</b>}
-        </div>
+        <Panel title={'配置发布 · ' + rev(target)}>
+          <TaskProgress steps={['已下发', '校验与重载', '已生效']} current={applied ? 3 : 1}
+            error={applyError} waiting={applied || applyError ? undefined : pending ? '等待机器回报' : '仍在后台处理'}
+            retry={!applied && !pending ? () => { receipt.reload(); setPending(true) } : undefined} />
+        </Panel>
       )}
-      <ErrorBox error={publishError} />
       {tab === 'overview' && (
         <>
           <Panel title="机器详情" tools={
@@ -155,8 +146,8 @@ export function NodeSheet({
           }>
             <Details
               items={[
-                ['节点 ID', <span className="mono">{node.id}</span>],
-                ['机器 / 地址', [node.hostname, node.address].filter(Boolean).join(' · ') || '—'],
+                ['机器 ID', <span className="actions"><code>{node.id}</code><Copy value={node.id} /></span>],
+                ['机器 / 地址', <span className="actions">{[node.hostname, node.address].filter(Boolean).join(' · ') || '—'}{node.address && <Copy value={node.address} />}</span>],
                 ['平台', [node.os, node.arch].filter(Boolean).join(' / ') || '—'],
                 ['最近心跳', time(node.lastSeen)],
                 ...(retired ? [['退出时间', time(node.retiredAt)] as [string, string]] : []),
@@ -194,15 +185,18 @@ export function NodeSheet({
                 ['最后尝试', rev(node.attemptedRevision)],
                 [
                   '绑定服务',
-                  sites
+                  sites.some((s) => s.nodeIds?.includes(node.id)) ? <div className="actions">{sites
                     .filter((s) => s.nodeIds?.includes(node.id))
-                    .map((s) => s.name)
-                    .join('、') || '—',
+                    .map((s) => <a key={s.id} className="link-button" href={routeURL('services/detail', { id: s.id, from: location.hash })}>{s.name}</a>)}</div> : '—',
                 ],
               ]}
             />
           </Panel>
-          <RecoveryPanel node={node} saved={reload} />
+          <DetailTrends id={node.id} range="24h" machine />
+          {(node.status === 'pending' || node.status === 'offline') && <Panel title="接入向导">
+            <p>① 命名完成　② 复制命令　③ 等待上线</p>
+            <Button type="primary" onClick={() => setRejoin(true)}>生成接入命令</Button>
+          </Panel>}
           <Panel title="最近指标">
             <Details
               items={[
@@ -222,8 +216,8 @@ export function NodeSheet({
             />
             {!retired && (
               <div className="actions gap-top">
-                <a className="link-button" href={'#logs?node=' + ident(node.id)}>
-                  查看节点日志
+                <a className="link-button" href={routeURL('logs', { scope: 'node:' + node.id })}>
+                  查看机器日志
                 </a>
                 <a className="link-button" href={'#nodes?tab=migrations&source=' + ident(node.id)}>
                   从此机器迁移
@@ -237,11 +231,7 @@ export function NodeSheet({
       {upgrading && (
         <WorkerUpgradeDialog key={node.id} node={node} track={false} saved={reload}
           close={() => setUpgrading(false)}
-          manage={() => {
-            setUpgrading(false)
-            close()
-            navigate('nodes', { tab: 'releases' })
-          }}
+          manage={() => { setUpgrading(false); navigate('nodes', { tab: 'releases' }) }}
         />
       )}
 
@@ -271,6 +261,7 @@ export function NodeSheet({
                 ['diff', '草稿与已发布'],
                 ['applied', '已发布与机器回报'],
                 ['full', '完整草稿'],
+                ['effective', '生效配置'],
                 ['none', '收起预览'],
               ]}
             />
@@ -283,9 +274,7 @@ export function NodeSheet({
               <span className="hint">
                 Nginx 工作进程 · 已生效 <code>{appliedProcesses || '—'}</code> · 待发布 <code>{draftProcesses || '—'}</code>
               </span>
-              <Button size="mini" type="text" loading={loadingPolicy} onClick={() => void editPolicy()}>
-                编辑运行策略
-              </Button>
+              <a className="link-button" href={routeURL('alerts', { tab: 'settings', section: 'runtime', from: location.hash })}>编辑运行策略</a>
             </div>
           )}
           {previewMode !== 'none' && (
@@ -294,7 +283,11 @@ export function NodeSheet({
               {config.loading && !config.data ? (
                 <p className="hint gap-top">正在生成配置预览…</p>
               ) : config.data ? (
-                previewMode === 'full' ? <pre className="gap-top">{config.data.config}</pre>
+                previewMode === 'effective' ? <>
+                  <input className="compact-select gap-top" type="search" aria-label="搜索生效配置" placeholder="查找包含关键词的配置行"
+                    value={configSearch} onChange={(event) => setConfigSearch(event.target.value)} />
+                  <pre className="gap-top">{(config.data.appliedConfig || '').split('\n').filter((line) => !configSearch || line.includes(configSearch)).join('\n') || '无匹配配置'}</pre>
+                </> : previewMode === 'full' ? <pre className="gap-top">{config.data.config}</pre>
                   : previewMode === 'applied' ? <DiffView before={config.data.appliedConfig || ''} after={config.data.desiredConfig || ''} />
                   : plan?.action === 'unchanged' || plan?.action === 'sync' || plan?.action === 'retry'
                     ? <p className="note gap-top">{plan.reason || '草稿与已发布目标一致。'}</p>
@@ -305,12 +298,27 @@ export function NodeSheet({
           )}
         </Panel>
       )}
-      {policy && <NginxPolicyDialog initial={policy} close={() => setPolicy(undefined)} saved={reload} />}
       {publishOpen && <PublishDialog title={node.name + ' · 机器配置'} nodeIds={[node.id]} close={() => setPublishOpen(false)}
         saved={(revisions) => {
           setTarget(revisions[node.id]); setPending(true); reload()
         }} />}
 
+      {tab === 'logs' && <Logs scope={{ kind: 'node', id: node.id }} />}
+      {tab === 'tasks' && <NodeTasks node={node} retry={reload} openPublish={() => open('publish')} upgrade={() => setUpgrading(true)} />}
+      {tab === 'history' && <Panel title="接入程序升级历史" flush tools={<Refresh click={upgrades.reload} loading={upgrades.loading} />}>
+        <ErrorBox error={upgrades.error} />
+        <Grid rows={upgrades.data} rowKey={(row) => row.attempt} loading={upgrades.loading} empty="尚无升级记录" columns={[
+          { title: '版本', cell: (row) => <code>{row.from || '—'} → {row.target}</code> },
+          { title: '开始时间', cell: (row) => time(row.startedAt) },
+          { title: '最近更新', cell: (row) => time(row.updatedAt) },
+          { title: '状态', cell: (row) => <Chip tone={row.status === 'failed' ? 'bad'
+            : row.status === 'applied' || row.status === 'current' ? 'good' : row.status === 'superseded' ? 'neutral' : 'blue'}>
+              {({ failed: '失败', applied: '已升级', current: '已运行目标版本', superseded: '已被新任务替代',
+                pending: '已下发', downloading: '下载中', staged: '等待切换' } as Record<string, string>)[row.status] || '等待回报'}
+          </Chip> },
+          { title: '失败原因', cell: (row) => row.error || '—' },
+        ]} />
+      </Panel>}
       {tab === 'history' && (
         <Panel
           title="配置版本历史"
@@ -320,6 +328,7 @@ export function NodeSheet({
           <ErrorBox error={history.error} />
           <Grid
             rows={history.data}
+            loading={history.loading}
             rowKey={(r) => String(r.revision)}
             columns={[
               { title: '版本', cell: (r) => <span className="mono">{rev(r.revision)}</span> },
@@ -440,7 +449,11 @@ export function NodeSheet({
           <p>之前尚未使用的接入令牌将失效。新机器使用命令接入后将接管此节点身份。</p>
         </FormDialog>
       )}
-      {join && <JoinCommands info={join} defaultOS={node.os} close={() => setJoin(undefined)} />}
-    </Sheet>
-  )
+      {join && <JoinCommands info={join} defaultOS={node.os} close={() => setJoin(undefined)} regenerate={async () =>
+        setJoin(await request('/nodes/' + ident(node.id) + '/rejoin', 'POST', {}))} />}
+    </>
+  return <DetailLayout title={node.name} section="机器管理" from={router.params.get('from')} fallback="#nodes"
+    description={[node.hostname, node.address, [node.os, node.arch].filter(Boolean).join('/')].filter(Boolean).join(' · ')}
+    actions={<><NodeStatus node={node} />{!unavailable && tab !== 'publish' && node.desiredRevision !== node.appliedRevision &&
+      <Button type="primary" onClick={() => open('publish')}>查看待生效</Button>}</>}>{content}</DetailLayout>
 }

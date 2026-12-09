@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"super-ngp/internal/protocol"
 )
@@ -141,5 +142,87 @@ func TestBlacklistPublishesWholeMachineDraftAndRevocations(t *testing.T) {
 	f.call("GET", "/api/nodes/"+b.NodeID+"/preview", nil, 200, "", &preview)
 	if !strings.Contains(preview.Config, "control.example.test 0;") {
 		t.Fatal("service configuration preview lost control domain exemption")
+	}
+}
+
+func TestBlacklistSavePublishesOfflineAndExpiryRevokesOnlyPublishedRules(t *testing.T) {
+	f := newFixture(t)
+	f.core.opts.PublicURL = "https://control.example.test"
+	a, b := f.joined("online"), f.joined("offline")
+	for _, n := range []protocol.JoinResponse{a, b} {
+		f.call("POST", protocol.SyncPath, protocol.SyncRequest{NodeID: n.NodeID,
+			Capabilities: []string{protocol.IPBlacklistCapability}, ConfirmOnline: true}, 200, n.Token, nil)
+	}
+	offline := storedNode(f, b.NodeID)
+	offline.LastSeen = time.Now().Add(-time.Hour)
+	if err := put(f.core.db, "node", offline.ID, offline); err != nil {
+		t.Fatal(err)
+	}
+	f.call("POST", "/api/blacklist", map[string]any{"cidr": "203.0.113.1"}, 200, "", nil)
+	var saved struct {
+		Rule      blacklistRule
+		Revisions map[string]int64
+		Machines  map[string]blacklistMachine
+	}
+	f.call("POST", "/api/blacklist", map[string]any{"cidr": "203.0.113.2", "lifetimeHours": 1, "publish": true}, 200, "", &saved)
+	if len(saved.Revisions) != 2 || saved.Rule.ExpiresAt == nil {
+		t.Fatalf("temporary rule and all enrolled machines expected: %+v", saved)
+	}
+	for _, n := range []protocol.JoinResponse{a, b} {
+		m := saved.Machines[n.NodeID]
+		snap, err := revision(f.core.db, n.NodeID, saved.Revisions[n.NodeID])
+		if err != nil || len(snap.BlockedSources) != 2 || m.Added != 2 || m.Removed != 0 || m.State != "queued" {
+			t.Fatalf("immediate publish did not queue one whole list for %s: %+v, %+v, %v", n.NodeID, m, snap.BlockedSources, err)
+		}
+		f.call("POST", protocol.SyncPath, protocol.SyncRequest{NodeID: n.NodeID, AppliedRevision: snap.Revision,
+			AttemptedRevision: snap.Revision, Capabilities: []string{protocol.IPBlacklistCapability}, ConfirmOnline: true}, 200, n.Token, nil)
+	}
+	f.call("POST", "/api/blacklist", map[string]any{"cidr": "203.0.113.3"}, 200, "", nil)
+	if err := f.core.expireBlacklist(saved.Rule.ExpiresAt.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []protocol.JoinResponse{a, b} {
+		m := storedNode(f, n.NodeID)
+		snap, err := revision(f.core.db, n.NodeID, m.DesiredRevision)
+		if err != nil || m.DesiredRevision <= saved.Revisions[n.NodeID] ||
+			len(snap.BlockedSources) != 1 || snap.BlockedSources[0].CIDR != "203.0.113.1/32" {
+			t.Fatalf("expiry did not revoke only the expired rule: %+v, %v", snap.BlockedSources, err)
+		}
+	}
+	var listResult struct{ Rules []blacklistRow }
+	f.call("GET", "/api/blacklist", nil, 200, "", &listResult)
+	i := slices.IndexFunc(listResult.Rules, func(row blacklistRow) bool { return row.ID == saved.Rule.ID })
+	if i < 0 || !listResult.Rules[i].Expired || listResult.Rules[i].Nodes[b.NodeID].State != "removing" {
+		t.Fatalf("expired rule disappeared before machines acknowledged revocation: %+v", listResult.Rules)
+	}
+	var audit struct{ Rows []blacklistAudit }
+	f.call("GET", "/api/blacklist/audit", nil, 200, "", &audit)
+	if len(audit.Rows) == 0 || audit.Rows[0].Action != "expired" || audit.Rows[0].Actor != "系统" {
+		t.Fatalf("automatic expiry is missing from audit: %+v", audit)
+	}
+}
+
+func TestBlacklistImportPreviewAndRestoreRetainRuleData(t *testing.T) {
+	f := newFixture(t)
+	input := map[string]any{"cidrs": []string{"203.0.113.9", "203.0.113.9/32", "invalid"}, "source": "import", "note": "复核"}
+	var rows []blacklistImportLine
+	f.call("POST", "/api/blacklist/import/preview", input, 200, "", &rows)
+	if len(rows) != 3 || rows[0].State != "valid" || rows[1].State != "duplicate" || rows[2].State != "invalid" {
+		t.Fatalf("import preview must classify every input: %+v", rows)
+	}
+	var result struct {
+		Rules   []blacklistRule
+		Skipped []blacklistImportLine
+	}
+	f.call("POST", "/api/blacklist", input, 200, "", &result)
+	if len(result.Rules) != 1 || len(result.Skipped) != 2 {
+		t.Fatalf("import should save valid unique rows and report skips: %+v", result)
+	}
+	rule := result.Rules[0]
+	f.call("POST", "/api/blacklist/batch-delete", map[string]any{"ids": []string{rule.ID}}, 200, "", nil)
+	f.call("POST", "/api/blacklist/batch-restore", map[string]any{"ids": []string{rule.ID}}, 200, "", nil)
+	restored, err := load[blacklistRule](f.core.db, blacklistKind, rule.ID)
+	if err != nil || restored.CIDR != rule.CIDR || restored.Note != rule.Note {
+		t.Fatalf("restore did not retain rule content: %+v, %v", restored, err)
 	}
 }

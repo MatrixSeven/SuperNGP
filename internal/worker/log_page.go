@@ -10,13 +10,14 @@ import (
 	"io"
 	"os"
 	"slices"
+	"time"
 
 	"super-ngp/internal/protocol"
 )
 
 const (
 	logPageBlock     = 64 << 10
-	logPageReadLimit = 2 << 20
+	logPageReadLimit = 8 << 20
 	logPageFiles     = 101 // Active file and the maximum configurable retention.
 )
 
@@ -131,36 +132,44 @@ func (r *Runtime) readLogPage(q protocol.LogQuery, result *protocol.LogResult) e
 			cursor.Files = append(cursor.Files, logPageFile{ID: id, End: size})
 		}
 	}
+	remaining, payload := int64(logPageReadLimit), 0
 	if q.Cursor == "" {
+		if len(cursor.Files) > 0 {
+			earliest, bytes := firstLogTime(q.Kind, paths[cursor.Files[len(cursor.Files)-1].ID])
+			result.Earliest = earliest
+			remaining -= bytes
+		}
 		result.PageStart, err = encodeLogPage(cursor)
 		if err != nil {
 			return err
 		}
 	}
-	remaining, payload := int64(logPageReadLimit), 0
 	limit := min(protocol.MaxLogPageEntries, q.Limit)
 	if limit < 1 {
 		limit = protocol.MaxLogPageEntries
 	}
 	match := r.logFilter(q)
+	if q.ScanStats {
+		result.Stats = &protocol.LogStats{}
+	}
 	visit := func(line []byte) (consumed, more bool) {
 		entry, ok := decodeLine(q.Kind, line)
-		if !ok || !match(&entry) || !q.Until.IsZero() && !entry.Time.Before(q.Until) {
+		if !ok {
 			return true, true
 		}
-		switch q.Preset {
-		case "errors":
-			if entry.Status < 400 {
-				return true, true
-			}
-		case "5xx":
-			if entry.Status < 500 {
-				return true, true
-			}
-		case "slow":
-			if entry.DurationMS < 1000 {
-				return true, true
-			}
+		if result.ScannedUntil == nil || entry.Time.Before(*result.ScannedUntil) {
+			t := entry.Time
+			result.ScannedUntil = &t
+		}
+		if result.Stats != nil && !entry.Time.Before(q.Since) && (q.Until.IsZero() || entry.Time.Before(q.Until)) {
+			result.Stats.ObserveTime(entry.Time)
+		}
+		if !match(&entry) {
+			return true, true
+		}
+		if result.Stats != nil {
+			result.Stats.Observe(entry)
+			return true, true
 		}
 		data, err := json.Marshal(entry)
 		if err != nil || len(data)+1 > followPayloadLimit {
@@ -212,11 +221,36 @@ func (r *Runtime) readLogPage(q protocol.LogQuery, result *protocol.LogResult) e
 		cursor.Files = cursor.Files[1:]
 	}
 	result.More = len(cursor.Files) > 0
+	result.ScannedBytes = int64(logPageReadLimit) - remaining
 	result.ScanLimited = result.More && remaining == 0 && len(result.Entries) < limit
+	if result.Stats != nil {
+		result.Stats.ScannedBytes = result.ScannedBytes
+		result.Stats.Partial = result.Gap || result.More && (q.Since.IsZero() ||
+			result.ScannedUntil == nil || !result.ScannedUntil.Before(q.Since))
+	}
 	if result.More {
 		result.Cursor, err = encodeLogPage(cursor)
 	}
 	return err
+}
+
+func firstLogTime(kind, path string) (*time.Time, int64) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, 0 // Rotation may race the metadata read.
+	}
+	defer f.Close()
+	var earliest *time.Time
+	var cursor fileCursor
+	head := io.LimitedReader{R: f, N: logPageBlock}
+	_ = readLogLines(&head, &cursor, func(line []byte) bool {
+		entry, ok := decodeLine(kind, line)
+		if ok {
+			earliest = &entry.Time
+		}
+		return !ok
+	})
+	return earliest, logPageBlock - head.N
 }
 
 // Read backwards in blocks. End is the last unconsumed newline boundary;

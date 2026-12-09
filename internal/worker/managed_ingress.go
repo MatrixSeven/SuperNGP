@@ -14,6 +14,11 @@ import (
 
 const managedIngressLimit = 64 << 10
 
+func ValidateHTTPExtra(text string) error {
+	_, _, err := checkedIngress(text, "http", localConfig{})
+	return err
+}
+
 // Listener, TLS keys, local includes and write paths remain under Worker control.
 var managedHTTPDirectives = strings.Fields(`
 	client_body_buffer_size client_body_timeout client_header_buffer_size client_max_body_size default_type gzip

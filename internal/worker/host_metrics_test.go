@@ -19,7 +19,7 @@ func TestAccessMetricsSeparateActualHosts(t *testing.T) {
 	cursor := fileCursor{}
 	sites := make(map[string]*protocol.SiteMetrics)
 	hosts := make(map[protocol.HostKey]protocol.HostMetrics)
-	if err := countLogLines(strings.NewReader(log), &cursor, sites, hosts); err != nil {
+	if err := countLogLines(strings.NewReader(log), &cursor, sites, hosts, make(map[string]int64)); err != nil {
 		t.Fatal(err)
 	}
 	first := hosts[protocol.HostKey{SiteID: "one", Host: "first.test"}]

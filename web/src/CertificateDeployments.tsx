@@ -67,6 +67,7 @@ export default function CertificateDeployments({ id }: { id: string }) {
       <ErrorBox error={error} />
       <Grid
         rows={data}
+        loading={loading}
         rowKey={(r) => r.nodeId}
         empty={loading ? '正在读取部署回报' : '等待证书绑定并发布到机器'}
         columns={[

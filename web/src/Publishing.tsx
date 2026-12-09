@@ -17,6 +17,8 @@ export interface PublicationPlan {
   applyError?: string
   changes?: { siteId: string; name: string; kind: 'added' | 'updated' | 'removed'; details?: string[] }[]
   runtimeChanged?: boolean
+  blacklistAdded?: number
+  blacklistRemoved?: number
   token?: string
 }
 
@@ -41,9 +43,9 @@ export function publicationAction(plan: PublicationPlan) {
 
 export function PublicationState({ plan }: { plan: PublicationPlan }) {
   const state = plan.action === 'blocked' ? { tone: 'bad', label: '发布受阻' } as const
-    : plan.action === 'publish' ? { tone: 'warn', label: '草稿有变更' } as const
+    : plan.action === 'publish' ? { tone: 'warn', label: plan.nodeStatus === 'online' ? '待生效' : '离线待生效' } as const
     : plan.action === 'retry' ? { tone: 'bad', label: '应用失败' } as const
-    : plan.action === 'sync' ? { tone: 'warn', label: plan.nodeStatus === 'online' ? '等待生效' : '待机器连接' } as const
+    : plan.action === 'sync' ? { tone: 'blue', label: plan.nodeStatus === 'online' ? '等待生效' : '离线待生效' } as const
     : plan.nodeStatus !== 'online' ? { tone: 'neutral', label: plan.reason || '最近回报一致' } as const
     : { tone: 'good', label: plan.reason || '配置一致' } as const
   return <>
@@ -60,6 +62,9 @@ export function PublicationChanges({ plan }: { plan: PublicationPlan }) {
       {changeLabels[change.kind]} · {change.name}{change.details?.length ? `（${change.details.join('、')}）` : ''}
     </li>)}
     {plan.runtimeChanged && <li>机器运行策略或全局设置有变更</li>}
+    {!!(plan.blacklistAdded || plan.blacklistRemoved) && (
+      <li>IP 黑名单 +{plan.blacklistAdded || 0} / −{plan.blacklistRemoved || 0}</li>
+    )}
   </ul>
 }
 

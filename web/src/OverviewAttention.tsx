@@ -36,15 +36,14 @@ export default function OverviewAttention({
     })),
     ...busyServices.map((report) => {
       const site = byService.get(report.id)
-      const online = nodes.find((node) => node.status === 'online' && site?.nodeIds?.includes(node.id))
       return {
         key: 'errors:' + report.id, title: report.name || site?.name || report.id,
         detail: fmt(report.errors5xx) + ' 次 5xx · ' + fmt(report.requests) + ' 次请求',
         severity: 'bad',
         action: (
           <div className="actions">
-            {site && <a className="link-button" href={'#services?site=' + ident(site.id)}>查看服务</a>}
-            <a className="link-button" href={serviceLogsLink(report.id, online?.id, true, minutes)}>查 5xx 日志</a>
+            {site && <a className="link-button" href={'#services/detail?id=' + ident(site.id) + '&from=' + ident(location.hash)}>查看服务</a>}
+            <a className="link-button" href={serviceLogsLink(report.id, undefined, true, minutes)}>查 5xx 日志</a>
           </div>
         ),
       }
@@ -54,7 +53,7 @@ export default function OverviewAttention({
       return {
         key: 'offline:' + node.id, title: node.name + ' · 离线',
         detail: '心跳 ' + time(node.lastSeen) + ' · ' + count + ' 个已分配服务',
-        severity: count ? 'bad' : 'warn', action: <LinkButton onClick={() => inspectNode(node.id)}>查看节点</LinkButton>,
+        severity: count ? 'bad' : 'warn', action: <LinkButton onClick={() => inspectNode(node.id)}>查看机器</LinkButton>,
       }
     }),
     ...certIssues.map((cert) => ({
@@ -70,27 +69,42 @@ export default function OverviewAttention({
     })),
   ]
   const [visible, setVisible] = useState(false)
+  const [group, setGroup] = useState('')
+  const [ignored, setIgnored] = useState<Record<string, number>>(() => {
+    try { return JSON.parse(localStorage.getItem('ngp-attention-ignored') || '{}') } catch { return {} }
+  })
+  const active = issues.filter((issue) => (ignored[issue.key] || 0) <= Date.now() && (!group || issue.key.startsWith(group + ':')))
+  function ignore(key: string) {
+    const next = Object.fromEntries(Object.entries(ignored).filter(([, until]) => until > Date.now()))
+    next[key] = Date.now() + 86400000
+    localStorage.setItem('ngp-attention-ignored', JSON.stringify(next))
+    setIgnored(next)
+  }
   return (
     <aside className="overview-side">
-      <Panel title="需要关注" tools={issues.length ? <span className="attention-count">{issues.length} 项</span> : undefined} flush>
-        {issues.length ? (
+      <Panel title="需要关注" tools={issues.length ? <select aria-label="关注类型" value={group} onChange={(e) => { setGroup(e.target.value); setVisible(false) }}>
+        <option value="">全部关注</option><option value="failed">发布失败</option>
+        <option value="pending">发布待生效</option><option value="cert">证书</option>
+        <option value="offline">机器</option><option value="errors">服务 5xx</option>
+      </select> : undefined} flush>
+        {active.length ? (
           <>
             <ul className="attention-list">
-              {(visible ? issues : issues.slice(0, 4)).map((item) => (
+              {(visible ? active : active.slice(0, 4)).map((item) => (
                 <li key={item.key} className={item.severity}>
                   {item.severity === 'bad' ? <IconExclamationCircle /> : <IconClockCircle />}
                   <div>
                     <strong>{item.title}</strong>
                     <small>{item.detail}</small>
-                    {item.action}
+                    <div className="actions">{item.action}<LinkButton onClick={() => ignore(item.key)}>忽略 24 小时</LinkButton></div>
                   </div>
                 </li>
               ))}
             </ul>
-            {issues.length > 4 && (
+            {active.length > 4 && (
               <div className="attention-more">
                 <button type="button" className="link-button" aria-expanded={visible} onClick={() => setVisible((v) => !v)}>
-                  {visible ? '收起' : '展开全部 ' + issues.length + ' 项'}
+                  {visible ? '收起' : '展开全部 ' + active.length + ' 项'}
                 </button>
               </div>
             )}
@@ -98,7 +112,7 @@ export default function OverviewAttention({
         ) : (
           <p className="attention-clear">
             {ready && <IconCheckCircle />}
-            {ready ? '当前范围暂无待关注事项' : '暂未取得完整运行状态'}
+            {ready ? '当前筛选暂无待关注事项' : '暂未取得完整运行状态'}
           </p>
         )}
       </Panel>

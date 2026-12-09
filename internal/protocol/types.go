@@ -25,6 +25,7 @@ const (
 	HTTPPolicyCapability        = "site-http-policy"
 	LogFollowCapability         = "log-follow"
 	LogPageCapability           = "log-page"
+	LogStructuredCapability     = "log-structured"
 	IPAccessCapability          = "site-ip-access"
 	IPRealCapability            = "site-ip-realip"
 	AccessControlCapability     = "access-control"
@@ -184,6 +185,7 @@ type Challenge struct {
 }
 
 type LogPolicy struct {
+	HTTPExtra         string `json:"httpExtra,omitempty"`
 	WorkerProcesses   string `json:"workerProcesses,omitempty"`
 	WorkerConnections int    `json:"workerConnections,omitempty"`
 	Enabled           bool   `json:"enabled"`
@@ -191,6 +193,8 @@ type LogPolicy struct {
 	KeepFiles         int    `json:"keepFiles"`
 	ErrorLevel        string `json:"errorLevel,omitempty"`
 }
+
+const HTTPExtraCapability = "http-extra"
 
 type Snapshot struct {
 	Revision             int64           `json:"revision"`
@@ -205,13 +209,14 @@ type Snapshot struct {
 }
 
 type Metrics struct {
-	Time          time.Time     `json:"time"`
-	CPUPercent    float64       `json:"cpuPercent"`
-	MemoryPercent float64       `json:"memoryPercent"`
-	Connections   int64         `json:"connections"`
-	Requests      int64         `json:"requests"`
-	Sites         []SiteMetrics `json:"sites,omitempty"`
-	Hosts         []HostMetrics `json:"hosts,omitempty"`
+	Time          time.Time        `json:"time"`
+	CPUPercent    float64          `json:"cpuPercent"`
+	MemoryPercent float64          `json:"memoryPercent"`
+	Connections   int64            `json:"connections"`
+	Requests      int64            `json:"requests"`
+	Sites         []SiteMetrics    `json:"sites,omitempty"`
+	Hosts         []HostMetrics    `json:"hosts,omitempty"`
+	BlocklistHits map[string]int64 `json:"blocklistHits,omitempty"`
 }
 
 // Counts describe the time window ending at Metrics.Time, rather than process lifetime totals.
@@ -225,20 +230,31 @@ type SiteMetrics struct {
 }
 
 type LogQuery struct {
-	ID          string    `json:"id"`
-	SiteID      string    `json:"siteId,omitempty"`
-	Kind        string    `json:"kind,omitempty"` // access, error, or worker
-	Search      string    `json:"search,omitempty"`
-	Status      int       `json:"status,omitempty"`
-	Limit       int       `json:"limit"`
-	Since       time.Time `json:"since,omitempty"`
-	Until       time.Time `json:"until,omitempty"`
-	Traffic     bool      `json:"traffic,omitempty"`
-	Follow      bool      `json:"follow,omitempty"`
-	Page        bool      `json:"page,omitempty"`
-	CurrentFile bool      `json:"currentFile,omitempty"`
-	Preset      string    `json:"preset,omitempty"`
-	Cursor      string    `json:"cursor,omitempty"`
+	ID            string    `json:"id"`
+	SiteID        string    `json:"siteId,omitempty"`
+	Kind          string    `json:"kind,omitempty"` // access, error, or worker
+	Search        string    `json:"search,omitempty"`
+	Status        int       `json:"status,omitempty"`
+	Limit         int       `json:"limit"`
+	Since         time.Time `json:"since,omitempty"`
+	Until         time.Time `json:"until,omitempty"`
+	Traffic       bool      `json:"traffic,omitempty"`
+	Follow        bool      `json:"follow,omitempty"`
+	Page          bool      `json:"page,omitempty"`
+	CurrentFile   bool      `json:"currentFile,omitempty"`
+	Preset        string    `json:"preset,omitempty"`
+	Cursor        string    `json:"cursor,omitempty"`
+	Hosts         []string  `json:"hosts,omitempty"`
+	Methods       []string  `json:"methods,omitempty"`
+	StatusClasses []int     `json:"statusClasses,omitempty"`
+	Client        string    `json:"client,omitempty"`
+	PathPrefix    string    `json:"pathPrefix,omitempty"`
+	RequestID     string    `json:"requestId,omitempty"`
+	Upstream      string    `json:"upstream,omitempty"`
+	UpstreamID    string    `json:"upstreamId,omitempty"`
+	MinDurationMS float64   `json:"minDurationMs,omitempty"`
+	Blocked       bool      `json:"blocked,omitempty"`
+	ScanStats     bool      `json:"scanStats,omitempty"`
 }
 
 const MaxLogCursor = 32 << 10
@@ -266,6 +282,7 @@ type LogEntry struct {
 	Time           time.Time         `json:"time"`
 	Kind           string            `json:"kind"`
 	SiteID         string            `json:"siteId,omitempty"`
+	NodeID         string            `json:"nodeId,omitempty"`
 	Level          string            `json:"level,omitempty"`
 	Host           string            `json:"host,omitempty"`
 	Method         string            `json:"method,omitempty"`
@@ -280,7 +297,9 @@ type LogEntry struct {
 	Headers        map[string]string `json:"headers,omitempty"`
 	RequestID      string            `json:"requestId,omitempty"`
 	Status         int               `json:"status,omitempty"`
+	BlockedBy      string            `json:"blockedBy,omitempty"`
 	Upstream       string            `json:"upstream,omitempty"`
+	UpstreamID     string            `json:"upstreamId,omitempty"`
 	DurationMS     float64           `json:"durationMs,omitempty"`
 	Bytes          int64             `json:"bytes,omitempty"`
 	Revision       int64             `json:"revision,omitempty"`
@@ -288,15 +307,19 @@ type LogEntry struct {
 }
 
 type LogResult struct {
-	ID          string         `json:"id"`
-	Entries     []LogEntry     `json:"entries"`
-	Error       string         `json:"error,omitempty"`
-	Cursor      string         `json:"cursor,omitempty"`
-	PageStart   string         `json:"pageStart,omitempty"`
-	ScanLimited bool           `json:"scanLimited,omitempty"`
-	More        bool           `json:"more,omitempty"`
-	Gap         bool           `json:"gap,omitempty"`
-	Traffic     *TrafficDetail `json:"traffic,omitempty"`
+	ID           string         `json:"id"`
+	Entries      []LogEntry     `json:"entries"`
+	Error        string         `json:"error,omitempty"`
+	Cursor       string         `json:"cursor,omitempty"`
+	PageStart    string         `json:"pageStart,omitempty"`
+	ScanLimited  bool           `json:"scanLimited,omitempty"`
+	ScannedBytes int64          `json:"scannedBytes,omitempty"`
+	ScannedUntil *time.Time     `json:"scannedUntil,omitempty"`
+	Earliest     *time.Time     `json:"earliest,omitempty"`
+	Stats        *LogStats      `json:"stats,omitempty"`
+	More         bool           `json:"more,omitempty"`
+	Gap          bool           `json:"gap,omitempty"`
+	Traffic      *TrafficDetail `json:"traffic,omitempty"`
 }
 
 type Release struct {

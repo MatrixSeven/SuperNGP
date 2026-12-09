@@ -33,6 +33,8 @@ func (s *Server) detachNode(_ http.ResponseWriter, r *http.Request) (any, error)
 			return err
 		}
 		n.DetachPending = true
+		requestedAt := time.Now().UTC()
+		n.DetachRequestedAt = &requestedAt
 		return put(tx, "node", n.ID, n)
 	})
 	if err == nil {

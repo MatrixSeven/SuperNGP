@@ -1,9 +1,8 @@
 import { useState } from 'react'
 import { Button } from '@arco-design/web-react'
-import { IconCodeBlock, IconEdit, IconLink, IconSafe } from '@arco-design/web-react/icon'
+import { IconSafe } from '@arco-design/web-react/icon'
 import { time } from './api'
 import type { Cert, NodeRow, Site, Upstream } from './models'
-import { serviceLogsLink } from './log-follow'
 import { routeURL } from './router'
 import { Chip, ErrorBox, LinkButton, Panel } from './ui'
 import { NodeStatus, rev } from './node-ui'
@@ -48,18 +47,16 @@ function LiveCertificate({ cert, nodeId, inspect }: { cert: Cert; nodeId: string
 }
 
 export default function ServiceWorkspace({
-  section, openRoutes, site, nodes, groups, certificates, plan, edit, manage, access, issue, issueLabel, switchCertificate, inspectCert, inspectNode, resource, publication, publish,
+  section, openRoutes, site, nodes, groups, certificates, plan, manage, issue, issueLabel, switchCertificate, inspectCert, inspectNode, resource, publication, publish,
 }: {
-  section: 'overview' | 'routes'
+  section: 'overview' | 'routes' | 'security'
   openRoutes: () => void
   site: Site
   nodes: NodeRow[]
   groups: Upstream[]
   certificates: Map<string, Cert>
   plan?: Cert
-  edit: () => void
   manage: () => void
-  access: () => void
   issue?: () => void
   issueLabel: string
   switchCertificate: () => void
@@ -70,44 +67,17 @@ export default function ServiceWorkspace({
   publish: (ids?: string[]) => void
 }) {
   const { data, error, loading } = resource
-  const [view, setView] = useState('')
+  const [view, setView] = useState('draft')
   const deployments = relevantDeployments(data?.deployments)
   const applied = deployments.filter((r) => r.appliedSite)
   const defaultNode = applied.find((row) => row.nodeStatus === 'online') || applied[0]
   const selected = view === 'draft' ? undefined : applied.find((row) => row.nodeId === view) || defaultNode
   const shown = selected?.appliedSite || site
   const cert = certificates.get(shown.certificateId || '')
-  const onlineTarget = deployments.find((row) => row.appliedPresent && row.nodeStatus === 'online')
-  const logNode = (selected?.nodeStatus === 'online' ? selected.nodeId : onlineTarget?.nodeId)
-    || nodes.find((node) => node.status === 'online' && site.nodeIds?.includes(node.id))?.id
-
   return (
     <div id="service-workspace-detail" className="service-detail">
       {section === 'overview' && <>
-      <section className="panel service-identity">
-        <div className="service-identity-title">
-          <div>
-            <div className="service-title-line">
-              <h2>{site.name}</h2>
-              <Chip tone={site.enabled ? 'good' : 'neutral'}>{site.enabled ? '草稿已启用' : '草稿已停用'}</Chip>
-            </div>
-            <p className="service-domains">{site.domains.join(' · ')}</p>
-          </div>
-          <div className="actions">
-            {logNode && <a className="link-button" href={serviceLogsLink(site.id, logNode)}><IconCodeBlock /> 访问日志</a>}
-            <Button icon={<IconEdit />} type="primary" onClick={edit}>编辑服务</Button>
-          </div>
-        </div>
-        <div className="service-identity-bar">
-          <span><IconLink /> {siteListeners(site) || '未设置监听'}</span>
-          <Button type="text" onClick={access}>IP 访问控制</Button>
-        </div>
-      </section>
-
-      <Panel title="机器生效回报" tools={<>
-        {publication.length > 0 && <Button type="primary" onClick={() => publish()}>查看待发布项</Button>}
-        <Button onClick={manage}>部署与下线</Button>
-      </>} flush>
+      <Panel title="生效机器" tools={<Button onClick={manage}>发布与历史</Button>} flush>
         <ErrorBox error={error} />
         {deployments.length ? (
           <ul className="service-worker-list">
@@ -123,9 +93,7 @@ export default function ServiceWorkspace({
                       {node && <NodeStatus node={node} />}
                     </div>
                     <small>
-                      {row.desiredPresent ? '目标 ' + rev(row.desiredRevision) : '目标未包含此服务'}
-                      {' · '}
-                      {row.appliedPresent ? '最近生效 ' + rev(row.appliedRevision) : row.unconfirmed ? '实际状态待确认' : '暂无生效回报'}
+                      <span title={row.appliedPresent ? '版本 ' + rev(row.appliedRevision) : undefined}>{row.appliedPresent ? '已生效' : row.unconfirmed ? '状态待确认' : '未生效'}</span>
                     </small>
                     {state.failure && <small className="danger-text">{state.failure}</small>}
                   </div>
@@ -144,13 +112,13 @@ export default function ServiceWorkspace({
       </Panel>
       </>}
 
-      {section === 'routes' && <Panel title="路由与证书" tools={
+      {section !== 'overview' && <Panel title={section === 'routes' ? '路由' : '证书'} tools={
         <select className="compact-select" aria-label="配置版本视图" value={selected?.nodeId || 'draft'} onChange={(e) => setView(e.target.value)}>
           <option value="draft">当前草稿</option>
           {applied.map((row) => <option key={row.nodeId} value={row.nodeId}>{row.nodeName} · 生效 {rev(row.appliedRevision)}</option>)}
         </select>
       }>
-        <div className="service-routes">
+        {section === 'routes' && <div className="service-routes">
           <header><h3>路由</h3><span>{siteListeners(shown) || '未设置监听'}</span></header>
           {shown.routes.length ? (
             <ul>
@@ -164,7 +132,7 @@ export default function ServiceWorkspace({
                 return (
                   <li key={route.path + ':' + index}>
                     <div><code>{route.path}</code><span>{route.match === 'exact' ? '精确' : '前缀'}</span></div>
-                    <div><span>{route.type === 'static' ? '静态目录' : route.upstreamId ? '上游组' : '反向代理'}</span> <b>{upstream ? <a href={routeURL('services', { tab: 'upstreams', q: upstream.name })}>{backend}</a> : backend}</b></div>
+                    <div><span>{route.type === 'static' ? '静态目录' : route.upstreamId ? '上游' : '反向代理'}</span> <b>{upstream ? <a href={routeURL('upstreams', { upstream: upstream.id, q: upstream.name })}>{backend}</a> : backend}</b></div>
                     <div className="service-route-flags">
                       {route.sse && <Chip tone="blue">SSE</Chip>}
                       {route.webSocket && <Chip tone="blue">WebSocket</Chip>}
@@ -174,8 +142,8 @@ export default function ServiceWorkspace({
               })}
             </ul>
           ) : <p className="workspace-empty">此配置没有路由</p>}
-        </div>
-        <div className="service-tls">
+        </div>}
+        {section === 'security' && <div className="service-tls">
           <header>
             <h3><IconSafe /> {selected ? '生效证书' : '草稿关联证书'}</h3>
             <div className="actions">
@@ -196,7 +164,7 @@ export default function ServiceWorkspace({
               {plan.status === 'failed' ? '签发失败 · 查看与重试' : plan.autoPublish === 'failed' ? '自动发布失败 · 查看' : '查看签发与自动发布进度'}
             </LinkButton>
           )}
-        </div>
+        </div>}
       </Panel>}
     </div>
   )

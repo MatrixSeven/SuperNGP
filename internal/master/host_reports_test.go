@@ -1,6 +1,7 @@
 package master
 
 import (
+	"net/url"
 	"testing"
 	"time"
 
@@ -53,5 +54,18 @@ func TestHostReportsSeparateAliasesAndMatchWildcards(t *testing.T) {
 		if !found {
 			t.Fatalf("missing %+v in %+v", want, rows)
 		}
+		var series []seriesPoint
+		f.call("GET", "/api/metrics/series?"+url.Values{
+			"range": {"1h"}, "group": {"host"}, "id": {site.ID}, "host": {want.Host},
+		}.Encode(), nil, 200, "", &series)
+		var requests, errors5xx int64
+		for _, row := range series {
+			requests += row.Requests
+			errors5xx += row.Errors5xx
+		}
+		if requests != want.Requests || errors5xx != want.Errors5xx {
+			t.Fatalf("unexpected series for %s: requests=%d errors5xx=%d, want %+v", want.Host, requests, errors5xx, want)
+		}
+
 	}
 }

@@ -558,6 +558,13 @@ func TestCredentialRotationAndReleaseRetries(t *testing.T) {
 	if result.UpgradeStatus != "applied" || result.ExpectedVersion != result.Version {
 		t.Fatal("update status incorrect")
 	}
+	var history []upgradeHistoryEntry
+	f.call("GET", "/api/nodes/"+fresh.NodeID+"/upgrades", nil, 200, "", &history)
+	if len(history) != 2 || history[0].Attempt != second.UpgradeAttempt || history[0].Status != "applied" ||
+		history[0].From != "v1" || history[0].Target != "v2" || history[0].StartedAt == nil ||
+		history[1].Attempt != first.UpgradeAttempt || history[1].Status != "failed" || history[1].Error != "temporary error" {
+		t.Fatalf("upgrade attempts or receipts missing: %+v", history)
+	}
 }
 func TestProbeChecksPinnedCertificate(t *testing.T) {
 	f := newFixture(t)

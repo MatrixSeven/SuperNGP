@@ -78,7 +78,7 @@ func supportsHTTP2(version, build string) bool {
 	return false
 }
 func (r *Runtime) capabilities() []string {
-	features := []string{"static", "sse", protocol.HTTP01Capability, protocol.BodySizeCapability, protocol.RuntimeLimitsCapability, protocol.RouteTuningCapability, protocol.HTTPPolicyCapability, protocol.LogFollowCapability, protocol.LogPageCapability, protocol.HostMetricsCapability, "revision-high-water"}
+	features := []string{"static", "sse", protocol.HTTP01Capability, protocol.BodySizeCapability, protocol.RuntimeLimitsCapability, protocol.HTTPExtraCapability, protocol.RouteTuningCapability, protocol.HTTPPolicyCapability, protocol.LogFollowCapability, protocol.LogPageCapability, protocol.LogStructuredCapability, protocol.HostMetricsCapability, "revision-high-water"}
 	if r.upstreamKeepalive {
 		features = append(features, protocol.UpstreamKeepaliveCapability)
 	}

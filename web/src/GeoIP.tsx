@@ -17,7 +17,7 @@ interface GeoIPStatus {
   error?: string
 }
 
-export default function GeoIP() {
+export default function GeoIP({ embedded = false }: { embedded?: boolean }) {
   const [source, setSource] = useState<string>()
   const [proxy, setProxy] = useState<string>()
   const [watching, setWatching] = useState(false)
@@ -55,12 +55,12 @@ export default function GeoIP() {
 
   return (
     <>
-      <Heading title="IP 地理位置" description="在 Master 上解析访问日志中的客户端 IP。">
+      {!embedded && <Heading title="IP 地理位置" description="在 Master 上解析访问日志中的客户端 IP。">
         <Refresh loading={loading && !watching} click={reload} />
-      </Heading>
+      </Heading>}
       <ErrorBox error={error} />
       <div className="settings-grid">
-        <Panel title="当前数据" tools={<Chip tone={busy ? 'warn' : data?.dataset ? 'good' : 'neutral'}>{status}</Chip>}>
+        <Panel title="IP 地理位置" tools={<Chip tone={busy ? 'warn' : data?.dataset ? 'good' : 'neutral'}>{status}</Chip>}>
           {data?.dataset ? (
             <Details items={[
               ['数据库', data.dataset.type],

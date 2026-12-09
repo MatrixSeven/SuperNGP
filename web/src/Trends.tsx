@@ -8,7 +8,7 @@ type Range = '1h' | '24h' | '7d' | '30d' | '90d'
 type Group = 'cluster' | 'node' | 'service'
 type TrendView = 'traffic' | 'errors' | 'latency' | 'resource'
 
-interface SeriesPoint {
+export interface SeriesPoint {
   t: number
   qps: number
   requests: number
@@ -37,7 +37,7 @@ function formatAxis(v: number, unit: 'num' | 'bytes' | 'ms' | 'pct') {
   return fmt(v, v < 10 ? 1 : 0)
 }
 
-function InteractiveChart({
+export function InteractiveChart({
   title,
   summary,
   points,
@@ -53,6 +53,8 @@ function InteractiveChart({
   height?: number
 }) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
+  const [hidden, setHidden] = useState<string[]>([])
+  const visible = lines.filter((line) => !hidden.includes(line.label))
   const [w, setWidth] = useState(640)
   const chart = useRef<SVGSVGElement>(null)
   const needsPlot = points.length > 0
@@ -85,7 +87,7 @@ function InteractiveChart({
     )
   }
 
-  const allVals = points.flatMap((p) => lines.map((l) => l.get(p)))
+  const allVals = points.flatMap((p) => visible.map((l) => l.get(p)))
   const maxVal = Math.max(unit === 'pct' ? 10 : 1, ...allVals)
   const start = points[0].t
   const end = points[points.length - 1].t
@@ -149,17 +151,17 @@ function InteractiveChart({
                   x2={w - padR}
                   y1={y}
                   y2={y}
-                  stroke="#e6ecef"
+                  stroke="var(--line-soft)"
                   strokeDasharray={i === 0 ? undefined : '3 4'}
                 />
-                <text x={padL - 7} y={y + 3} textAnchor="end" fontSize="10" fill="#778793">
+                <text x={padL - 7} y={y + 3} textAnchor="end" fontSize="12" fill="var(--muted)">
                   {formatAxis((maxVal * i) / 3, unit)}
                 </text>
               </g>
             )
           })}
 
-          {lines.map((line, li) => {
+          {visible.map((line, li) => {
             const coords = points.map((p) => `${xOf(p.t).toFixed(1)},${yOf(line.get(p)).toFixed(1)}`).join(' ')
             return (
               <g key={line.label}>
@@ -193,7 +195,7 @@ function InteractiveChart({
                 stroke="#8aa0ad"
                 strokeDasharray="2 2"
               />
-              {lines.map((line) => (
+              {visible.map((line) => (
                 <circle
                   key={line.label}
                   cx={activeX}
@@ -214,7 +216,7 @@ function InteractiveChart({
             style={tooltipRight ? { right: '16px' } : { left: '58px' }}
           >
             <div>{time(activePoint.t)}</div>
-            {lines.map((line) => (
+            {visible.map((line) => (
               <div key={line.label}>
                 {line.label}：<b>{line.format(line.get(activePoint))}</b>
               </div>
@@ -227,13 +229,15 @@ function InteractiveChart({
         <span>{time(start)}</span>
         <span>{time(end)}</span>
       </div>
-      {lines.length > 1 && (
+      {lines.length > 0 && (
         <div className="chart-legend">
           {lines.map((l) => (
-            <span key={l.label} className="chart-legend-item">
+            <button type="button" key={l.label} className="chart-legend-item" aria-pressed={!hidden.includes(l.label)}
+              onClick={() => setHidden((current) => current.includes(l.label)
+                ? current.filter((label) => label !== l.label) : [...current, l.label])}>
               <i className="chart-swatch" style={{ background: l.color }} />
               {l.label}
-            </span>
+            </button>
           ))}
         </div>
       )}
@@ -355,16 +359,12 @@ export default function Trends({
         <div><dt>响应流量</dt><dd>{points.length ? bytes(totalBytes) : '—'}</dd></div>
       </dl>
       {viewMode === 'traffic' ? (
-        <InteractiveChart
-          title="请求与 5xx"
-          summary={points.length ? '按采样区间计数' : '—'}
-          points={points}
-          height={230}
-          lines={[
-            { label: '请求', color: '#176c63', get: (p) => p.requests, format: (v) => fmt(v) + ' 次' },
-            { label: '5xx 错误', color: '#c54637', get: (p) => p.errors5xx, format: (v) => fmt(v) + ' 次' },
-          ]}
-        />
+        <div className="trends-grid">
+          <InteractiveChart title="请求趋势" summary={fmt(totalReqs) + ' 次'} points={points} height={230}
+            lines={[{ label: '请求', color: 'var(--chart-requests)', get: (p) => p.requests, format: (v) => fmt(v) + ' 次' }]} />
+          <InteractiveChart title="5xx 趋势" summary={fmt(total5xx) + ' 次'} points={points} height={230}
+            lines={[{ label: '5xx 错误', color: 'var(--chart-errors)', get: (p) => p.errors5xx, format: (v) => fmt(v) + ' 次' }]} />
+        </div>
       ) : viewMode === 'errors' ? (
         <InteractiveChart
           title="错误分布（4xx / 5xx）"
@@ -372,8 +372,8 @@ export default function Trends({
           points={points}
           height={230}
           lines={[
-            { label: '5xx 服务端错误', color: '#c54637', get: (p) => p.errors5xx, format: (v) => fmt(v) + ' 次' },
-            { label: '4xx 客户端错误', color: '#bb771b', get: (p) => p.errors4xx, format: (v) => fmt(v) + ' 次' },
+            { label: '5xx 服务端错误', color: 'var(--chart-errors)', get: (p) => p.errors5xx, format: (v) => fmt(v) + ' 次' },
+            { label: '4xx 客户端错误', color: 'var(--chart-client-errors)', get: (p) => p.errors4xx, format: (v) => fmt(v) + ' 次' },
           ]}
         />
       ) : viewMode === 'latency' ? (
@@ -386,7 +386,7 @@ export default function Trends({
             lines={[
               {
                 label: '平均延时',
-                color: '#3f78b5',
+                color: 'var(--chart-latency)',
                 get: (p) => p.avgLatencyMs,
                 format: (v) => fmt(v, 1) + ' ms',
               },
@@ -400,7 +400,7 @@ export default function Trends({
             lines={[
               {
                 label: '响应字节',
-                color: '#5a6bc2',
+                color: 'var(--chart-bytes)',
                 get: (p) => p.bytes,
                 format: (v) => bytes(v),
               },
@@ -417,13 +417,13 @@ export default function Trends({
             lines={[
               {
                 label: 'CPU',
-                color: '#1b7f72',
+                color: 'var(--chart-cpu)',
                 get: (p) => p.cpuPercent,
                 format: (v) => fmt(v, 1) + '%',
               },
               {
                 label: '内存',
-                color: '#4a89c7',
+                color: 'var(--chart-memory)',
                 get: (p) => p.memoryPercent,
                 format: (v) => fmt(v, 1) + '%',
               },
@@ -436,7 +436,7 @@ export default function Trends({
             lines={[
               {
                 label: '活跃连接',
-                color: '#d17b2c',
+                color: 'var(--chart-connections)',
                 get: (p) => p.connections,
                 format: (v) => fmt(v) + ' 连接',
               },

@@ -140,7 +140,7 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
     </Panel>
     <Panel title="机器与升级任务" flush>
       {nodeFilter && <div className="panel-toolbar"><a className="link-button" href="#nodes?tab=releases">显示全部机器</a></div>}
-      <Grid rows={nodeFilter ? nodes.filter((node) => node.id === nodeFilter) : nodes} rowKey={(node) => node.id} columns={[
+      <Grid loading={workerState.loading || packages.loading} rows={nodeFilter ? nodes.filter((node) => node.id === nodeFilter) : nodes} rowKey={(node) => node.id} columns={[
         { title: '机器', cell: (node) => <><b>{node.name}</b><small className="subline">{[node.os, node.arch].filter(Boolean).join(' / ') || '平台未知'}</small></> },
         { title: '运行版本', cell: (node) => displayVersion(node.version) || '—' },
         { title: '目标版本', cell: (node) => displayVersion(node.expectedVersion || '') || '—' },
@@ -169,7 +169,7 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
     </Panel>
     <div id="release-packages">
       <Panel title="已上传版本包" flush>
-        <Grid rows={releases} rowKey={(r) => r.id} empty="尚未上传接入程序版本包" columns={[
+        <Grid loading={packages.loading} rows={releases} rowKey={(r) => r.id} empty="尚未上传接入程序版本包" columns={[
           { title: '版本号', cell: (r) => <LinkButton onClick={() => setFocus(r)}>{displayVersion(r.version)}</LinkButton> },
           { title: '目标平台', cell: (r) => r.os + ' / ' + r.arch },
           { title: '文件大小', cell: (r) => bytes(r.size) },

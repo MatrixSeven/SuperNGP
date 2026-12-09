@@ -30,12 +30,14 @@ export interface NodeRow {
   applyError: string
   retiredAt?: string
   detachPending?: boolean
+  detachRequestedAt?: string
   detached?: boolean
   lastSeen: string
   releaseId?: string
   expectedVersion?: string
   upgradeAttempt?: string
   upgradeStatus?: string
+  upgradeStartedAt?: string
   upgradeError?: string
   upgradeTransfer?: {
     mode: 'full' | 'delta'
@@ -181,6 +183,7 @@ export interface Join {
   rejoinOnly?: boolean
 }
 export interface Policy {
+  httpExtra?: string
   workerProcesses?: string
   workerConnections?: number
   enabled: boolean
@@ -189,6 +192,8 @@ export interface Policy {
   errorLevel: string
 }
 export interface LogRow {
+  nodeId?: string
+  blockedBy?: string
   time: string
   kind: string
   siteId?: string

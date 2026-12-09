@@ -21,6 +21,7 @@ const (
 type Node struct {
 	Recovery          *nodeRecovery             `json:"recovery,omitempty"`
 	RetiredAt         *time.Time                `json:"retiredAt,omitempty"`
+	DetachRequestedAt *time.Time                `json:"detachRequestedAt,omitempty"`
 	DetachPending     bool                      `json:"detachPending,omitempty"`
 	Detached          bool                      `json:"detached,omitempty"`
 	ID                string                    `json:"id"`
@@ -41,6 +42,7 @@ type Node struct {
 	ReleaseID         string                    `json:"releaseId,omitempty"`
 	ExpectedVersion   string                    `json:"expectedVersion,omitempty"`
 	UpgradeAttempt    string                    `json:"upgradeAttempt,omitempty"`
+	UpgradeStartedAt  *time.Time                `json:"upgradeStartedAt,omitempty"`
 	UpgradeStatus     string                    `json:"upgradeStatus,omitempty"`
 	UpgradeError      string                    `json:"upgradeError,omitempty"`
 	UpgradeTransfer   *protocol.ReleaseTransfer `json:"upgradeTransfer,omitempty"`
@@ -138,6 +140,27 @@ func (s *Server) nodeRoutes() {
 		}
 		node.Metrics = nil
 		return nodeStatus(node), nil
+	})
+	s.conditionalRoute("GET /api/nodes/{id}/join-status", func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		id := r.PathValue("id")
+		node, err := load[Node](s.db, "node", id)
+		if err != nil {
+			return nil, err
+		}
+		var accepted bool
+		var expires int64
+		err = s.db.QueryRowContext(r.Context(),
+			"SELECT join_hash IS NULL AND token_hash IS NOT NULL,expires FROM auth WHERE worker=?", id).Scan(&accepted, &expires)
+		if err != nil {
+			return nil, err
+		}
+		node.Metrics = nil
+		node = nodeStatus(node)
+		return struct {
+			Node    Node  `json:"node"`
+			Online  bool  `json:"online"`
+			Expires int64 `json:"expires"`
+		}{node, accepted && node.Status == "online" && len(node.Capabilities) > 0, expires}, nil
 	})
 	s.route("POST /api/nodes", true, s.createNode)
 	s.route("PUT /api/nodes/{id}", true, s.editNode)
@@ -391,6 +414,7 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 			failure, failedRevision = n.ApplyError, n.AttemptedRevision
 		}
 		n.LastSeen = time.Now().UTC()
+		oldUpgradeStatus, oldUpgradeError := n.UpgradeStatus, n.UpgradeError
 		if u := in.Upgrade; u != nil && u.ReleaseID != "" && u.ReleaseID == n.ReleaseID {
 			transfer := u.Transfer
 			if !transfer.Valid() {
@@ -407,8 +431,13 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 			}
 		}
 		n.settleUpgradeAtTarget()
+		if n.UpgradeStatus != oldUpgradeStatus || n.UpgradeError != oldUpgradeError {
+			if err = recordUpgradeHistory(tx, n, "", n.LastSeen); err != nil {
+				return err
+			}
+		}
 		if m := in.Metrics; m != nil {
-			if len(m.Sites) > 4096 || len(m.Hosts) > protocol.MaxHostMetrics {
+			if len(m.Sites) > 4096 || len(m.Hosts) > protocol.MaxHostMetrics || len(m.BlocklistHits) > protocol.MaxHostMetrics {
 				return problem(400, "指标数量超限")
 			}
 			if m.Time.IsZero() {
@@ -432,6 +461,10 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 				rate := float64(m.Requests) / m.Time.Sub(n.Metrics.Time).Seconds()
 				n.RequestsPerSecond = &rate
 			}
+			if e := recordBlacklistHits(tx, node, m); e != nil {
+				return e
+			}
+			m.BlocklistHits = nil // Counts have their own 24-hour retention.
 			if n.Metrics == nil || !m.Time.Before(n.Metrics.Time) {
 				n.Metrics = m
 			}

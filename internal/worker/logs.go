@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,6 +49,7 @@ func decodeLine(kind string, line []byte) (protocol.LogEntry, bool) {
 		}
 		record.Kind = kind
 		record.DurationMS = record.Seconds * 1000
+		record.BlockedBy = blockedRuleID(record.Status, record.BlockedBy)
 		if len(record.Path) > 2048 {
 			record.Path = record.Path[:2048]
 		}
@@ -78,7 +81,7 @@ func decodeLine(kind string, line []byte) (protocol.LogEntry, bool) {
 	if len(line) > 2048 {
 		line = line[:2048]
 	}
-	record.LogEntry = protocol.LogEntry{Time: t, Kind: "error", Level: level, Message: string(line)}
+	record.LogEntry = protocol.LogEntry{Time: t.UTC(), Kind: "error", Level: level, Message: string(line)}
 	// Nginx includes these fields on request-scoped errors. Process-wide errors
 	// have no virtual host and retain an empty site and request context.
 	field := func(name string) string {
@@ -91,12 +94,24 @@ func decodeLine(kind string, line []byte) (protocol.LogEntry, bool) {
 	}
 	record.Client = field("client")
 	record.Host = field("server")
+	record.Authority = field("host")
+	if host := protocol.NormalizeHost(record.Authority); host != "" {
+		record.Host = host
+	}
+	record.RequestID = field("request_id")
 	record.Upstream = field("upstream")
 	if request := strings.Fields(field("request")); len(request) >= 2 {
 		record.Method = request[0]
 		record.Path, _, _ = strings.Cut(request[1], "?")
 	}
 	return record.LogEntry, true
+}
+func blockedRuleID(status int, value string) string {
+	id, ok := strings.CutPrefix(value, "r_")
+	if status == 403 && ok && identifier.MatchString(id) {
+		return id
+	}
+	return ""
 }
 func tailLines(path string, kind string, visit func(protocol.LogEntry)) error {
 	f, err := os.Open(path)
@@ -188,13 +203,64 @@ func (r *Runtime) query(q protocol.LogQuery) protocol.LogResult {
 
 func (r *Runtime) logFilter(q protocol.LogQuery) func(*protocol.LogEntry) bool {
 	needle := strings.ToLower(q.Search)
+	client, _ := netip.ParsePrefix(q.Client)
+	clientIP, _ := netip.ParseAddr(q.Client)
+	var host, path string
+	if value, ok := strings.CutPrefix(q.Search, `"host":`); ok {
+		if json.Unmarshal([]byte(value), &host) == nil {
+			host = protocol.NormalizeHost(host)
+		}
+	}
+	if value, ok := strings.CutPrefix(q.Search, `"path":`); ok {
+		_ = json.Unmarshal([]byte(value), &path)
+	}
 	return func(e *protocol.LogEntry) bool {
 		if e.Kind == "error" && !e.Time.Before(r.state.ActiveSince) {
-			e.SiteID = r.state.DomainSites[strings.ToLower(e.Host)]
+			host := strings.ToLower(e.Host)
+			e.SiteID = logErrorSite(r.state.DomainSites, host)
 			e.Revision = r.state.Revision
 		}
-		if e.Time.Before(q.Since) || (q.SiteID != "" && e.SiteID != q.SiteID) || (q.Status != 0 && q.Status != e.Status) {
+		if e.Time.Before(q.Since) || !q.Until.IsZero() && !e.Time.Before(q.Until) || (q.SiteID != "" && e.SiteID != q.SiteID) || (q.Status != 0 && q.Status != e.Status) {
 			return false
+		}
+		if len(q.StatusClasses) > 0 && !slices.Contains(q.StatusClasses, e.Status/100) ||
+			len(q.Methods) > 0 && !slices.Contains(q.Methods, e.Method) ||
+			q.PathPrefix != "" && !strings.HasPrefix(e.Path, q.PathPrefix) ||
+			q.RequestID != "" && e.RequestID != q.RequestID ||
+			q.UpstreamID != "" && e.UpstreamID != q.UpstreamID ||
+			q.Upstream != "" && !slices.Contains(strings.FieldsFunc(e.Upstream, func(r rune) bool { return r == ',' || r == ' ' }), q.Upstream) ||
+			q.MinDurationMS > 0 && e.DurationMS < q.MinDurationMS ||
+			q.Blocked && e.BlockedBy == "" {
+			return false
+		}
+		if len(q.Hosts) > 0 && !BlacklistCovers(q.Hosts, protocol.NormalizeHost(e.Host)) {
+			return false
+		}
+		if q.Client != "" {
+			ip, _ := netip.ParseAddr(e.Client)
+			if !ip.IsValid() || ip.Unmap() != clientIP.Unmap() && !client.Contains(ip.Unmap()) {
+				return false
+			}
+		}
+		switch q.Preset {
+		case "errors":
+			if e.Status < 400 || e.Status >= 600 {
+				return false
+			}
+		case "5xx":
+			if e.Status/100 != 5 {
+				return false
+			}
+		case "slow":
+			if e.DurationMS < 1000 {
+				return false
+			}
+		}
+		if host != "" {
+			return protocol.NormalizeHost(e.Host) == host
+		}
+		if path != "" {
+			return e.Path == path
 		}
 		if needle == "" {
 			return true
@@ -205,6 +271,23 @@ func (r *Runtime) logFilter(q protocol.LogQuery) func(*protocol.LogEntry) bool {
 		b, _ := json.Marshal(e)
 		return strings.Contains(strings.ToLower(string(b)), needle)
 	}
+}
+
+func logErrorSite(sites map[string]string, host string) string {
+	if site, exists := sites[host]; exists {
+		return site
+	}
+	for i := strings.IndexByte(host, '.'); i >= 0; {
+		if site, exists := sites["*"+host[i:]]; exists {
+			return site
+		}
+		next := strings.IndexByte(host[i+1:], '.')
+		if next < 0 {
+			return ""
+		}
+		i += next + 1
+	}
+	return ""
 }
 
 // Segment 0 is the live log. Higher suffixes are older rotations.
@@ -382,6 +465,7 @@ func (s *sampler) collect(r *Runtime) (*protocol.Metrics, error) {
 	}
 	stats := map[string]*protocol.SiteMetrics{}
 	hosts := map[protocol.HostKey]protocol.HostMetrics{}
+	hits := map[string]int64{}
 	budget := int64(4 << 20)
 	positions := map[string]fileCursor{}
 	for _, seg := range segments {
@@ -404,7 +488,7 @@ func (s *sampler) collect(r *Runtime) (*protocol.Metrics, error) {
 		}
 		if budget > 0 && size > pos.Offset {
 			n := min(size-pos.Offset, budget)
-			err = countLogLines(io.NewSectionReader(f, pos.Offset, n), &pos, stats, hosts)
+			err = countLogLines(io.NewSectionReader(f, pos.Offset, n), &pos, stats, hosts, hits)
 			budget -= n
 		}
 		f.Close()
@@ -422,6 +506,9 @@ func (s *sampler) collect(r *Runtime) (*protocol.Metrics, error) {
 	for _, v := range hosts {
 		m.Hosts = append(m.Hosts, v)
 	}
+	if len(hits) > 0 {
+		m.BlocklistHits = hits
+	}
 	if r.state.LogPolicy.Enabled || !r.stub {
 		// Keep node and service counters on the same completed requests. A
 		// stub_status baseline can miss traffic before the first sample or restart.
@@ -429,18 +516,24 @@ func (s *sampler) collect(r *Runtime) (*protocol.Metrics, error) {
 	}
 	return m, nil
 }
-func countLogLines(r io.Reader, pos *fileCursor, stats map[string]*protocol.SiteMetrics, hosts map[protocol.HostKey]protocol.HostMetrics) error {
+func countLogLines(r io.Reader, pos *fileCursor, stats map[string]*protocol.SiteMetrics, hosts map[protocol.HostKey]protocol.HostMetrics, hits map[string]int64) error {
 	return readLogLines(r, pos, func(line []byte) bool {
 		var entry struct {
 			SiteID    string  `json:"siteId"`
 			Host      string  `json:"host"`
 			Authority *string `json:"authority"`
 			Status    int     `json:"status"`
+			BlockedBy string  `json:"blockedBy"`
 			Seconds   float64 `json:"seconds"`
 			Bytes     int64   `json:"bytes"`
 		}
 		if json.Unmarshal(line, &entry) != nil || entry.SiteID == "" {
 			return true
+		}
+		if id := blockedRuleID(entry.Status, entry.BlockedBy); id != "" {
+			if _, seen := hits[id]; seen || len(hits) < protocol.MaxHostMetrics {
+				hits[id]++
+			}
 		}
 		v := stats[entry.SiteID]
 		if v == nil {

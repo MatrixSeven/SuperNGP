@@ -24,7 +24,14 @@ func retention(db queryer) (retentionPolicy, error) {
 }
 func (s *Server) retentionRoutes() {
 	s.historyRoutes()
-	s.route("GET /api/retention", true, func(http.ResponseWriter, *http.Request) (any, error) { return retention(s.db) })
+	s.route("GET /api/retention", true, func(http.ResponseWriter, *http.Request) (any, error) {
+		policy, err := retention(s.db)
+		next := s.maintenanceStarted.Add((time.Since(s.maintenanceStarted)/time.Minute + 1) * time.Minute)
+		return struct {
+			retentionPolicy
+			NextMaintenance time.Time `json:"nextMaintenance"`
+		}{policy, next}, err
+	})
 	s.route("PUT /api/retention", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		var v retentionPolicy
 		if e := read(r, &v); e != nil {
@@ -69,6 +76,9 @@ func exportReport(w http.ResponseWriter, rows []reportRow) error {
 	return cw.Error()
 }
 func (s *Server) maintainNodes() {
+	if err := s.expireBlacklist(time.Now()); err != nil {
+		log.Printf("blacklist expiry: %v", err)
+	}
 	nodes, e := list[Node](s.db, "node")
 	if e != nil {
 		return
@@ -86,6 +96,7 @@ func (s *Server) maintainNodes() {
 			_, _ = s.db.Exec("DELETE FROM samples WHERE worker=? AND time<=(SELECT time FROM samples WHERE worker=? ORDER BY time DESC LIMIT 1 OFFSET ?)", n.ID, n.ID, v.Days*8640)
 		}
 	}
+	_, _ = s.db.Exec("DELETE FROM blacklist_hit_samples WHERE time<?", time.Now().Add(-24*time.Hour).UnixMilli())
 	if _, err := s.pruneHistory(); err != nil {
 		log.Printf("revision retention: %v", err)
 	}
