@@ -19,8 +19,12 @@ export const defaultAcme = (): AcmeOptions => ({
   staging: true,
 })
 
-export const defaultAcmeEmail = (domains: string[]) =>
-  domains[0] ? 'admin@' + domains[0].replace(/^\*\./, '') : ''
+const isIP = (name: string) => name.includes(':') || /^(?:\d{1,3}\.){3}\d{1,3}$/.test(name)
+
+export const defaultAcmeEmail = (domains: string[]) => {
+  const domain = domains.find((name) => !isIP(name))
+  return domain ? 'admin@' + domain.replace(/^\*\./, '') : ''
+}
 
 const normalizeDNSName = (name: string) => name.trim().toLowerCase().replace(/\.$/, '')
 const wildcardRequested = (names: string[]) => names.some((name) => normalizeDNSName(name).startsWith('*.'))
@@ -35,7 +39,7 @@ function matchingDNSZones(zones: Domain[], names: string[]) {
 }
 
 export function matchedAcmeOptions(value: AcmeOptions, zones: Domain[], names: string[]): AcmeOptions {
-  const challenge = wildcardRequested(names) ? 'dns-01' : value.challenge || 'http-01'
+  const challenge = names.some(isIP) ? 'http-01' : wildcardRequested(names) ? 'dns-01' : value.challenge || 'http-01'
   if (challenge !== 'dns-01') return { ...value, challenge, domainId: undefined }
   const matches = matchingDNSZones(zones, names)
   if (matches.some((zone) => zone.id === value.domainId)) return { ...value, challenge }
@@ -102,6 +106,7 @@ export function AcmeFields({
 }) {
   const matches = matchingDNSZones(domains, names)
   const wildcard = wildcardRequested(names)
+  const ip = names.some(isIP)
   return (
     <>
       <div className="form-grid">
@@ -120,11 +125,12 @@ export function AcmeFields({
             value={value.challenge}
             onChange={(e) => change({ ...value, challenge: e.target.value, domainId: undefined })}
           >
-            <option value="http-01" disabled={wildcard}>HTTP-01 · 机器验证</option>
-            <option value="dns-01">DNS-01 · 托管 DNS 验证</option>
+            <option value="http-01" disabled={wildcard && !ip}>HTTP-01 · 机器验证</option>
+            <option value="dns-01" disabled={ip}>DNS-01 · 托管 DNS 验证</option>
           </select>
         </Field>
       </div>
+      {ip && <p className="hint">公网 IP 证书有效期 160 小时，剩余 48 小时开始自动续期。入口机器需要对公网开放 TCP 80。</p>}
       {value.challenge === 'dns-01' ? (
         <Field label="托管 DNS" hint={
           names.length && !matches.length ? '暂无能覆盖全部证书域名的托管 DNS' : '优先匹配最具体的托管域名'

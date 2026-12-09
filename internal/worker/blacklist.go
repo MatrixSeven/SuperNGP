@@ -99,7 +99,7 @@ func mapHostname(domain string) string {
 	case "default", "include", "hostnames", "volatile":
 		return "\\" + domain
 	}
-	return domain
+	return nginxHost(domain)
 }
 
 func (g blacklistGuards) guards(b *strings.Builder, site protocol.Site, index int, challenges map[string][]protocol.Challenge) (plain, tls []string) {

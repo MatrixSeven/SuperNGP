@@ -17,6 +17,7 @@ const (
 	ReleasePath                 = "/api/worker/releases/"
 	CertificatePath             = "/api/worker/certificates/"
 	HTTP01Capability            = "acme-http01"
+	IPCertificateCapability     = "acme-http01-ip"
 	IPv6Capability              = "ipv6"
 	BodySizeCapability          = "site-body-size"
 	RuntimeLimitsCapability     = "runtime-limits"

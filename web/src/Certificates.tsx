@@ -114,7 +114,7 @@ function Issue({
       close={close}
       ok={mode === 'issue' ? '申请证书' : '导入证书'}
       submit={async () => {
-        if (!namesList.length) throw Error('请填写证书域名')
+        if (!namesList.length) throw Error('请填写域名或公网 IP')
         const payload = mode === 'import' ? { chainPem: chain, keyPem: key } : options
         const cert = await request<Cert>('/certificates', 'POST', { name, domains: namesList, ...payload })
         saved(cert.id)
@@ -129,13 +129,13 @@ function Issue({
           ['import', '导入 PEM'],
         ]}
       />
-      <Field label="域名" hint="多个域名用空格或换行分开">
+      <Field label="域名或 IP" hint="多个地址用空格或换行分开">
         <textarea
           required
           rows={2}
           value={names}
           onChange={(e) => setNames(e.target.value)}
-          placeholder="example.com"
+          placeholder="example.com 或公网 IP"
         />
       </Field>
       <Field label="名称（可选）">

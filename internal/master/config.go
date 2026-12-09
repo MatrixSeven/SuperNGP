@@ -266,6 +266,9 @@ func checkRuntimeCapabilities(n Node, snap protocol.Snapshot) error {
 		return problem(409, "Worker %s 尚未报告 Nginx 并发配置能力", n.Name)
 	}
 	for _, ch := range snap.Challenges {
+		if protocol.HostIP(ch.Domain).IsValid() && !slices.Contains(n.Capabilities, protocol.IPCertificateCapability) {
+			return problem(409, "机器 %s 需要升级后才能验证 IP %s", n.Name, ch.Domain)
+		}
 		if ch.IPv6 && !slices.Contains(n.Capabilities, protocol.IPv6Capability) {
 			return problem(409, "Worker %s 无法在 IPv6 上提供 %s 的 HTTP-01 验证", n.Name, ch.Domain)
 		}
@@ -273,6 +276,11 @@ func checkRuntimeCapabilities(n Node, snap protocol.Snapshot) error {
 	for _, site := range snap.Sites {
 		if !site.Enabled {
 			continue
+		}
+		ipHTTPS := site.HTTPSPort != 0 && protocol.HasIPHost(site.Domains)
+		ipv6Host := slices.ContainsFunc(site.Domains, func(domain string) bool { return protocol.HostIP(domain).Is6() })
+		if (ipHTTPS || ipv6Host) && !slices.Contains(n.Capabilities, protocol.IPCertificateCapability) {
+			return problem(409, "机器 %s 需要升级后才能发布 IP 服务 %s", n.Name, site.Name)
 		}
 		if site.IPv6 && !slices.Contains(n.Capabilities, protocol.IPv6Capability) {
 			return problem(409, "Worker %s 无法为服务 %s 监听 IPv6，请检查版本和本机 IPv6 地址", n.Name, site.Name)
@@ -319,9 +327,11 @@ func (s *Server) saveSite(_ http.ResponseWriter, r *http.Request) (any, error) {
 			}
 		}
 		for i, d := range site.Domains {
-			site.Domains[i] = strings.ToLower(strings.TrimSpace(d))
-			if !domainOK(site.Domains[i], true) {
-				return problem(400, "域名无效")
+			site.Domains[i] = protocol.CanonicalHost(d)
+			if ip := protocol.HostIP(site.Domains[i]); ip.IsValid() {
+				site.IPv6 = site.IPv6 || ip.Is6()
+			} else if !domainOK(site.Domains[i], true) {
+				return problem(400, "域名或 IP 地址无效")
 			}
 		}
 		site.DisabledDomains = slices.DeleteFunc(site.DisabledDomains, func(domain string) bool {

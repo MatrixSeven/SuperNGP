@@ -348,6 +348,10 @@ func pair(t *testing.T, domain string) (string, string) {
 		t.Fatal(e)
 	}
 	template := x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: domain}, DNSNames: []string{domain}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(90 * 24 * time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, KeyUsage: x509.KeyUsageDigitalSignature}
+	if ip := net.ParseIP(domain); ip != nil {
+		template.DNSNames = nil
+		template.IPAddresses = []net.IP{ip}
+	}
 	der, e := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
 	if e != nil {
 		t.Fatal(e)

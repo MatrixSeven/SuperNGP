@@ -10,6 +10,29 @@ import (
 	"super-ngp/internal/protocol"
 )
 
+func TestIPHTTPSDefaultAndIPv6Challenge(t *testing.T) {
+	site := protocol.Site{
+		ID: "ip", Enabled: true, IPv6: true, HTTPPort: 80, HTTPSPort: 443,
+		Domains: []string{"203.0.113.18", "2001:db8::18"}, CertificateID: "ipcert",
+	}
+	snapshot := protocol.Snapshot{
+		Revision: 1,
+		Sites:    []protocol.Site{site}, Certificates: []protocol.Certificate{{ID: site.CertificateID}},
+		Challenges: []protocol.Challenge{
+			{Domain: "2001:db8::18", IPv6: true, Token: "token", KeyAuthorization: "token.key"},
+		},
+	}
+	config, err := Render(snapshot, "/revision", 19991, "test", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{"listen 443 ssl default_server;", "listen [::]:443 ssl default_server;", "server_name 203.0.113.18 [2001:db8::18];", "location = /.well-known/acme-challenge/token"} {
+		if !strings.Contains(config, expected) {
+			t.Errorf("missing %q", expected)
+		}
+	}
+}
+
 func TestServerNameRoutingRender(t *testing.T) {
 	first := protocol.Site{
 		ID: "first", Enabled: true, HTTPPort: 8080, HTTPSPort: 8443, CertificateID: "cert",

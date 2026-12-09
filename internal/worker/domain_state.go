@@ -40,7 +40,7 @@ func renderDomainState(b *strings.Builder, site protocol.Site, index int, challe
 		case "default", "include", "hostnames", "volatile":
 			domain = "\\" + domain
 		}
-		fmt.Fprintf(b, "    %s %d;\n", domain, value)
+		fmt.Fprintf(b, "    %s %d;\n", nginxHost(domain), value)
 	}
 	b.WriteString("  }\n")
 
@@ -51,7 +51,7 @@ func renderDomainState(b *strings.Builder, site protocol.Site, index int, challe
 				plain = fmt.Sprintf("$ngp_domain_http_off_%d", index)
 				fmt.Fprintf(b, "  map \"$host:$uri\" %s {\n    default %s;\n", plain, tls)
 			}
-			fmt.Fprintf(b, "    %s:/.well-known/acme-challenge/%s 0;\n", domain, challenge.Token)
+			fmt.Fprintf(b, "    %s:/.well-known/acme-challenge/%s 0;\n", nginxHost(domain), challenge.Token)
 		}
 	}
 	if plain != tls {

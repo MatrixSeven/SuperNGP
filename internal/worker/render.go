@@ -31,7 +31,16 @@ func nginxPath(path string) (string, error) {
 	}
 	return "\"" + s + "\"", nil
 }
-func validDomain(s string) bool { return len(s) <= 253 && domainPattern.MatchString(s) }
+func validDomain(s string) bool {
+	return protocol.HostIP(s).IsValid() || len(s) <= 253 && domainPattern.MatchString(s)
+}
+
+func nginxHost(s string) string {
+	if ip := protocol.HostIP(s); ip.Is6() {
+		return "[" + ip.String() + "]"
+	}
+	return s
+}
 func safeHost(s string) bool {
 	return net.ParseIP(s) != nil || (!strings.Contains(s, "*") && validDomain(s))
 }
@@ -430,9 +439,12 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 		if site.DefaultHTTP {
 			defaultHTTP[site.HTTPPort] = true
 		}
-		if site.DefaultHTTPS {
-			if _, exists := defaultHTTPS[site.HTTPSPort]; !customIngress || site.HTTPSPort == 0 || exists {
-				return "", errors.New("each HTTPS port can have one custom ingress default")
+		// Clients connecting to a literal IP omit SNI and receive the default certificate.
+		ipTLS := site.HTTPSPort != 0 && protocol.HasIPHost(site.Domains)
+		tlsDefault := site.DefaultHTTPS || ipTLS
+		if tlsDefault {
+			if _, exists := defaultHTTPS[site.HTTPSPort]; (!customIngress && !ipTLS) || site.HTTPSPort == 0 || exists {
+				return "", fmt.Errorf("HTTPS port %d can have only one default server, including IP HTTPS", site.HTTPSPort)
 			}
 			defaultHTTPS[site.HTTPSPort] = site.IPv6
 		}
@@ -459,7 +471,11 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 				dualDomains[strings.ToLower(d)] = true
 			}
 		}
-		serverNames := strings.Join(site.Domains, " ")
+		names := make([]string, 0, len(site.Domains))
+		for _, domain := range site.Domains {
+			names = append(names, nginxHost(domain))
+		}
+		serverNames := strings.Join(names, " ")
 		if len(site.ServerNamePatterns) > 0 {
 			if !customIngress || len(site.ServerNamePatterns) > 32 {
 				return "", errors.New("custom ingress can have at most 32 regular-expression server names")
@@ -540,7 +556,7 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 					return "", fmt.Errorf("site %s has no certificate", site.ID)
 				}
 				options = " ssl"
-				if site.DefaultHTTPS {
+				if tlsDefault {
 					options += " default_server"
 				}
 			} else if site.DefaultHTTP {
@@ -676,7 +692,7 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 	}
 	sort.Strings(names)
 	for _, d := range names {
-		v4 := !covered[d]
+		v4 := !covered[d] && !protocol.HostIP(d).Is6()
 		v6 := dualDomains[d] || local.IPv6 != ""
 		// An IPv4-only vhost may already answer the challenge on port 80.
 		// Add a separate challenge-only IPv6 vhost without exposing its routes.
@@ -689,7 +705,7 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 		}
 		ports[80] = false
 		dualPorts[80] = dualPorts[80] || v6
-		fmt.Fprintf(&b, "  server { %sserver_name %s; set $ngp_site '';\n", local.listeners(80, v4, v6, ""), d)
+		fmt.Fprintf(&b, "  server { %sserver_name %s; set $ngp_site '';\n", local.listeners(80, v4, v6, ""), nginxHost(d))
 		writeChallenges([]string{d})
 		b.WriteString("    location / { return 404; }\n  }\n")
 	}

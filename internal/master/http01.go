@@ -47,8 +47,10 @@ func beginHTTPJob(tx *sql.Tx, c *certRecord) error {
 	}
 	signer := ""
 	best := -1
+	hasIP := protocol.HasIPHost(c.Domains)
 	for _, n := range nodes {
-		if !eligible[n.ID] || !slices.Contains(n.Capabilities, protocol.HTTP01Capability) {
+		if !eligible[n.ID] || !slices.Contains(n.Capabilities, protocol.HTTP01Capability) ||
+			hasIP && !slices.Contains(n.Capabilities, protocol.IPCertificateCapability) {
 			continue
 		}
 		priority := 0
@@ -63,6 +65,9 @@ func beginHTTPJob(tx *sql.Tx, c *certRecord) error {
 		}
 	}
 	if signer == "" {
+		if hasIP {
+			return problem(409, "请先升级入口机器以支持公网 IP 签发，并等待心跳")
+		}
 		return problem(409, "入口 Worker 尚未报告 acme-http01 能力，请先升级并等待首次心跳")
 	}
 	now := time.Now().UTC()
@@ -246,6 +251,7 @@ func (s *Server) workerChallenge(_ http.ResponseWriter, r *http.Request) (any, e
 	}
 	var nodes []string
 	var deadline time.Time
+	in.Domain = protocol.CanonicalHost(in.Domain)
 	ch := protocol.Challenge{Domain: in.Domain, Token: in.Token, KeyAuthorization: in.KeyAuthorization}
 	err := transaction(s.db, func(tx *sql.Tx) error {
 		job, status, _, e := assignedHTTPJob(tx, r, in.NodeID)
@@ -372,7 +378,7 @@ func writeChallenge(tx *sql.Tx, nodes []string, ch protocol.Challenge, add bool)
 			dualSite := func(site protocol.Site) bool {
 				return site.Enabled && site.IPv6 && slices.ContainsFunc(site.Domains, func(d string) bool { return matchesIngressDomain(d, ch.Domain) })
 			}
-			entry.IPv6 = slices.ContainsFunc(snap.Sites, dualSite) || slices.ContainsFunc(drafts, func(site protocol.Site) bool { return slices.Contains(site.NodeIDs, id) && dualSite(site) })
+			entry.IPv6 = protocol.HostIP(ch.Domain).Is6() || slices.ContainsFunc(snap.Sites, dualSite) || slices.ContainsFunc(drafts, func(site protocol.Site) bool { return slices.Contains(site.NodeIDs, id) && dualSite(site) })
 			snap.Challenges = append(snap.Challenges, entry)
 			if err := checkCapabilities(n, snap); err != nil {
 				return err
@@ -439,17 +445,28 @@ func validateIssuedMaterial(job http01Job, in protocol.CertificateResult) error 
 	}
 	names := map[string]bool{}
 	for _, d := range job.Domains {
-		names[strings.ToLower(d)] = true
+		if ip := protocol.HostIP(d); ip.IsValid() {
+			names["ip:"+ip.String()] = true
+		} else {
+			names["dns:"+strings.ToLower(d)] = true
+		}
 	}
-	if len(leaf.DNSNames) != len(names) || len(leaf.IPAddresses)+len(leaf.EmailAddresses)+len(leaf.URIs) != 0 {
-		return problem(400, "SAN 与申请的域名集合不一致")
+	if len(leaf.DNSNames)+len(leaf.IPAddresses) != len(names) || len(leaf.EmailAddresses)+len(leaf.URIs) != 0 {
+		return problem(400, "SAN 与申请的域名或 IP 集合不一致")
 	}
 	for _, d := range leaf.DNSNames {
-		d = strings.ToLower(d)
+		d = "dns:" + strings.ToLower(d)
 		if !names[d] {
 			return problem(400, "SAN 含未申请的域名")
 		}
 		delete(names, d)
+	}
+	for _, ip := range leaf.IPAddresses {
+		name := "ip:" + ip.String()
+		if !names[name] {
+			return problem(400, "SAN 含未申请的 IP 地址")
+		}
+		delete(names, name)
 	}
 	if len(leaf.ExtKeyUsage) > 0 && !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageServerAuth) && !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageAny) {
 		return problem(400, "证书用途不包含 TLS 服务端")

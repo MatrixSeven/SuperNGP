@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/mail"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -217,11 +218,12 @@ func (s *Server) createCert(_ http.ResponseWriter, r *http.Request) (any, error)
 		return nil, problem(400, "证书名称或域名数量超限")
 	}
 	for i, d := range c.Domains {
-		c.Domains[i] = strings.ToLower(strings.TrimSpace(d))
-		if !domainOK(c.Domains[i], true) {
-			return nil, problem(400, "域名无效")
+		c.Domains[i] = protocol.CanonicalHost(d)
+		if !protocol.HostIP(c.Domains[i]).IsValid() && !domainOK(c.Domains[i], true) {
+			return nil, problem(400, "域名或 IP 地址无效")
 		}
 	}
+	c.Domains = uniqueCertificateNames(c.Domains)
 	if c.ChainPEM != "" || c.KeyPEM != "" {
 		c.Challenge = "import"
 		l, e := leaf(c)
@@ -229,7 +231,10 @@ func (s *Server) createCert(_ http.ResponseWriter, r *http.Request) (any, error)
 			return nil, problem(400, "证书与私钥无效或不匹配")
 		}
 		if len(c.Domains) == 0 {
-			c.Domains = l.DNSNames
+			c.Domains = slices.Clone(l.DNSNames)
+			for _, ip := range l.IPAddresses {
+				c.Domains = append(c.Domains, ip.String())
+			}
 		}
 		if e = usableCert(c, c.Domains); e != nil {
 			return nil, problem(400, "%s", e)
@@ -267,11 +272,36 @@ func (s *Server) createCert(_ http.ResponseWriter, r *http.Request) (any, error)
 	return c.view(), nil
 }
 
+func uniqueCertificateNames(names []string) []string {
+	seen := make(map[string]bool, len(names))
+	return slices.DeleteFunc(names, func(name string) bool {
+		duplicate := seen[name]
+		seen[name] = true
+		return duplicate
+	})
+}
+
+var sharedIPv4 = netip.MustParsePrefix("100.64.0.0/10")
+
 func validateACMERequest(db queryer, c *certRecord) error {
 	if c.Challenge != "http-01" && c.Challenge != "dns-01" {
 		return problem(400, "请选择 HTTP-01 或 DNS-01")
 	}
 	c.Email = strings.TrimSpace(c.Email)
+	hasIP := protocol.HasIPHost(c.Domains)
+	if hasIP {
+		if c.Challenge != "http-01" {
+			return problem(400, "公网 IP 证书需要 HTTP-01 验证")
+		}
+		if c.Email == "" {
+			return problem(400, "申请 IP 证书需要填写联系邮箱")
+		}
+		for _, name := range c.Domains {
+			if ip := protocol.HostIP(name); ip.IsValid() && (!ip.IsGlobalUnicast() || ip.IsPrivate() || sharedIPv4.Contains(ip)) {
+				return problem(400, "%s 不是可公开验证的 IP 地址", name)
+			}
+		}
+	}
 	if c.Email == "" && len(c.Domains) != 0 {
 		c.Email = "admin@" + strings.TrimPrefix(c.Domains[0], "*.")
 	}
@@ -642,15 +672,17 @@ func (s *Server) maintenance(first bool) {
 		if c.Status == "issued" && c.AutoPublish == "pending" {
 			s.publishIssuedSite(&c)
 		}
-		if !c.ExpiresAt.IsZero() && time.Until(c.ExpiresAt) <= 30*24*time.Hour {
+		renewBefore, retryAfter := certificateRenewalWindow(c)
+		remaining := time.Until(c.ExpiresAt)
+		if !c.ExpiresAt.IsZero() && remaining <= renewBefore {
 			kind, title := "cert_expiring", "证书即将到期"
-			if time.Until(c.ExpiresAt) <= 0 {
+			if remaining <= 0 {
 				kind, title = "cert_expired", "证书已过期"
 			}
 			s.notice("expiry:"+c.ID+":"+kind, kind, title, c.Name+" "+c.ExpiresAt.Format(time.RFC3339))
 		}
-		due := c.ExpiresAt.IsZero() || time.Until(c.ExpiresAt) <= 30*24*time.Hour
-		if c.Challenge != "import" && due && (time.Since(c.LastAttempt) >= 12*time.Hour || first && (c.Status == "issuing" || c.Status == "queued")) {
+		due := c.ExpiresAt.IsZero() || remaining <= renewBefore
+		if c.Challenge != "import" && due && (time.Since(c.LastAttempt) >= retryAfter || first && (c.Status == "issuing" || c.Status == "queued")) {
 			if err := s.queueIssue(c.ID); err != nil && c.Challenge == "http-01" {
 				s.recordUnassignedHTTPFailure(c.ID, err)
 			}
@@ -659,4 +691,12 @@ func (s *Server) maintenance(first bool) {
 			_, _ = s.checkCertificate(s.ctx, c.ID, false)
 		}
 	}
+}
+
+func certificateRenewalWindow(c certRecord) (before, retry time.Duration) {
+	if protocol.HasIPHost(c.Domains) {
+		// Let's Encrypt IP certificates are valid for 160 hours.
+		return 48 * time.Hour, 2 * time.Hour
+	}
+	return 30 * 24 * time.Hour, 12 * time.Hour
 }

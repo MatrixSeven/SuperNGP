@@ -37,7 +37,7 @@ var managedServerDirectives = strings.Fields(`
 	proxy_cache proxy_cache_bypass proxy_cache_key proxy_cache_use_stale proxy_cache_valid proxy_connect_timeout
 	proxy_hide_header proxy_http_version proxy_ignore_headers proxy_no_cache proxy_pass proxy_read_timeout
 	proxy_request_buffering proxy_send_timeout proxy_set_header return rewrite root sendfile set ssl_ciphers ssl_prefer_server_ciphers
-	ssl_protocols ssl_session_cache ssl_session_timeout try_files underscores_in_headers
+	ssl_protocols ssl_session_cache ssl_session_tickets ssl_session_timeout try_files underscores_in_headers
 `)
 
 type ingressToken struct {

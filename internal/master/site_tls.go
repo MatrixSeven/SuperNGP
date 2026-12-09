@@ -99,7 +99,7 @@ func (s *Server) issueSiteCertificate(_ http.ResponseWriter, r *http.Request) (a
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		c.Name, c.Domains = site.Name, site.Domains
+		c.Name, c.Domains = site.Name, uniqueCertificateNames(slices.Clone(site.Domains))
 		if err := validateACMERequest(tx, &c); err != nil {
 			return err
 		}

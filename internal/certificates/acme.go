@@ -25,6 +25,8 @@ import (
 	"sync"
 	"time"
 
+	"super-ngp/internal/protocol"
+
 	"github.com/go-acme/lego/v4/certcrypto"
 	"github.com/go-acme/lego/v4/certificate"
 	"github.com/go-acme/lego/v4/challenge"
@@ -113,9 +115,13 @@ func issueWithProvider(ctx context.Context, stateDir, endpoint string, req Reque
 	domains := make([]string, 0, len(req.Domains))
 	seen := make(map[string]bool)
 	for _, domain := range req.Domains {
-		domain, err = normalizeHost(domain, true)
-		if err != nil {
-			return "", "", err
+		if ip := protocol.HostIP(strings.TrimSpace(domain)); ip.IsValid() {
+			domain = ip.String()
+		} else {
+			domain, err = normalizeHost(domain, true)
+			if err != nil {
+				return "", "", err
+			}
 		}
 		if strings.HasPrefix(domain, "*.") && req.Challenge != "dns-01" {
 			return "", "", errors.New("wildcard certificates require DNS-01")
@@ -127,6 +133,13 @@ func issueWithProvider(ctx context.Context, stateDir, endpoint string, req Reque
 	}
 	if len(domains) == 0 || len(domains) > 100 {
 		return "", "", errors.New("provide one to 100 certificate domains")
+	}
+	obtain := certificate.ObtainRequest{Domains: domains, Bundle: true}
+	if protocol.HasIPHost(domains) {
+		if req.Challenge != "http-01" {
+			return "", "", errors.New("IP certificates require HTTP-01")
+		}
+		obtain.Profile = "shortlived"
 	}
 	client, err := accountClient(ctx, stateDir, email.Address, endpoint)
 	if err != nil {
@@ -140,7 +153,6 @@ func issueWithProvider(ctx context.Context, stateDir, endpoint string, req Reque
 	if err != nil {
 		return "", "", err
 	}
-	obtain := certificate.ObtainRequest{Domains: domains, Bundle: true}
 	var marker string
 	if localIssuer {
 		// ARI replacement is valid only under the account that obtained the old
