@@ -28,12 +28,13 @@ func (s *Server) accountRoutes() {
 
 func (s *Server) systemAbout(_ http.ResponseWriter, r *http.Request) (any, error) {
 	result := struct {
-		Version   string `json:"version"`
-		GoVersion string `json:"goVersion"`
-		Platform  string `json:"platform"`
-		Revision  string `json:"revision,omitempty"`
-		BuiltAt   string `json:"builtAt,omitempty"`
-		DataBytes int64  `json:"dataBytes"`
+		Version          string `json:"version"`
+		GoVersion        string `json:"goVersion"`
+		Platform         string `json:"platform"`
+		Revision         string `json:"revision,omitempty"`
+		BuiltAt          string `json:"builtAt,omitempty"`
+		DataBytes        *int64 `json:"dataBytes,omitempty"`
+		DataUsagePartial bool   `json:"dataUsagePartial,omitempty"`
 	}{Version: s.opts.Version, GoVersion: runtime.Version(), Platform: runtime.GOOS + "/" + runtime.GOARCH}
 	if build, ok := debug.ReadBuildInfo(); ok {
 		for _, setting := range build.Settings {
@@ -45,27 +46,36 @@ func (s *Server) systemAbout(_ http.ResponseWriter, r *http.Request) (any, error
 			}
 		}
 	}
-	err := filepath.WalkDir(s.opts.DataDir, func(_ string, entry fs.DirEntry, err error) error {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil // WAL files or temporary releases can disappear while traversing.
-		}
-		if err != nil {
-			return err
-		}
+	root := filepath.Clean(s.opts.DataDir)
+	var total int64
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err := r.Context().Err(); err != nil {
 			return err
+		}
+		if err != nil {
+			if path == root {
+				return err
+			}
+			// WAL files or temporary releases can disappear while traversing.
+			result.DataUsagePartial = result.DataUsagePartial || !errors.Is(err, fs.ErrNotExist)
+			return nil
 		}
 		if !entry.Type().IsRegular() {
 			return nil
 		}
 		info, err := entry.Info()
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
 		if err == nil {
-			result.DataBytes += info.Size()
+			total += info.Size()
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			result.DataUsagePartial = true
 		}
-		return err
+		return nil
 	})
-	return result, err
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
+	if err == nil {
+		result.DataBytes = &total
+	}
+	return result, nil
 }

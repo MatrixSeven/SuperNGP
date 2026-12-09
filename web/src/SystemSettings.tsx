@@ -165,14 +165,18 @@ function AccessSecurity() {
 function About() {
   const [help, setHelp] = useState(false)
   const data = useResource((signal) => request<{
-    version: string; goVersion: string; platform: string; revision?: string; builtAt?: string; dataBytes: number
+    version: string; goVersion: string; platform: string; revision?: string; builtAt?: string
+    dataBytes?: number; dataUsagePartial?: boolean
   }>('/system/about', 'GET', undefined, signal), [])
+  const usage = data.data?.dataBytes
+  const usageLabel = usage === undefined ? (data.data && '暂无法读取') :
+    bytes(usage) + (data.data?.dataUsagePartial ? '（统计不完整）' : '')
   return <Panel title="关于" tools={<Refresh click={data.reload} loading={data.loading} />}>
     <ErrorBox error={data.error} />
     <Details items={[
       ['Master 版本', data.data?.version], ['构建平台', data.data?.platform],
       ['Go 版本', data.data?.goVersion], ['源代码版本', data.data?.revision],
-      ['提交时间', time(data.data?.builtAt)], ['数据目录用量', data.data && bytes(data.data.dataBytes)],
+      ['提交时间', time(data.data?.builtAt)], ['数据目录用量', usageLabel],
     ]} />
     <LinkButton onClick={() => setHelp(true)}>查看备份说明</LinkButton>
     {help && <Sheet title="部署文档 · 在线备份" close={() => setHelp(false)}>
