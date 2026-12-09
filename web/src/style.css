@@ -814,7 +814,7 @@ pre {
   place-items: center;
   padding: 32px;
 }
-.login-form form {
+.login-form .login-actions {
   width: min(340px, 100%);
   gap: 18px;
 }

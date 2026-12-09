@@ -1,24 +1,17 @@
 package master
 
 import (
-	"bytes"
 	"context"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/crypto/bcrypt"
 )
 
 type Options struct {
@@ -28,7 +21,6 @@ type Options struct {
 	ArtifactsDir string
 	PublicURL    string
 	Username     string
-	Password     string
 	Version      string
 	UI           http.Handler
 }
@@ -114,7 +106,6 @@ func New(opts Options) (*Server, error) {
 		db.Close()
 		return nil, err
 	}
-	s.opts.Password = ""
 	s.loadGeoIP()
 	s.routes()
 	s.startBackground()
@@ -129,41 +120,27 @@ func (s *Server) Close() error {
 }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
 func (s *Server) bootstrap() error {
-	_, err := load[administrator](s.db, "system", "admin")
-	if err == nil {
-		return nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	password := s.opts.Password
-	generated := password == ""
-	if generated {
-		password = secret(24)
-	}
-	if len(password) < 10 || len(password) > 72 {
-		return errors.New("initial admin password must have 10 to 72 bytes")
-	}
-	digest, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
-	if err != nil {
-		return err
-	}
-	if generated {
-		path := filepath.Join(s.opts.DataDir, "initial-admin-password")
-		// A crash before the first commit may leave the generated password here.
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
-		if err != nil {
+	return transaction(s.db, func(tx *sql.Tx) error {
+		admin, err := load[administrator](tx, "system", "admin")
+		if errors.Is(err, sql.ErrNoRows) {
+			admin.Username = s.opts.Username
+			if err = put(tx, "system", "admin", admin); err != nil {
+				return err
+			}
+		} else if err != nil {
 			return err
 		}
-		if _, err = file.WriteString(password + "\n"); err != nil {
-			file.Close()
+		if _, err = load[consoleUser](tx, consoleUserKind, legacyConsoleUser); !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if err = file.Close(); err != nil {
-			return err
+		owner := consoleUser{ID: legacyConsoleUser, Name: admin.Username}
+		if s.wechat != nil && len(s.wechat.allowlist) == 1 {
+			for wxID := range s.wechat.allowlist {
+				owner.WechatKey = s.wechat.identityKey(wxID)
+			}
 		}
-	}
-	return put(s.db, "system", "admin", administrator{s.opts.Username, digest})
+		return put(tx, consoleUserKind, owner.ID, owner)
+	})
 }
 func (s *Server) routes() {
 	s.route("GET /healthz", false, func(http.ResponseWriter, *http.Request) (any, error) {
@@ -178,15 +155,15 @@ func (s *Server) routes() {
 		}
 		return map[string]string{"status": "ready"}, nil
 	})
-	s.route("POST /api/login", false, s.login)
 	s.consoleIPRoutes()
 	s.route("POST /api/logout", true, s.logout)
-	s.route("GET /api/session", true, func(http.ResponseWriter, *http.Request) (any, error) {
-		a, e := load[administrator](s.db, "system", "admin")
-		return map[string]any{"username": a.Username, "version": s.opts.Version}, e
+	s.route("GET /api/session", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		user, err := s.sessionUser(r)
+		return map[string]string{"username": user.Name, "version": s.opts.Version}, err
 	})
 	s.accountRoutes()
 	s.passkeyRoutes()
+	s.invitationRoutes()
 	s.nodeRoutes()
 	s.configRoutes()
 	s.tagRoutes()
@@ -207,7 +184,7 @@ func (s *Server) route(pattern string, admin bool, fn handler) {
 	s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if (admin || pattern == "POST /api/login") && !s.consoleIP.allowed(r) {
+		if admin && !s.consoleIP.allowed(r) {
 			send(w, r, 403, map[string]string{"error": "当前 IP 不在控制台白名单内"})
 			return
 		}
@@ -260,35 +237,30 @@ func (s *Server) baseURL(r *http.Request) string {
 	return scheme + "://" + r.Host
 }
 func (s *Server) authenticated(r *http.Request) bool {
-	c, err := r.Cookie("ngp_session")
-	if err != nil || len(c.Value) != 43 {
-		return false
-	}
-	var one int
-	return s.db.QueryRow("SELECT 1 FROM sessions WHERE hash=? AND expires>?", hash(c.Value), time.Now().Unix()).Scan(&one) == nil
+	_, err := sessionUserID(s.db, r)
+	return err == nil
 }
-func (s *Server) login(w http.ResponseWriter, r *http.Request) (any, error) {
-	var input struct{ Username, Password string }
-	if err := read(r, &input); err != nil {
-		return nil, err
+
+func sessionUserID(db queryer, r *http.Request) (string, error) {
+	cookie, err := r.Cookie("ngp_session")
+	if err != nil || len(cookie.Value) != 43 {
+		return "", problem(401, "请先登录")
 	}
-	host, _, _ := net.SplitHostPort(r.RemoteAddr)
-	if err := s.allowLoginAttempt(host); err != nil {
-		return nil, err
+	var id string
+	err = db.QueryRow("SELECT user_id FROM sessions WHERE hash=? AND expires>? AND user_id<>''",
+		hash(cookie.Value), time.Now().Unix()).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = problem(401, "请先登录")
 	}
-	admin, err := load[administrator](s.db, "system", "admin")
+	return id, err
+}
+
+func (s *Server) sessionUser(r *http.Request) (consoleUser, error) {
+	id, err := sessionUserID(s.db, r)
 	if err != nil {
-		return nil, err
+		return consoleUser{}, err
 	}
-	pw := bcrypt.CompareHashAndPassword(admin.Hash, []byte(input.Password))
-	if subtle.ConstantTimeCompare([]byte(admin.Username), []byte(input.Username)) != 1 || pw != nil {
-		return nil, problem(401, "用户名或密码错误")
-	}
-	s.clearLoginAttempts(host)
-	if err := s.startSession(w, r, admin.Hash); err != nil {
-		return nil, err
-	}
-	return map[string]any{"username": admin.Username, "version": s.opts.Version}, nil
+	return load[consoleUser](s.db, consoleUserKind, id)
 }
 
 func (s *Server) allowLoginAttempt(key string) error {
@@ -323,35 +295,23 @@ func (s *Server) clearLoginAttempts(key string) {
 	s.loginMu.Unlock()
 }
 
-// startSession is shared by password and allowlisted WeChat login.
-func (s *Server) startSession(w http.ResponseWriter, r *http.Request, verifiedPasswordHash []byte) error {
-	return s.startSessionVerified(w, r, func(tx *sql.Tx) error {
-		if verifiedPasswordHash == nil {
-			return nil
-		}
-		admin, err := load[administrator](tx, "system", "admin")
-		if err != nil {
-			return err
-		}
-		if !bytes.Equal(admin.Hash, verifiedPasswordHash) {
-			return problem(401, "管理员密码已变更，请重新登录")
-		}
-		return nil
-	})
-}
-
-func (s *Server) startSessionVerified(w http.ResponseWriter, r *http.Request, verify func(*sql.Tx) error) error {
+func (s *Server) startSession(w http.ResponseWriter, r *http.Request, userID string, verify func(*sql.Tx) error) error {
+	if userID == "" {
+		return problem(401, "请先登录")
+	}
 	now := time.Now()
 	token := secret(32)
 	exp := now.Add(12 * time.Hour)
 	if err := transaction(s.db, func(tx *sql.Tx) error {
-		if err := verify(tx); err != nil {
-			return err
+		if verify != nil {
+			if err := verify(tx); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec("DELETE FROM sessions WHERE expires<=?", now.Unix()); err != nil {
 			return err
 		}
-		_, err := tx.Exec("INSERT INTO sessions(hash,expires) VALUES(?,?)", hash(token), exp.Unix())
+		_, err := tx.Exec("INSERT INTO sessions(hash,expires,user_id) VALUES(?,?,?)", hash(token), exp.Unix(), userID)
 		return err
 	}); err != nil {
 		return err

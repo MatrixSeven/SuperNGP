@@ -25,13 +25,16 @@ func main() {
 	data := flag.String("data-dir", "./master-data", "private SQLite, certificate and release directory")
 	artifacts := flag.String("artifacts-dir", "./bin", "directory containing worker-OS-ARCH artifacts")
 	origin := flag.String("public-url", "", "Master origin used by enrollment commands and the panel")
-	username := flag.String("admin-user", "admin", "initial administrator username")
+	username := flag.String("admin-user", "admin", "initial console member display name")
 	tlsCert := flag.String("tls-cert", "", "HTTPS certificate chain")
 	tlsKey := flag.String("tls-key", "", "HTTPS private key")
 	requireHTTPS := flag.Bool("require-https", false, "require an HTTPS public URL and TLS or a loopback reverse proxy")
 	restoreID := flag.String("restore-id", "", "identify a newly restored backup and start Worker reconciliation")
 	showVersion := flag.Bool("version", false, "print Master version")
 	flag.Parse()
+	if flag.NArg() != 0 {
+		log.Fatal("unexpected positional argument")
+	}
 	if *showVersion {
 		fmt.Println(version)
 		return
@@ -65,7 +68,7 @@ func main() {
 	wc := master.WechatConfig{AppID: os.Getenv("NGP_WECHAT_APP_ID"), AppSecret: os.Getenv("NGP_WECHAT_APP_SECRET"), AdminIDs: adminIDs, Environment: os.Getenv("NGP_WECHAT_ENV"), ProviderURL: os.Getenv("NGP_WECHAT_PROVIDER_URL"), GatewayURL: os.Getenv("NGP_WECHAT_GATEWAY_URL"), Channel: os.Getenv("NGP_WECHAT_CHANNEL"), PublicOrigin: wechatOrigin}
 	s, err := master.New(master.Options{
 		Wechat: wc, DataDir: *data, ArtifactsDir: *artifacts, PublicURL: *origin, Username: *username,
-		Password: os.Getenv("SUPER_NGP_ADMIN_PASSWORD"), Version: version, UI: web.Handler(), RestoreID: *restoreID,
+		Version: version, UI: web.Handler(), RestoreID: *restoreID,
 	})
 	if err != nil {
 		log.Fatal(err)

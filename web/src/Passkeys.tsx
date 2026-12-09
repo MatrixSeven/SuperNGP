@@ -59,11 +59,9 @@ export function PasskeySettings() {
   const rows = useResource((signal) => request<{ enabled: boolean; items: Passkey[] }>('/account/passkeys', 'GET', undefined, signal), [])
   const [adding, setAdding] = useState(false)
   const [name, setName] = useState('')
-  const [password, setPassword] = useState('')
   const [removing, setRemoving] = useState<Passkey>()
   function closeAdd() {
     setAdding(false)
-    setPassword('')
     setName('')
   }
   const canAdd = !!rows.data?.enabled && supported()
@@ -82,7 +80,7 @@ export function PasskeySettings() {
     {adding && <FormDialog title="添加通行密钥" close={closeAdd} ok="创建 Passkey" submit={async () => {
       try {
         const { publicKey } = await request<{ publicKey: PublicKeyCredentialCreationOptionsJSON }>('/account/passkeys/register/options', 'POST', {
-          name: name.trim(), currentPassword: password,
+          name: name.trim(),
         })
         const attestation = await startRegistration({ optionsJSON: publicKey })
         await request('/account/passkeys/register/finish', 'POST', attestation)
@@ -95,9 +93,6 @@ export function PasskeySettings() {
     }}>
       <Field label="设备名称">
         <input required maxLength={48} placeholder="例如 我的手机" value={name} onChange={(e) => setName(e.target.value)} />
-      </Field>
-      <Field label="当前管理员密码">
-        <input required type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
       </Field>
     </FormDialog>}
     {removing && <FormDialog title="移除通行密钥" close={() => setRemoving(undefined)} ok="确认移除" danger submit={async () => {

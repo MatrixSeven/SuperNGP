@@ -8,7 +8,9 @@ import http.server
 import json
 import os
 import pathlib
+import hashlib
 import secrets
+import sqlite3
 import signal
 import socket
 import ssl
@@ -90,7 +92,16 @@ def diagnostic_logs(directory):
         raise
 
 
-def capture_console(base, password, directory):
+def fixture_session(data_dir):
+    # Seed a temporary smoke-test database. No production authentication path is used here.
+    token = secrets.token_urlsafe(32)
+    with sqlite3.connect(data_dir / "master.db", timeout=5) as db:
+        db.execute("INSERT INTO sessions(hash,expires,user_id) VALUES(?,?,?)",
+                   (hashlib.sha256(token.encode()).hexdigest(), int(time.time()) + 3600, "owner"))
+    return token
+
+
+def capture_console(base, session, directory):
     from playwright.sync_api import expect, sync_playwright
 
     output = pathlib.Path(directory)
@@ -98,10 +109,8 @@ def capture_console(base, password, directory):
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         page = browser.new_page(viewport={"width": 1440, "height": 960})
+        page.context.add_cookies([{"name": "ngp_session", "value": session, "url": base, "httpOnly": True}])
         page.goto(base, wait_until="domcontentloaded")
-        page.get_by_label("账号").fill("admin")
-        page.get_by_label("密码").fill(password)
-        page.get_by_role("button", name="登录控制台").click()
         expect(page.get_by_role("heading", name="运行总览")).to_be_visible()
         expect(page.get_by_role("button", name="worker-a", exact=True).first).to_be_visible()
         page.screenshot(path=output / "super-ngp-overview.png", animations="disabled")
@@ -155,9 +164,12 @@ def smoke(args):
         urllib.request.ProxyHandler({}),
         urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
     )
+    session = ""
 
     def request(path, method="GET", data=None, headers=None, want=200):
         headers = dict(headers or {})
+        if session:
+            headers["Cookie"] = "ngp_session=" + session
         if data is not None and not isinstance(data, bytes):
             headers["Content-Type"] = "application/json"
             data = json.dumps(data).encode()
@@ -179,14 +191,12 @@ def smoke(args):
         stack.callback(upstream.shutdown)
         root = pathlib.Path(temp)
         stack.enter_context(diagnostic_logs(root))
-        password = secrets.token_urlsafe(24)
-
         def start_master():
             with (root / "master.log").open("ab") as log:
                 instance = subprocess.Popen(
                     [master, "--data-dir", root / "master", "--listen", f"127.0.0.1:{master_port}",
                      "--public-url", base, "--artifacts-dir", release],
-                    stdout=log, stderr=log, env=dict(env, SUPER_NGP_ADMIN_PASSWORD=password),
+                    stdout=log, stderr=log, env=env,
                 )
             stack.callback(end_process, instance)
             wait_for(lambda: request("/healthz") if instance.poll() is None else False, "Master startup")
@@ -194,7 +204,7 @@ def smoke(args):
 
         controller = start_master()
         request("/api/nodes", want=401)
-        request("/api/login", "POST", {"username": "admin", "password": password})
+        session = fixture_session(root / "master")
         assert b"Super NGP" in request("/")
 
         def start_worker(name, address):
@@ -256,7 +266,7 @@ def smoke(args):
         assert node_report["requests"] >= 2 and node_report["errors5xx"] >= 1, node_report
         print("PASS enrollment, real Nginx publish, normalized logs and service reports", flush=True)
         if args.screenshots:
-            capture_console(base, password, args.screenshots)
+            capture_console(base, session, args.screenshots)
             print("PASS actual Chromium desktop and mobile console", flush=True)
 
         with socket.socket() as conflict:

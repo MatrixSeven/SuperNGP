@@ -9,7 +9,6 @@ import http.server
 import json
 import os
 import pathlib
-import secrets
 import shlex
 import socket
 import ssl
@@ -19,7 +18,7 @@ import threading
 import urllib.error
 import urllib.request
 
-from smoke import Upstream, diagnostic_logs, end_process, end_worker, free_ports, wait_for
+from smoke import Upstream, diagnostic_logs, end_process, end_worker, fixture_session, free_ports, wait_for
 
 
 def verify_namespace():
@@ -41,12 +40,15 @@ def smoke(args):
     directory_url = f"https://127.0.0.1:{acme_port}/dir"
     domain = "worker-cert.example.test"
     ingress = ["127.0.0.2", "127.0.0.3"]
-    password = secrets.token_urlsafe(24)
     api = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    session = ""
 
     def request(path, method="GET", body=None):
+        headers = {"Content-Type": "application/json"}
+        if session:
+            headers["Cookie"] = "ngp_session=" + session
         req = urllib.request.Request(origin + path, data=json.dumps(body).encode() if body is not None else None,
-                                     headers={"Content-Type": "application/json"}, method=method)
+                                     headers=headers, method=method)
         try:
             with api.open(req, timeout=30) as res:
                 return json.load(res)
@@ -101,11 +103,10 @@ def smoke(args):
 
         wait_for(ca_ready, "local ACME CA", 8)
         master_data = root / "master-data"
-        master_env = dict(os.environ, SUPER_NGP_ADMIN_PASSWORD=password)
         process("master", [master, "--listen", f"127.0.0.1:{master_port}", "--public-url", origin,
-                           "--data-dir", master_data, "--artifacts-dir", binaries], extra_env=master_env)
+                           "--data-dir", master_data, "--artifacts-dir", binaries])
         wait_for(lambda: request("/healthz"), "Master startup", 8)
-        request("/api/login", "POST", {"username": "admin", "password": password})
+        session = fixture_session(master_data)
 
         nodes = {}
         for i, address in enumerate(ingress, start=1):

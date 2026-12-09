@@ -1,5 +1,4 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
-import type { FormEvent } from 'react'
 import { Button } from '@arco-design/web-react'
 import {
   IconApps,
@@ -25,7 +24,7 @@ import Nodes from './Nodes'
 import Certificates from './Certificates'
 import Logs from './Logs'
 import Settings from './Settings'
-import SystemSettings, { PasswordResetDoc } from './SystemSettings'
+import SystemSettings from './SystemSettings'
 import WechatLogin from './WechatLogin'
 import { PasskeyLogin } from './Passkeys'
 import CommandPalette from './CommandPalette'
@@ -104,27 +103,10 @@ function Brand() {
   )
 }
 
-function Login({ done, expired }: { done: (s: Session) => void; expired: boolean }) {
-  const [name, setName] = useState('admin'),
-    [password, setPassword] = useState(''),
-    [error, setError] = useState(''),
-    [busy, setBusy] = useState(false),
+function Login({ done, expired, invite }: { done: (s: Session) => void; expired: boolean; invite: string }) {
+  const [error, setError] = useState(''),
     [finishing, setFinishing] = useState(false),
-    [passkeyBusy, setPasskeyBusy] = useState(false),
-    [passwordHelp, setPasswordHelp] = useState(false)
-  async function submit(e: FormEvent) {
-    e.preventDefault()
-    if (finishing || busy || passkeyBusy) return
-    setBusy(true)
-    setError('')
-    try {
-      done(await request('/login', 'POST', { username: name, password }))
-    } catch (e) {
-      setError(message(e))
-    } finally {
-      setBusy(false)
-    }
-  }
+    [passkeyBusy, setPasskeyBusy] = useState(false)
   return (
     <main className="login">
       <section className="login-aside">
@@ -141,39 +123,16 @@ function Login({ done, expired }: { done: (s: Session) => void; expired: boolean
         </div>
       </section>
       <section className="login-form">
-        <form className="form-stack" onSubmit={submit}>
+        <div className="form-stack login-actions">
           <span className="login-lock">
             <IconLock />
           </span>
-          <h2>管理员登录</h2>
+          <h2>{invite ? '接受邀请' : '登录控制台'}</h2>
+          {invite && <p className="hint">使用微信验证身份，即可加入 Super NGP。</p>}
           <ErrorBox error={error || (expired ? '登录已过期，请重新登录' : '')} />
-          <PasskeyLogin done={done} disabled={busy || finishing} setBusy={setPasskeyBusy} onError={setError} />
-          <label className="field">
-            <span>账号</span>
-            <input
-              required
-              autoComplete="username"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </label>
-          <label className="field">
-            <span>密码</span>
-            <input
-              required
-              type="password"
-              autoComplete="current-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
-          </label>
-          <Button htmlType="submit" size="large" type="primary" loading={busy || finishing} disabled={passkeyBusy}>
-            登录控制台
-          </Button>
-          <WechatLogin done={done} setFinishing={setFinishing} />
-          <button type="button" className="link-button" onClick={() => setPasswordHelp(true)}>密码重置见部署文档</button>
-          {passwordHelp && <PasswordResetDoc close={() => setPasswordHelp(false)} />}
-        </form>
+          {!invite && <PasskeyLogin done={done} disabled={finishing} setBusy={setPasskeyBusy} onError={setError} />}
+          <WechatLogin key={invite} invite={invite} disabled={passkeyBusy} done={done} setFinishing={setFinishing} />
+        </div>
       </section>
     </main>
   )
@@ -285,7 +244,11 @@ export default function App() {
         )}
       </div>
     )
-  if (!session) return <Login expired={expired} done={(next) => { setExpired(false); setSession(next) }} />
+  if (!session) return <Login expired={expired} invite={pageId === 'invite' ? params.get('token') || '' : ''}
+    done={(next) => {
+      if (pageId === 'invite') location.replace('#overview')
+      setExpired(false); setSession(next)
+    }} />
   const Page = page.view
   return (
     <div className="shell">

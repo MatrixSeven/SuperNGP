@@ -86,10 +86,6 @@ func Backup(ctx context.Context, dataDir, output, environmentFile string) error 
 	if err := backupACME(dataDir, stage); err != nil {
 		return fmt.Errorf("backup ACME accounts: %w", err)
 	}
-	err = copyBackupFile(filepath.Join(dataDir, "initial-admin-password"), filepath.Join(stage, "initial-admin-password"), nil)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
 	if environmentFile != "" {
 		if err := copyBackupFile(environmentFile, filepath.Join(stage, "deployment.env"), nil); err != nil {
 			return fmt.Errorf("backup deployment environment: %w", err)

@@ -14,30 +14,32 @@ make release VERSION=v1.4.2
   --artifacts-dir ./bin/v1.4.2
 ```
 
-打开 `http://127.0.0.1:8080`。首次启动默认账号 `admin`，随机密码保存在 Master 数据目录的 `initial-admin-password`。也可首次启动前由主管服务使用 `SUPER_NGP_ADMIN_PASSWORD` 提供密码。数据目录应由 Master 的专用系统身份读写。
+数据目录应由 Master 的专用系统身份读写。首次使用前配置可访问的 HTTPS 入口和微信登录参数，使用已配置的微信身份登录。
 
 跨机器部署时，将 `--listen` 指向受信任的网络接口，配置 Worker 可访问的 `--public-url`。Master 支持 `--tls-cert` 和 `--tls-key`，也可以放在已有 HTTPS 入口后，配置入口实际使用的 HTTPS URL。用于引导安装的 Worker 文件放在 `--artifacts-dir`，按发行包文件名保留。
 
 ### Passkey 登录
 
-使用配置在 `--public-url` 的控制台 HTTPS 域名访问。在「告警与设置 → 系统设置 → 访问安全」添加通行密钥，输入当前管理员密码并完成设备验证。之后从登录页点「使用 Passkey 登录」，设备验证通过即可进入控制台。支持登记多台设备，丢失设备时可从同一页面移除对应的通行密钥。
+使用配置在 `--public-url` 的控制台 HTTPS 域名访问。登录后在「告警与设置 → 系统设置 → 访问安全」添加通行密钥并完成设备验证。之后从登录页点「使用 Passkey 登录」，设备验证通过即可进入控制台。每个成员可登记和管理自己的多台设备。
 
-SQLite 备份包含 Passkey 公钥记录。通行密钥与访问域名绑定，更换域名后可用密码或微信登录，再从新域名重新添加。
+SQLite 备份包含 Passkey 公钥记录。通行密钥与访问域名绑定，更换域名后可用微信登录，再从新域名重新添加。
 
 ### 微信登录
 
-Master 可用专用的应用接入微信扫码与微信内授权。为 Master 的运行环境提供以下参数，应用密钥由部署环境保管。扫码身份须匹配管理员允许列表，成功后使用与密码登录相同的 Master 会话。
+Master 通过专用的应用接入微信扫码与微信内授权。为 Master 的运行环境提供以下参数，应用密钥由部署环境保管。初始成员通过配置名单登录，其他成员通过邀请绑定微信。
 
 | 环境变量 | 用途 |
 | --- | --- |
 | `NGP_WECHAT_APP_ID` | Super NGP 对应的应用 ID |
 | `NGP_WECHAT_APP_SECRET` | 由同一个应用提供的签名密钥 |
-| `NGP_WECHAT_ADMIN_IDS` | 允许登录的数字用户 ID，以逗号分隔 |
+| `NGP_WECHAT_ADMIN_IDS` | 初始成员的数字用户 ID，以逗号分隔 |
 | `NGP_WECHAT_ENV` | 默认为 `prod`，可选 `test` 或 `dev` |
 | `NGP_WECHAT_PUBLIC_ORIGIN` | 微信回跳的 Master 入口，默认使用 `--public-url` |
 | `NGP_WECHAT_PROVIDER_URL`、`NGP_WECHAT_GATEWAY_URL`、`NGP_WECHAT_CHANNEL` | 启用时须提供服务地址、登录网关地址及渠道，不预设服务商 |
 
 扫码可以在配置好的面板登录。手机微信内授权使用当前配置的入口回跳 `/auth/wechat/callback`，入口需能从手机访问。专用应用参数齐全后启用微信登录。
+
+登录后在「访问安全 → 成员与邀请」生成链接。链接有效期为 24 小时，一次微信验证成功后即用完。电脑可扫码，手机可在微信内打开链接完成绑定。每个成员都可以访问同一套管理功能。
 
 ## 登记 Worker
 

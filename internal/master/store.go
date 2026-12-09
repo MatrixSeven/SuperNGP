@@ -55,7 +55,7 @@ func openStore(dir string) (*sql.DB, error) {
 		CREATE TABLE IF NOT EXISTS http01_challenges (domain TEXT NOT NULL, token TEXT NOT NULL, job TEXT NOT NULL, authorization TEXT NOT NULL, PRIMARY KEY(domain,token));
 		CREATE INDEX IF NOT EXISTS http01_job_challenges ON http01_challenges(job);
 		CREATE TABLE IF NOT EXISTS wechat_tickets (digest TEXT PRIMARY KEY, expires INTEGER NOT NULL);
-		CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+		CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL, user_id TEXT NOT NULL DEFAULT '');
 		CREATE TABLE IF NOT EXISTS revisions (id INTEGER PRIMARY KEY AUTOINCREMENT, worker TEXT NOT NULL, created INTEGER NOT NULL, body BLOB NOT NULL);
 		CREATE INDEX IF NOT EXISTS revision_worker ON revisions(worker,id);
 		CREATE TABLE IF NOT EXISTS samples (worker TEXT NOT NULL, time INTEGER NOT NULL, body BLOB NOT NULL, PRIMARY KEY(worker,time));
@@ -69,6 +69,14 @@ func openStore(dir string) (*sql.DB, error) {
 		CREATE TABLE IF NOT EXISTS notification_outbox (id TEXT PRIMARY KEY, event_id TEXT NOT NULL, channel TEXT NOT NULL, created INTEGER NOT NULL, next_at INTEGER NOT NULL, body BLOB NOT NULL, UNIQUE(event_id, channel));
 		CREATE INDEX IF NOT EXISTS notification_outbox_due ON notification_outbox(next_at);
 	`)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	var userIDColumn int
+	if err = db.QueryRow("SELECT count(*) FROM pragma_table_info('sessions') WHERE name='user_id'").Scan(&userIDColumn); err == nil && userIDColumn == 0 {
+		_, err = db.Exec("ALTER TABLE sessions ADD COLUMN user_id TEXT NOT NULL DEFAULT ''")
+	}
 	if err != nil {
 		db.Close()
 		return nil, err

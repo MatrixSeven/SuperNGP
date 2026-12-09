@@ -8,14 +8,13 @@ import http.server
 import json
 import os
 from pathlib import Path
-import secrets
 import subprocess
 import tempfile
 import threading
 import urllib.error
 import urllib.request
 
-from smoke import Upstream, end_process, end_worker, free_ports, stop_nginx, wait_for
+from smoke import Upstream, end_process, end_worker, fixture_session, free_ports, stop_nginx, wait_for
 
 
 def smoke(args):
@@ -24,16 +23,19 @@ def smoke(args):
     worker = release / "worker-linux-amd64"
     master_port, http_port = free_ports(2)
     origin = f"http://127.0.0.1:{master_port}"
-    password = secrets.token_urlsafe(24)
-    env = dict(os.environ, SUPER_NGP_ADMIN_PASSWORD=password)
+    env = os.environ.copy()
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())
     )
+    session = ""
 
     def request(path, method="GET", data=None, status=200):
+        headers = {"Content-Type": "application/json"}
+        if session:
+            headers["Cookie"] = "ngp_session=" + session
         req = urllib.request.Request(origin + path, method=method,
                                      data=json.dumps(data).encode() if data is not None else None,
-                                     headers={"Content-Type": "application/json"})
+                                     headers=headers)
         try:
             result = opener.open(req, timeout=5)
         except urllib.error.HTTPError as error:
@@ -64,13 +66,10 @@ def smoke(args):
             wait_for(lambda: request("/readyz"), "Master readiness")
             return process
 
-        def login():
-            request("/api/login", "POST", {"username": "admin", "password": password})
-
         original = root / "master"
         restored = root / "restored"
         controller = start_master(original)
-        login()
+        session = fixture_session(original)
         node = request("/api/nodes", "POST", {"name": "Recovery worker", "address": "127.0.0.2"})
         data = root / "worker"
         logs = root / "logs"
@@ -108,7 +107,7 @@ def smoke(args):
         end_process(controller)
         start_master(restored, "--restore-id", "smoke-recovery")
         request("/api/session", status=401)
-        login()
+        session = fixture_session(restored)
         observed = wait_for(lambda: row()["recovery"] if row()["recovery"]["state"] == "observed" else False,
                             "Worker observes backup mismatch")
         assert observed["reportedApplied"] == after and observed["durableWatermark"]

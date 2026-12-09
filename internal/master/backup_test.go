@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -68,24 +67,4 @@ func TestOnlineBackupIncludesValidatedWorkerRelease(t *testing.T) {
 	if _, err := os.Stat(rejected); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("incomplete destination is visible: %v", err)
 	}
-}
-
-func TestResetAdminPasswordRevokesSessions(t *testing.T) {
-	dir := t.TempDir()
-	f := fixtureAt(t, dir)
-	f.call("GET", "/readyz", nil, 200, "", nil)
-	old, err := load[administrator](f.core.db, "system", "admin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := ResetAdminPassword(context.Background(), dir, "new-test-password"); err != nil {
-		t.Fatal(err)
-	}
-	f.call("GET", "/api/session", nil, 401, "", nil)
-	f.call("POST", "/api/login", map[string]string{"username": "admin", "password": "test-only-password"}, 401, "", nil)
-	if err := f.core.startSession(httptest.NewRecorder(), httptest.NewRequest("POST", f.server.URL, nil), old.Hash); err == nil {
-		t.Fatal("pending login using the old hash cannot issue a new session")
-	}
-	f.call("POST", "/api/login", map[string]string{"username": "admin", "password": "new-test-password"}, 200, "", nil)
-	f.call("GET", "/api/session", nil, 200, "", nil)
 }

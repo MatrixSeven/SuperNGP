@@ -18,33 +18,23 @@ import (
 )
 
 func runMaintenance(args []string) bool {
-	if len(args) == 0 || args[0] != "backup" && args[0] != "reset-password" {
+	if len(args) == 0 || args[0] != "backup" {
 		return false
 	}
 	cmd := flag.NewFlagSet(args[0], flag.ExitOnError)
 	dataDir := cmd.String("data-dir", "./master-data", "existing Master data directory")
-	var output, environmentFile *string
-	if args[0] == "backup" {
-		output = cmd.String("output", "", "new destination directory")
-		environmentFile = cmd.String("environment-file", "", "optional deployment environment file to back up")
-	}
+	output := cmd.String("output", "", "new destination directory")
+	environmentFile := cmd.String("environment-file", "", "optional deployment environment file to back up")
 	_ = cmd.Parse(args[1:])
 	if cmd.NArg() != 0 {
 		log.Fatal("unexpected argument")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if args[0] == "backup" {
-		if err := master.Backup(ctx, *dataDir, *output, *environmentFile); err != nil {
-			log.Fatal(err)
-		}
-		fmt.Println("Master backup verified:", *output)
-		return true
-	}
-	if err := master.ResetAdminPassword(ctx, *dataDir, os.Getenv("SUPER_NGP_ADMIN_PASSWORD")); err != nil {
+	if err := master.Backup(ctx, *dataDir, *output, *environmentFile); err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println("Administrator password updated and sessions revoked")
+	fmt.Println("Master backup verified:", *output)
 	return true
 }
 

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { PasskeySettings } from './Passkeys'
+import ConsoleMembers from './ConsoleMembers'
 import { Button, Message } from '@arco-design/web-react'
 import { request, time, useResource } from './api'
 import { bytes } from './models'
@@ -120,26 +121,14 @@ const settingsSections = [
   ['notifications', '告警与通知'], ['security', '访问安全'], ['about', '关于'],
 ] as const
 
-export function PasswordResetDoc({ close }: { close: () => void }) {
-  return <Sheet title="部署文档 · 重置管理员密码" close={close}>
-    <p>在 Master 主机，用服务用户运行下方命令。通过该进程的 <code>SUPER_NGP_ADMIN_PASSWORD</code> 环境变量提供新密码。</p>
-    <pre>master reset-password --data-dir /var/lib/super-ngp</pre>
-    <p>如果部署使用其他数据目录，请传入实际路径。重置后所有后台会话失效。</p>
-  </Sheet>
-}
-
 interface ConsoleAccess {
   allowlist: string[]
   clientIp: string
 }
 function AccessSecurity() {
   const access = useResource((signal) => request<ConsoleAccess>('/console-access', 'GET', undefined, signal), [])
-  const [password, setPassword] = useState(false)
   const [logout, setLogout] = useState(false)
   const [ranges, setRanges] = useState<string>()
-  const [current, setCurrent] = useState('')
-  const [next, setNext] = useState('')
-  function closePassword() { setPassword(false); setCurrent(''); setNext('') }
   return <>
     <Panel title="控制台 IP 白名单" tools={
       <Button disabled={!access.data} onClick={() => setRanges(access.data!.allowlist.join('\n'))}>编辑白名单</Button>
@@ -150,21 +139,13 @@ function AccessSecurity() {
         ['允许访问', access.data?.allowlist.length ? access.data.allowlist.join(' · ') : '未启用'],
       ]} />
     </Panel>
-    <Panel title="管理员账户" tools={<Button type="primary" onClick={() => setPassword(true)}>修改密码</Button>}>
+    <Panel title="当前账户">
       <Details items={[[ '会话时长', '登录后 12 小时' ]]} />
       <LinkButton onClick={() => setLogout(true)}>退出其他会话</LinkButton>
     </Panel>
     <PasskeySettings />
+    <ConsoleMembers />
     <BlacklistSettings />
-    {password && <FormDialog title="修改管理员密码" close={closePassword} submit={async () => {
-      await request('/account/password', 'PUT', { currentPassword: current, newPassword: next })
-      closePassword(); Message.success('密码已生效，其他会话已退出')
-    }}>
-      <Field label="当前密码"><input required type="password" autoComplete="current-password" value={current}
-        onChange={(e) => setCurrent(e.target.value)} /></Field>
-      <Field label="新密码" hint="10–72 字节"><input required minLength={10} maxLength={72} type="password"
-        autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} /></Field>
-    </FormDialog>}
     {logout && <FormDialog title="退出其他会话" close={() => setLogout(false)} ok="确认退出" danger submit={async () => {
       const result = await request<{ removed: number }>('/account/logout-others', 'POST', {})
       setLogout(false); Message.success('已退出 ' + result.removed + ' 个其他会话')

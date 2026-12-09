@@ -39,7 +39,7 @@ type fixture struct {
 
 func fixtureAt(t *testing.T, dir string) *fixture {
 	t.Helper()
-	s, err := New(Options{DataDir: dir, ArtifactsDir: filepath.Join(dir, "bin"), Password: "test-only-password", Version: "test"})
+	s, err := New(Options{DataDir: dir, ArtifactsDir: filepath.Join(dir, "bin"), Version: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,8 +47,17 @@ func fixtureAt(t *testing.T, dir string) *fixture {
 	jar, _ := cookiejar.New(nil)
 	f := &fixture{t, s, h, &http.Client{Jar: jar}}
 	t.Cleanup(func() { h.Close(); s.Close() })
-	f.call("POST", "/api/login", map[string]string{"username": "admin", "password": "test-only-password"}, 200, "", nil)
+	f.authenticate(legacyConsoleUser)
 	return f
+}
+func (f *fixture) authenticate(userID string) {
+	f.t.Helper()
+	req := httptest.NewRequest(http.MethodPost, f.server.URL, nil)
+	out := httptest.NewRecorder()
+	if err := f.core.startSession(out, req, userID, nil); err != nil {
+		f.t.Fatal(err)
+	}
+	f.client.Jar.SetCookies(req.URL, out.Result().Cookies())
 }
 func newFixture(t *testing.T) *fixture { return fixtureAt(t, t.TempDir()) }
 func (f *fixture) call(method, path string, in any, code int, token string, out any) []byte {
@@ -183,7 +192,7 @@ func TestEnrollmentScopeAndPersistence(t *testing.T) {
 	}
 	f.server.Close()
 	f.core.Close()
-	s, e := New(Options{DataDir: dir, Password: "different-password"})
+	s, e := New(Options{DataDir: dir})
 	if e != nil {
 		t.Fatal(e)
 	}
