@@ -27,6 +27,7 @@ import Logs from './Logs'
 import Settings from './Settings'
 import SystemSettings, { PasswordResetDoc } from './SystemSettings'
 import WechatLogin from './WechatLogin'
+import { PasskeyLogin } from './Passkeys'
 import CommandPalette from './CommandPalette'
 import { Blocklist } from './BlockIP'
 import AccessPolicies from './AccessPolicies'
@@ -109,10 +110,11 @@ function Login({ done, expired }: { done: (s: Session) => void; expired: boolean
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
     [finishing, setFinishing] = useState(false),
+    [passkeyBusy, setPasskeyBusy] = useState(false),
     [passwordHelp, setPasswordHelp] = useState(false)
   async function submit(e: FormEvent) {
     e.preventDefault()
-    if (finishing || busy) return
+    if (finishing || busy || passkeyBusy) return
     setBusy(true)
     setError('')
     try {
@@ -145,6 +147,7 @@ function Login({ done, expired }: { done: (s: Session) => void; expired: boolean
           </span>
           <h2>管理员登录</h2>
           <ErrorBox error={error || (expired ? '登录已过期，请重新登录' : '')} />
+          <PasskeyLogin done={done} disabled={busy || finishing} setBusy={setPasskeyBusy} onError={setError} />
           <label className="field">
             <span>账号</span>
             <input
@@ -164,7 +167,7 @@ function Login({ done, expired }: { done: (s: Session) => void; expired: boolean
               onChange={(e) => setPassword(e.target.value)}
             />
           </label>
-          <Button htmlType="submit" size="large" type="primary" loading={busy || finishing}>
+          <Button htmlType="submit" size="large" type="primary" loading={busy || finishing} disabled={passkeyBusy}>
             登录控制台
           </Button>
           <WechatLogin done={done} setFinishing={setFinishing} />

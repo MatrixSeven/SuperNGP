@@ -34,6 +34,7 @@ type Options struct {
 }
 type Server struct {
 	wechat             *wechatLogin
+	passkeys           *passkeyService
 	db                 *sql.DB
 	opts               Options
 	mux                *http.ServeMux
@@ -94,6 +95,11 @@ func New(opts Options) (*Server, error) {
 	s := &Server{wechat: wechat, db: db, opts: opts, mux: http.NewServeMux(), ctx: ctx, cancel: cancel, attempts: map[string]attempt{}, logs: map[string]*logJob{}, watch: map[string]chan struct{}{}, issuing: map[string]bool{}}
 	s.deliveryWake = make(chan struct{}, 1)
 	if err := s.bootstrap(); err != nil {
+		cancel()
+		db.Close()
+		return nil, err
+	}
+	if s.passkeys, err = newPasskeyService(db, opts.PublicURL); err != nil {
 		cancel()
 		db.Close()
 		return nil, err
@@ -180,6 +186,7 @@ func (s *Server) routes() {
 		return map[string]any{"username": a.Username, "version": s.opts.Version}, e
 	})
 	s.accountRoutes()
+	s.passkeyRoutes()
 	s.nodeRoutes()
 	s.configRoutes()
 	s.tagRoutes()
@@ -266,30 +273,9 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
-	now := time.Now()
-	s.loginMu.Lock()
-	a := s.attempts[host]
-	if !a.reset.After(now) {
-		a = attempt{reset: now.Add(time.Minute)}
+	if err := s.allowLoginAttempt(host); err != nil {
+		return nil, err
 	}
-	if a.count >= 10 {
-		s.loginMu.Unlock()
-		return nil, problem(429, "登录尝试过多，请稍后重试")
-	}
-	if len(s.attempts) > 2048 {
-		for h, v := range s.attempts {
-			if !v.reset.After(now) {
-				delete(s.attempts, h)
-			}
-		}
-		if len(s.attempts) > 2048 && a.count == 0 {
-			s.loginMu.Unlock()
-			return nil, problem(429, "登录繁忙")
-		}
-	}
-	a.count++
-	s.attempts[host] = a
-	s.loginMu.Unlock()
 	admin, err := load[administrator](s.db, "system", "admin")
 	if err != nil {
 		return nil, err
@@ -298,29 +284,69 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) (any, error) {
 	if subtle.ConstantTimeCompare([]byte(admin.Username), []byte(input.Username)) != 1 || pw != nil {
 		return nil, problem(401, "用户名或密码错误")
 	}
-	s.loginMu.Lock()
-	delete(s.attempts, host)
-	s.loginMu.Unlock()
+	s.clearLoginAttempts(host)
 	if err := s.startSession(w, r, admin.Hash); err != nil {
 		return nil, err
 	}
 	return map[string]any{"username": admin.Username, "version": s.opts.Version}, nil
 }
 
+func (s *Server) allowLoginAttempt(key string) error {
+	now := time.Now()
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	a := s.attempts[key]
+	if !a.reset.After(now) {
+		a = attempt{reset: now.Add(time.Minute)}
+	}
+	if a.count >= 10 {
+		return problem(429, "登录尝试过多，请稍后重试")
+	}
+	if len(s.attempts) > 2048 {
+		for h, v := range s.attempts {
+			if !v.reset.After(now) {
+				delete(s.attempts, h)
+			}
+		}
+		if len(s.attempts) > 2048 && a.count == 0 {
+			return problem(429, "登录繁忙")
+		}
+	}
+	a.count++
+	s.attempts[key] = a
+	return nil
+}
+
+func (s *Server) clearLoginAttempts(key string) {
+	s.loginMu.Lock()
+	delete(s.attempts, key)
+	s.loginMu.Unlock()
+}
+
 // startSession is shared by password and allowlisted WeChat login.
 func (s *Server) startSession(w http.ResponseWriter, r *http.Request, verifiedPasswordHash []byte) error {
+	return s.startSessionVerified(w, r, func(tx *sql.Tx) error {
+		if verifiedPasswordHash == nil {
+			return nil
+		}
+		admin, err := load[administrator](tx, "system", "admin")
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(admin.Hash, verifiedPasswordHash) {
+			return problem(401, "管理员密码已变更，请重新登录")
+		}
+		return nil
+	})
+}
+
+func (s *Server) startSessionVerified(w http.ResponseWriter, r *http.Request, verify func(*sql.Tx) error) error {
 	now := time.Now()
 	token := secret(32)
 	exp := now.Add(12 * time.Hour)
 	if err := transaction(s.db, func(tx *sql.Tx) error {
-		if verifiedPasswordHash != nil {
-			admin, err := load[administrator](tx, "system", "admin")
-			if err != nil {
-				return err
-			}
-			if !bytes.Equal(admin.Hash, verifiedPasswordHash) {
-				return problem(401, "管理员密码已变更，请重新登录")
-			}
+		if err := verify(tx); err != nil {
+			return err
 		}
 		if _, err := tx.Exec("DELETE FROM sessions WHERE expires<=?", now.Unix()); err != nil {
 			return err

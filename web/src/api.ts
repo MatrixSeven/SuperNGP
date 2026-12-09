@@ -23,7 +23,8 @@ export async function request<T>(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
-  if (path === '/login' || path === '/logout' || path === '/account/password') resetValidators()
+  const signIn = path === '/login' || path === '/auth/passkey/login/finish'
+  if (signIn || path === '/logout' || path === '/account/password') resetValidators()
   const generation = sessionGeneration
   const previous = method === 'GET' ? validators.get(path) : undefined
   const multipart = body instanceof FormData
@@ -48,7 +49,7 @@ export async function request<T>(
   if (!response.ok) {
     if (response.status === 401 && generation === sessionGeneration) {
       resetValidators()
-      if (path !== '/login' && path !== '/session') window.dispatchEvent(new Event('session-ended'))
+      if (!signIn && path !== '/session') window.dispatchEvent(new Event('session-ended'))
     }
     throw new ApiError(response.status, result?.error || response.statusText)
   }

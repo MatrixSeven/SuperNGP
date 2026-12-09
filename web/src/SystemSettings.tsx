@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { PasskeySettings } from './Passkeys'
 import { Button, Message } from '@arco-design/web-react'
 import { request, time, useResource } from './api'
 import { bytes } from './models'
@@ -153,6 +154,7 @@ function AccessSecurity() {
       <Details items={[[ '会话时长', '登录后 12 小时' ]]} />
       <LinkButton onClick={() => setLogout(true)}>退出其他会话</LinkButton>
     </Panel>
+    <PasskeySettings />
     <BlacklistSettings />
     {password && <FormDialog title="修改管理员密码" close={closePassword} submit={async () => {
       await request('/account/password', 'PUT', { currentPassword: current, newPassword: next })
