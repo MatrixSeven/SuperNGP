@@ -135,13 +135,14 @@ func issueWithProvider(ctx context.Context, stateDir, endpoint string, req Reque
 		return "", "", errors.New("provide one to 100 certificate domains")
 	}
 	obtain := certificate.ObtainRequest{Domains: domains, Bundle: true}
-	if protocol.HasIPHost(domains) {
+	ipCertificate := protocol.HasIPHost(domains)
+	if ipCertificate {
 		if req.Challenge != "http-01" {
 			return "", "", errors.New("IP certificates require HTTP-01")
 		}
 		obtain.Profile = "shortlived"
 	}
-	client, err := accountClient(ctx, stateDir, email.Address, endpoint)
+	client, err := accountClient(ctx, stateDir, email.Address, endpoint, ipCertificate)
 	if err != nil {
 		return "", "", err
 	}
@@ -200,7 +201,7 @@ func accountDir(dir, email, endpoint string) string {
 	return filepath.Join(dir, hex.EncodeToString(id[:16]))
 }
 
-func accountClient(ctx context.Context, dir, email, endpoint string) (*lego.Client, error) {
+func accountClient(ctx context.Context, dir, email, endpoint string, ipCertificate bool) (*lego.Client, error) {
 	registerMu.Lock()
 	defer registerMu.Unlock()
 	accountDir := accountDir(dir, email, endpoint)
@@ -236,6 +237,8 @@ func accountClient(ctx context.Context, dir, email, endpoint string) (*lego.Clie
 	config := lego.NewConfig(a)
 	config.CADirURL = endpoint
 	config.Certificate.KeyType = certcrypto.EC256
+	// Let's Encrypt accepts IP identifiers in subjectAltName, not in Common Name.
+	config.Certificate.DisableCommonName = ipCertificate
 	config.Certificate.Timeout = 2 * time.Minute
 	config.HTTPClient.Transport = accountTransport{ctx: ctx, inner: config.HTTPClient.Transport}
 	client, err := lego.NewClient(config)
