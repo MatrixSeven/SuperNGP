@@ -39,6 +39,16 @@ function read(hash: string) {
     params.delete('serviceTab')
     if (!params.has('from')) params.set('from', id === 'overview/service' ? '#overview' : '#services')
   }
+  if (page === 'domains') {
+    page = 'services'
+    params.set('view', 'domains')
+  }
+  if (page === 'services' && params.get('view') === 'domains') {
+    if (!params.has('q') && params.has('domain')) params.set('q', params.get('domain')!)
+    if (!params.has('state') && params.has('mode')) params.set('state', params.get('mode')!)
+    params.delete('domain')
+    params.delete('mode')
+  }
   if ((page === 'nodes' && params.has('focus')) || page === 'overview/node') {
     const node = params.get(page === 'overview/node' ? 'node' : 'focus') || ''
     params.set('id', node)

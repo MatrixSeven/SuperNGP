@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Button } from '@arco-design/web-react'
 import { IconPlus } from '@arco-design/web-react/icon'
 import { request, useResource } from './api'
-import { ErrorBox, Heading, LinkButton, Panel, Refresh } from './ui'
+import { ErrorBox, FilterBar, Heading, LinkButton, Panel, Refresh, Segments } from './ui'
 import { blankSite } from './models'
 import type { AccessPolicy, Cert, HostReport, NodeRow, Report, Site, Upstream } from './models'
 import { PublishDialog, sitePublication, usePublication } from './Publishing'
@@ -11,19 +11,22 @@ import ServiceDetail, { type ServiceDetailTab } from './ServiceDetail'
 import { routeURL, useHashRoute } from './router'
 import { CertSheet } from './Certificates'
 import ServiceInventory from './ServiceInventory'
-import DomainEntries from './DomainEntries'
+import DomainEntries, { AddDomain } from './DomainEntries'
 import DomainDetail from './DomainDetail'
-import { matchesRouteKind } from './domains'
+import { domainEnabled, domainEntries, hostReportKey, matchesRouteKind } from './domains'
 import type { RouteKindFilter } from './domains'
 import { referencesPolicy } from './AccessPolicies'
+import { certificateHealth, siteStatus } from './service-health'
+import { trafficSeverity } from './EntryListCells'
 
-type SiteFilter = 'all' | 'enabled' | 'disabled' | 'unassigned'
+type SiteFilter = 'all' | 'enabled' | 'disabled' | 'unassigned' | 'issues' | 'expiring' | 'http'
 
 export default function Services() {
   const { page, params, navigate, setParams } = useHashRoute()
-  const tab = page === 'domains' || page === 'domains/detail' ? 'domains' : 'sites'
+  const tab = page === 'domains/detail' || page === 'services' && params.get('view') === 'domains' ? 'domains' : 'sites'
   const detail = page === 'domains/detail' || page === 'services/detail'
-  const hostRange = params.get('range') === '24h' ? '24h' : '1h'
+  const requestedRange = params.get('range')
+  const range = requestedRange === '24h' || requestedRange === '7d' ? requestedRange : '1h'
   const selection = params.get(page === 'services/detail' ? 'id' : 'site') || ''
   const workerFilter = params.get('worker') || ''
   const policyFilter = params.get('policy') || ''
@@ -31,7 +34,10 @@ export default function Services() {
   const siteFilter = (params.get('state') || 'all') as SiteFilter
   const kindFilter = (params.get('kind') || 'all') as RouteKindFilter
   const search = params.get('q') || ''
+  const root = params.get('root') || ''
   const [site, setSite] = useState<Site>()
+  const [addingDomain, setAddingDomain] = useState(false)
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const [certFocus, setCertFocus] = useState('')
   const [publish, setPublish] = useState<{ title: string; nodeIds: string[]; siteId?: string }>()
   const [newDraft, setNewDraft] = useState<Site>()
@@ -68,15 +74,18 @@ export default function Services() {
     [],
   )
   const workerState = useResource((signal) => request<NodeRow[]>('/nodes?view=summary', 'GET', undefined, signal), [], 20000)
+  const needServices = tab === 'sites' && !detail
+  const needHosts = !detail && (tab === 'domains' || expanded.size > 0)
+  const reportInterval = range === '1h' ? 30000 : range === '24h' ? 60000 : 0
   const reports = useResource<Report[]>(
-    (signal) => tab === 'sites' && !detail ? request('/reports?range=1h&group=service', 'GET', undefined, signal) : Promise.resolve([]),
-    [tab, detail],
-    tab === 'sites' && !detail ? 30000 : 0,
+    (signal) => needServices ? request('/reports?range=' + range + '&group=service', 'GET', undefined, signal) : Promise.resolve([]),
+    [needServices, range],
+    needServices ? reportInterval : 0,
   )
   const hostReports = useResource<HostReport[]>(
-    (signal) => tab === 'domains' && !detail ? request('/reports?range=' + hostRange + '&group=host', 'GET', undefined, signal) : Promise.resolve([]),
-    [tab, detail, hostRange],
-    tab === 'domains' && !detail ? 30000 : 0,
+    (signal) => needHosts ? request('/reports?range=' + range + '&group=host', 'GET', undefined, signal) : Promise.resolve([]),
+    [needHosts, range],
+    needHosts ? reportInterval : 0,
   )
   const nodes = (workerState.data || []).filter((n) => n.status !== 'retired'),
     services = data?.sites || [],
@@ -92,43 +101,58 @@ export default function Services() {
   const syncingNodes = publicationPlans.filter((plan) => plan.action === 'sync')
   const blockedNodes = publicationPlans.filter((plan) => plan.action === 'blocked')
 
-  const counts = {
-    all: services.length,
-    enabled: services.filter((s) => s.enabled).length,
-    disabled: services.filter((s) => !s.enabled).length,
-    unassigned: services.filter((s) => !s.nodeIds?.length).length,
-  }
-
-  const visibleServices = services.filter((s) => {
-    if (!matchesRouteKind(s, kindFilter)) return false
-    if (siteFilter === 'enabled' && !s.enabled) return false
-    if (siteFilter === 'disabled' && s.enabled) return false
-    if (siteFilter === 'unassigned' && s.nodeIds?.length) return false
-    if (workerFilter && !s.nodeIds?.includes(workerFilter)) return false
-    if (policyFilter && !referencesPolicy(s, policyFilter)) return false
-    if (upstreamFilter && !s.routes.some((r) => r.upstreamId === upstreamFilter)) return false
-    if (search.trim()) {
-      const q = search.trim().toLowerCase()
-      if (![s.name, ...s.domains].join(' ').toLowerCase().includes(q)) return false
+  const allDomains = domainEntries(services)
+  const rootCounts = new Map<string, number>()
+  for (const entry of allDomains) rootCounts.set(entry.root, (rootCounts.get(entry.root) || 0) + 1)
+  const roots = [...rootCounts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  const byService = new Map((reports.data || []).map((row) => [row.id, row]))
+  const byDomain = new Map((hostReports.data || []).map((row) => [hostReportKey(row.siteId, row.host), row]))
+  const scoped = services.filter((s) => matchesRouteKind(s, kindFilter) &&
+    (!workerFilter || s.nodeIds?.includes(workerFilter)) && (!policyFilter || referencesPolicy(s, policyFilter)) &&
+    (!upstreamFilter || s.routes.some((r) => r.upstreamId === upstreamFilter)))
+  const query = search.trim().toLowerCase()
+  const matchesState = (s: Site, enabled: boolean, report?: Report | HostReport) => {
+    switch (siteFilter) {
+      case 'enabled': return enabled
+      case 'disabled': return !enabled
+      case 'unassigned': return !s.nodeIds?.length
+      case 'http': return !!s.httpPort && !s.httpsPort
+      case 'expiring': {
+        const expires = Date.parse(certById.get(s.certificateId || '')?.expiresAt || '') - Date.now()
+        return expires > 0 && expires <= 30 * 86400000
+      }
+      case 'issues': {
+        const cert = certificateHealth(s, certById.get(s.certificateId || ''))
+        const status = siteStatus(s, nodes.filter((node) => s.nodeIds?.includes(node.id)))
+        return sitePublication(publicationPlans, s).length > 0 || [cert.tone, status.tone].some((tone) => tone === 'bad' || tone === 'warn') ||
+          (!!s.httpsPort && !s.certificateId) || trafficSeverity(report) === 'bad'
+      }
+      default: return true
     }
-    return true
-  })
+  }
+  const visibleServices = scoped.filter((s) => (!query || [s.name, ...s.domains].some((text) => text.toLowerCase().includes(query))) &&
+    matchesState(s, s.enabled, byService.get(s.id)))
+  const visibleDomains = domainEntries(scoped).filter((entry) => (!root || entry.root === root) &&
+    (!query || [entry.site.name, entry.domain].some((text) => text.toLowerCase().includes(query))) &&
+    matchesState(entry.site, domainEnabled(entry.site, entry.domain), byDomain.get(entry.id)))
+  const listKey = JSON.stringify([search, workerFilter, policyFilter, upstreamFilter, siteFilter, kindFilter, tab === 'domains' ? root : ''])
   const current = services.find((s) => s.id === selection)
   const refresh = () => {
     reload()
     publication.reload()
     workerState.reload()
-    if (tab === 'sites') reports.reload()
-    if (tab === 'domains') hostReports.reload()
+    if (needServices) reports.reload()
+    if (needHosts) hostReports.reload()
   }
 
   return (
     <>
-      {!detail && <Heading title={tab === 'domains' ? '域名入口' : '代理服务'}>
+      {!detail && <Heading title="服务与域名">
         <Refresh click={refresh} loading={loading} />
         {tab === 'sites' && <Button type="primary" icon={<IconPlus />} onClick={() => setSite(blankSite())}>新建服务</Button>}
+        {tab === 'domains' && <Button type="primary" icon={<IconPlus />} onClick={() => setAddingDomain(true)}>快速添加域名</Button>}
       </Heading>}
-      <ErrorBox error={error || workerState.error || (tab === 'domains' ? hostReports.error : reports.error)} />
+      <ErrorBox error={error || workerState.error || (needServices && reports.error) || (needHosts && hostReports.error) || undefined} />
 
       {!detail && newDraft && <div role="status" className="health-banner warn">
         <span>服务草稿「{newDraft.name}」已保存</span>
@@ -158,52 +182,78 @@ export default function Services() {
           cert={certById.get(current.certificateId || '')} publication={publicationPlans} publish={startService}
           saved={refresh} issue={(s) => openSite(s, 'routes', 'issue')} />
         : loading ? <p className="hint">正在读取配置…</p> : !error && <p className="note">此服务已不存在。</p>
-      : tab === 'domains' ? (
-        <DomainEntries sites={services} nodes={nodes} upstreams={upstreams} reports={hostReports.data || []}
-          certs={certById} edit={(s) => openSite(s, 'edit')} inspect={setCertFocus} saved={refresh}
-          loading={loading} inspectNode={openNode} publication={publicationPlans} publish={startService}
-          open={openDomain} range={hostRange}
-          create={(domain) => setSite({ ...blankSite(), name: domain, domains: [domain] })} />
-      ) : (
-          <Panel title="服务清单" flush>
-            <div className="panel-toolbar">
-              <input className="compact-select" type="search" aria-label="搜索服务" placeholder="搜索服务名或域名"
-                value={search} onChange={(e) => setParams({ q: e.target.value }, { replace: true })} />
-              <select className="compact-select" aria-label="服务状态筛选" value={siteFilter}
-                onChange={(e) => setParams({ state: e.target.value })}>
-                <option value="all">全部状态 ({counts.all})</option>
-                <option value="enabled">已启用 ({counts.enabled})</option>
-                <option value="disabled">已停用 ({counts.disabled})</option>
-                <option value="unassigned">未分配 ({counts.unassigned})</option>
-              </select>
-              <select className="compact-select" aria-label="服务类型筛选" value={kindFilter}
-                onChange={(e) => setParams({ kind: e.target.value })}>
-                <option value="all">全部类型</option>
-                <option value="static">静态资源</option>
-                <option value="proxy">反向代理</option>
-              </select>
-              <select className="compact-select" aria-label="筛选机器" value={workerFilter}
-                onChange={(e) => setParams({ worker: e.target.value })}>
-                <option value="">全部机器</option>
-                {nodes.map((node) => <option key={node.id} value={node.id}>{node.name}</option>)}
-              </select>
-            </div>
-            {(workerFilter || policyFilter || upstreamFilter) && <div className="panel-toolbar filter-context">
-              <span>当前筛选：{[
-                workerFilter && '机器「' + (nodes.find((n) => n.id === workerFilter)?.name || workerFilter) + '」承载的服务',
-                upstreamFilter && '上游「' + (filteredGroup?.name || upstreamFilter) + '」',
-                policyFilter && '策略组「' + (data?.policies.find((p) => p.id === policyFilter)?.name || policyFilter) + '」',
-              ].filter(Boolean).join(' · ')}</span>
-              <LinkButton onClick={() => setParams({ worker: undefined, upstream: undefined, policy: undefined, from: undefined })}>清除筛选</LinkButton>
-              <a className="link-button" href={workerFilter ? routeURL('nodes', { focus: workerFilter })
-                : upstreamFilter ? routeURL('upstreams', { q: filteredGroup?.name })
-                : routeURL('security', { tab: 'policies' })}>{workerFilter ? '返回机器管理' : '返回来源页'}</a>
-            </div>}
-            <ServiceInventory services={visibleServices} nodes={nodes} reports={reports.data || []}
-              certificates={certById} upstreams={upstreams} plans={plans} select={openSite} inspect={setCertFocus} inspectNode={openNode}
-              loading={loading} publication={publicationPlans} publish={startService} />
-          </Panel>
+      : (
+        <Panel flush>
+          <div className="panel-toolbar entry-list-views">
+            <Segments value={tab} onChange={(value) => setParams({ view: value === 'domains' ? 'domains' : undefined })} items={[
+              ['sites', '按服务聚合 (' + services.length + ')'],
+              ['domains', '按域名展开 (' + allDomains.length + ')'],
+            ]} />
+          </div>
+          <FilterBar className="panel-toolbar entry-list-filters"
+            reset={search || workerFilter || policyFilter || upstreamFilter || root || siteFilter !== 'all' || kindFilter !== 'all' || range !== '1h'
+              ? () => setParams({ q: undefined, worker: undefined, upstream: undefined, policy: undefined, root: undefined,
+                state: undefined, kind: undefined, range: undefined, from: undefined }) : undefined}>
+            <input type="search" className="compact-select" aria-label="搜索服务名或域名" placeholder="搜索服务名或域名"
+              value={search} onChange={(e) => setParams({ q: e.target.value }, { replace: true })} />
+            <select className="compact-select" aria-label="状态 / 异常" value={siteFilter} onChange={(e) => setParams({ state: e.target.value })}>
+              <option value="all">全部状态</option>
+              <option value="issues">异常或待同步</option>
+              <option value="expiring">证书即将到期</option>
+              <option value="http">仅 HTTP</option>
+              <option value="enabled">已启用</option>
+              <option value="disabled">已停用</option>
+              <option value="unassigned">未分配</option>
+            </select>
+            <select className="compact-select" aria-label="筛选机器" value={workerFilter} onChange={(e) => setParams({ worker: e.target.value })}>
+              <option value="">全部机器</option>
+              {nodes.map((node) => <option key={node.id} value={node.id}>{node.name}</option>)}
+            </select>
+            <select className="compact-select" aria-label="路由类型" value={kindFilter} onChange={(e) => setParams({ kind: e.target.value })}>
+              <option value="all">全部路由类型</option>
+              <option value="static">静态资源</option>
+              <option value="proxy">反向代理</option>
+            </select>
+            <select className="compact-select" aria-label="流量时间窗" value={range} onChange={(e) => setParams({ range: e.target.value })}>
+              <option value="1h">近 1 小时</option>
+              <option value="24h">近 24 小时</option>
+              <option value="7d">近 7 天</option>
+            </select>
+            {tab === 'domains' && <select className="compact-select" aria-label="根域名" value={root} onChange={(e) => setParams({ root: e.target.value })}>
+              <option value="">全部根域名 ({allDomains.length})</option>
+              {roots.map(([zone, count]) => <option key={zone} value={zone}>{zone} ({count})</option>)}
+            </select>}
+          </FilterBar>
+          {(workerFilter || policyFilter || upstreamFilter) && <div className="panel-toolbar filter-context">
+            <span>当前筛选：{[
+              workerFilter && '机器「' + (nodes.find((n) => n.id === workerFilter)?.name || workerFilter) + '」承载的服务',
+              upstreamFilter && '上游「' + (filteredGroup?.name || upstreamFilter) + '」',
+              policyFilter && '策略组「' + (data?.policies.find((p) => p.id === policyFilter)?.name || policyFilter) + '」',
+            ].filter(Boolean).join(' · ')}</span>
+            <LinkButton onClick={() => setParams({ worker: undefined, upstream: undefined, policy: undefined, from: undefined })}>清除筛选</LinkButton>
+            <a className="link-button" href={workerFilter ? routeURL('nodes', { focus: workerFilter })
+              : upstreamFilter ? routeURL('upstreams', { q: filteredGroup?.name })
+              : routeURL('security', { tab: 'policies' })}>{workerFilter ? '返回机器管理' : '返回来源页'}</a>
+          </div>}
+          {tab === 'domains'
+            ? <DomainEntries key={listKey} entries={visibleDomains} upstreams={upstreams} reports={byDomain}
+                certs={certById} edit={(s) => openSite(s, 'edit')} switchCert={(s) => openSite(s, 'routes', 'switch')}
+                inspect={setCertFocus} saved={refresh} loading={loading} inspectNode={openNode} open={openDomain} worker={workerFilter} />
+            : <ServiceInventory key={listKey} services={visibleServices} nodes={nodes} reports={byService} hostReports={byDomain}
+                certificates={certById} upstreams={upstreams} plans={plans} select={openSite} inspect={setCertFocus} inspectNode={openNode}
+                loading={loading} publication={publicationPlans} publish={startService} expanded={expanded}
+                toggle={(id) => setExpanded((current) => {
+                  const next = new Set(current)
+                  if (next.has(id)) next.delete(id)
+                  else next.add(id)
+                  return next
+                })} saved={refresh} openDomain={openDomain} worker={workerFilter} />}
+        </Panel>
       )}
+
+      {addingDomain && <AddDomain sites={services} close={() => setAddingDomain(false)}
+        create={(domain) => setSite({ ...blankSite(), name: domain, domains: [domain] })}
+        saved={(record, domain) => { refresh(); openDomain(record, domain, true) }} />}
 
       {site && <SiteForm initial={site} nodes={workerState.data || []} upstreams={upstreams} certs={certificates}
         policies={data?.policies || []} close={() => setSite(undefined)} saved={(record) => {

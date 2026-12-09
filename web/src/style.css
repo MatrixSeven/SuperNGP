@@ -1900,7 +1900,8 @@ pre {
 .topbar-status.good { color: var(--good); background: var(--good-bg); }
 .topbar-status.neutral { color: var(--muted); background: var(--surface-subtle); }
 .chip.bad::before { border-radius: 0; clip-path: polygon(0 15%, 15% 0, 50% 35%, 85% 0, 100% 15%, 65% 50%, 100% 85%, 85% 100%, 50% 65%, 15% 100%, 0 85%, 35% 50%); }
-.chip.neutral::before { content: ''; display: inline-block; margin-inline-end: 5px; width: 6px; height: 6px; border: 1px solid currentColor; border-radius: 50%; }
+.table-wrap .arco-table a { text-decoration: none; }
+.table-wrap .arco-table a:hover, .table-wrap .arco-table a:focus-visible { text-decoration: underline; }
 @media (max-width: 640px) {
   .ngp-settings-layout { grid-template-columns: minmax(0, 1fr); }
   .ngp-settings-nav { flex-direction: row; overflow-x: auto; }

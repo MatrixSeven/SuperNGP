@@ -76,8 +76,7 @@ const pages = [
   { id: 'overview', name: '运行总览', icon: IconDashboard, view: Overview, group: '总览与观测' },
   { id: 'logs', name: '日志中心', icon: IconCodeBlock, view: Logs, group: '总览与观测' },
   { id: 'topology', name: '流量拓扑', icon: IconShareAlt, view: TopologyPage, group: '总览与观测' },
-  { id: 'domains', name: '域名入口', icon: IconShareAlt, view: Services, group: '流量与安全' },
-  { id: 'services', name: '代理服务', icon: IconBranch, view: Services, group: '流量与安全' },
+  { id: 'services', name: '服务与域名', icon: IconBranch, view: Services, group: '流量与安全' },
   { id: 'upstreams', name: '上游服务', icon: IconStorage, view: Upstreams, group: '流量与安全' },
   { id: 'security', name: '安全与拦截', icon: IconLock, view: Security, group: '流量与安全' },
   { id: 'certificates', name: '证书与域名', icon: IconSafe, view: Certificates, group: '流量与安全' },
@@ -220,7 +219,8 @@ export default function App() {
     [expired, setExpired] = useState(false)
 
   const { page: pageId, params, setParams } = useHashRoute()
-  const page = pages.find((item) => item.id === pageId.split('/')[0]) || pages[0]
+  const sectionId = pageId === 'domains/detail' ? 'services' : pageId.split('/')[0]
+  const page = pages.find((item) => item.id === sectionId) || pages[0]
   const activePage = page.id
   const contentKey = page.view === Services ? 'services' : page.id
   const hasDetail = pageId.endsWith('/detail')
@@ -325,7 +325,7 @@ export default function App() {
               <IconMenu />
             </button>
             <IconApps /> 控制台 <IconRight />
-            {hasDetail || sectionName ? <a href={'#' + page.id}>{page.name}</a> : <strong>{page.name}</strong>}
+            {hasDetail || sectionName ? <a href={pageId === 'domains/detail' ? '#services?view=domains' : '#' + page.id}>{page.name}</a> : <strong>{page.name}</strong>}
             {sectionName && <><IconRight /><strong>{sectionName}</strong></>}
           </div>
           <div className="topbar-right">

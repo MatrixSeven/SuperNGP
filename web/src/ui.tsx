@@ -133,8 +133,9 @@ export function TaskProgress({ steps, current, elapsed, waiting, error, retry }:
   </div>
 }
 
-export function RowMenu({ items }: {
+export function RowMenu({ items, triggerLabel }: {
   items: { label: string; run: () => void; danger?: boolean; disabled?: boolean }[]
+  triggerLabel?: string
 }) {
   if (!items.length) return null
   const danger = items.findIndex((item) => item.danger)
@@ -147,7 +148,7 @@ export function RowMenu({ items }: {
       </Menu.Item>
     ))}
   </Menu>}>
-    <Button type="text" size="mini" icon={<IconMore />} aria-label="更多操作" />
+    <Button type="text" size="mini" icon={triggerLabel ? undefined : <IconMore />} aria-label={triggerLabel ? '更多机器' : '更多操作'}>{triggerLabel}</Button>
   </Dropdown>
 }
 
@@ -165,6 +166,7 @@ export function Grid<T extends object>({
   empty = '暂无记录',
   loading,
   rowSelection,
+  rowClassName,
   paginate = true,
   className,
 }: {
@@ -174,6 +176,7 @@ export function Grid<T extends object>({
   empty?: string
   loading?: boolean
   rowSelection?: TableProps<T>['rowSelection']
+  rowClassName?: TableProps<T>['rowClassName']
   paginate?: boolean
   className?: string
 }) {
@@ -192,6 +195,7 @@ export function Grid<T extends object>({
         data={rows || []}
         loading={!!loading && !!rows?.length}
         rowSelection={rowSelection}
+        rowClassName={rowClassName}
         pagination={paginate && rows && rows.length > 15 ? { pageSize: 15, showTotal: true } : false}
         noDataElement={loading
           ? <div aria-busy="true" aria-label="正在加载"><Skeleton animation text={{ rows: 5 }} /></div>
