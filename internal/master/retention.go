@@ -2,12 +2,9 @@ package master
 
 import (
 	"database/sql"
-	"encoding/csv"
 	"errors"
 	"log"
 	"net/http"
-	"strconv"
-	"strings"
 	"time"
 )
 
@@ -49,31 +46,6 @@ func (s *Server) retentionRoutes() {
 		})
 		return v, e
 	})
-}
-func exportReport(w http.ResponseWriter, rows []reportRow) error {
-	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="super-ngp-report.csv"`)
-	if _, err := w.Write([]byte{0xef, 0xbb, 0xbf}); err != nil {
-		return err
-	}
-	cw := csv.NewWriter(w)
-	if e := cw.Write([]string{"ID", "名称", "请求数", "4xx", "5xx", "流量字节", "平均延迟 ms", "CPU %", "内存 %", "平均连接数", "每秒请求"}); e != nil {
-		return e
-	}
-	number := func(v float64) string { return strconv.FormatFloat(v, 'f', 3, 64) }
-	cell := func(v string) string {
-		if strings.HasPrefix(v, "\t") || strings.HasPrefix(v, "\n") || strings.HasPrefix(v, "\r") || strings.HasPrefix(strings.TrimSpace(v), "=") || strings.HasPrefix(strings.TrimSpace(v), "+") || strings.HasPrefix(strings.TrimSpace(v), "-") || strings.HasPrefix(strings.TrimSpace(v), "@") {
-			return "'" + v
-		}
-		return v
-	}
-	for _, v := range rows {
-		if e := cw.Write([]string{cell(v.ID), cell(v.Name), strconv.FormatInt(v.Requests, 10), strconv.FormatInt(v.Errors4xx, 10), strconv.FormatInt(v.Errors5xx, 10), strconv.FormatInt(v.Bytes, 10), number(v.AvgLatencyMS), number(v.CPUPercent), number(v.MemoryPercent), strconv.FormatInt(v.Connections, 10), number(v.RequestsPerSecond)}); e != nil {
-			return e
-		}
-	}
-	cw.Flush()
-	return cw.Error()
 }
 func (s *Server) maintainNodes() {
 	if err := s.expireBlacklist(time.Now()); err != nil {

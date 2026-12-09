@@ -26,9 +26,6 @@ func (s *Server) observationRoutes() {
 	s.route("POST /api/nodes/{id}/logs/follow", true, s.requestLogs)
 	s.route("POST /api/nodes/{id}/logs/page", true, s.requestLogs)
 	s.route("POST /api/logs/query", true, s.logQuery)
-	s.route("POST /api/logs/export", true, s.startLogExport)
-	s.route("GET /api/logs/export/{id}", true, s.logExportStatus)
-	s.route("GET /api/logs/export/{id}/download", true, s.downloadLogExport)
 	s.route("GET /api/nodes/{id}/metrics", true, s.nodeMetrics)
 	s.conditionalRoute("GET /api/metrics/series", s.metricsSeries)
 	s.conditionalRoute("GET /api/reports", s.reports)
@@ -492,7 +489,7 @@ type reportRow struct {
 	latencyCount      int64
 }
 
-func (s *Server) reports(w http.ResponseWriter, r *http.Request) (any, error) {
+func (s *Server) reports(_ http.ResponseWriter, r *http.Request) (any, error) {
 	d, e := reportRange(r)
 	if e != nil {
 		return nil, e
@@ -613,9 +610,7 @@ func (s *Server) reports(w http.ResponseWriter, r *http.Request) (any, error) {
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
-	if r.URL.Query().Get("format") == "csv" {
-		return nil, exportReport(w, res)
-	}
+
 	return res, nil
 }
 func history(db *sql.DB, table string) ([]json.RawMessage, error) {

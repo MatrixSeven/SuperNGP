@@ -1929,3 +1929,5 @@ pre {
 .log-request-cell { flex-wrap: nowrap; }
 .log-request-cell > .ellipsis { min-width: 0; }
 .log-filter-icon { flex: 0 0 auto; color: var(--brand); }
+.log-page-bar-bottom { border-top: 1px solid var(--color-border-2); border-bottom: 0; }
+.log-results-start { scroll-margin-top: 16px; }

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { message, request } from './api'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { message, request, useResource } from './api'
 import type { LogRow } from './models'
 
 type Position = { cursor?: string; offset?: number; done?: boolean }
@@ -59,7 +59,6 @@ interface Selection {
   index: number
   cursors: Positions[]
   page: Page
-  stats?: LogStats
 }
 
 export function useLogPages(query: LogQuery | undefined, minutes?: number, follow = false) {
@@ -71,47 +70,40 @@ export function useLogPages(query: LogQuery | undefined, minutes?: number, follo
   const [error, setError] = useState('')
   const current = selection?.key === key ? selection : undefined
 
-  async function load(boundQuery: string, index: number, cursors: Positions[], existingStats?: LogStats) {
-    if (!query) return
-    pending.current?.abort()
+  const [statsFor, setStatsFor] = useState('')
+  const statsQuery = current?.query === statsFor && !follow ? statsFor : ''
+  const statistics = useResource((signal) => statsQuery
+    ? request<Page>('/logs/query', 'POST', { ...JSON.parse(statsQuery), statsOnly: true }, signal)
+    : Promise.resolve(undefined), [statsQuery])
+
+  async function load(boundQuery: string, index: number, cursors: Positions[]) {
+    if (!query || pending.current) return false
     const controller = new AbortController()
     pending.current = controller
     setError('')
     setLoading(true)
     try {
-      let start = cursors[index]
-      let page: Page
-      let initial: LogStats | undefined
-      let scannedBytes = 0
-      const read = (cursor?: Positions, wantStats = false) => request<Page>('/logs/query', 'POST', {
-        ...JSON.parse(boundQuery), positions: cursor, stats: wantStats, follow,
+      const page = await request<Page>('/logs/query', 'POST', {
+        ...JSON.parse(boundQuery), positions: cursors[index], follow,
       }, controller.signal)
-      for (let scan = 0; ; scan++) {
-        page = await read(start, !start && index === 0 && !follow)
-        if (controller.signal.aborted) return
-        initial ||= page.stats
-        scannedBytes += page.scannedBytes || 0
-        const next = page.more ? page.positions : undefined
-        // Each automated request retains the Worker read budget. Keep the
-        // browser responsive even when the requested rows are very sparse.
-        if (follow || page.entries.length || page.partial || !page.scanLimited || !next || scan === 2) break
-        start = next
-      }
+      if (controller.signal.aborted) return false
       const positions = cursors.slice(0, index + 1)
-      if (start) positions[index] = start
-      const next = page.more ? page.positions : undefined
-      if (next) positions[index + 1] = next
+      if (page.more && page.positions) positions[index + 1] = page.positions
       if (follow) {
         const state = followState.current
         state.position = page.positions
         state.count += page.entries.length
-        state.rows = [...state.rows, ...page.entries].slice(-(query.limit))
+        if (page.entries.length) {
+          state.rows = [...state.rows, ...page.entries]
+            .sort((a, b) => Date.parse(a.time) - Date.parse(b.time)).slice(-query.limit)
+        }
         page.entries = state.rows
       }
-      setSelection({ key, query: boundQuery, index, cursors: positions,
-        page: { ...page, scannedBytes }, stats: initial || existingStats })
+      setSelection({ key, query: boundQuery, index, cursors: positions, page })
+      return !!page.more
     } catch (e) {
       if (!controller.signal.aborted) setError(message(e))
+      return false
     } finally {
       if (pending.current === controller) {
         pending.current = undefined
@@ -121,7 +113,7 @@ export function useLogPages(query: LogQuery | undefined, minutes?: number, follo
   }
 
   function start() {
-    if (!query) return Promise.resolve()
+    if (!query) return Promise.resolve(false)
     const since = minutes ? new Date(Date.now() - minutes * 60000).toISOString() : undefined
     const state = followState.current
     return load(JSON.stringify({ ...query, since: query.since || since }), 0,
@@ -135,8 +127,8 @@ export function useLogPages(query: LogQuery | undefined, minutes?: number, follo
     let closed = false
     let timer: number | undefined
     async function run() {
-      if (!follow || !document.hidden) await start()
-      if (follow && query && !closed) timer = window.setTimeout(run, 5000)
+      const more = (!follow || !document.hidden) && await start()
+      if (follow && query && !closed) timer = window.setTimeout(run, more ? 1000 : 5000)
     }
     void run()
     return () => {
@@ -147,10 +139,14 @@ export function useLogPages(query: LogQuery | undefined, minutes?: number, follo
     }
   }, [key])
 
+  const entries = (current || selection)?.page.entries
+  const data = useMemo(() => entries?.map((entry, rowId) => ({ ...entry, rowId })), [entries])
   return {
+    key,
+    ready: !!current,
     loading: loading || !!(query && !current && !error),
     error,
-    data: (current || selection)?.page.entries.map((entry, rowId) => ({ ...entry, rowId })),
+    data,
     index: current?.index || 0,
     gap: current?.page.gap,
     scanLimited: current?.page.scanLimited,
@@ -158,13 +154,20 @@ export function useLogPages(query: LogQuery | undefined, minutes?: number, follo
     scannedBytes: current?.page.scannedBytes,
     earliest: current?.page.earliest,
     missing: current?.page.missing,
-    stats: current?.stats,
+    stats: statsQuery ? statistics.data?.stats : undefined,
+    statsLoading: !!statsQuery && (statistics.loading || statistics.refreshing),
+    statsError: statsQuery ? statistics.error : '',
+    summarize() {
+      if (!current || follow) return
+      if (statsQuery) statistics.reload()
+      else setStatsFor(current.query)
+    },
     more: !!current?.page.more,
     added: follow ? followState.current.count : 0,
     start,
     turn(index: number) {
       if (current && (index === 0 || current.cursors[index]) && !loading) {
-        void load(current.query, index, current.cursors, current.stats)
+        void load(current.query, index, current.cursors)
       }
     },
   }

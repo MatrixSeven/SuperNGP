@@ -44,7 +44,6 @@ type Server struct {
 	attempts           map[string]attempt
 	logMu              sync.Mutex
 	logs               map[string]*logJob
-	logExports         map[string]*logExport
 	nodeMu             sync.Mutex
 	watch              map[string]chan struct{}
 	dnsMu              sync.Mutex

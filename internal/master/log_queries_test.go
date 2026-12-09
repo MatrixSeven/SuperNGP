@@ -1,53 +1,67 @@
 package master
 
 import (
+	"bytes"
 	"context"
-	"strings"
+	"encoding/json"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"super-ngp/internal/protocol"
 )
 
-func TestLogExportUsesStructuredQueryAndSession(t *testing.T) {
+func TestMergedFollowPositionsKeepOnlyLiveCursor(t *testing.T) {
+	now := time.Now()
+	first := mergedLogs{Positions: map[string]logPosition{}}
+	first.merge([]machineLogPage{
+		{node: "first", page: protocol.LogResult{Cursor: "first-tail", Entries: []protocol.LogEntry{{Time: now}}}},
+		{node: "second", page: protocol.LogResult{Cursor: "second-tail", Entries: []protocol.LogEntry{{Time: now.Add(time.Second)}}}},
+	}, 100, true)
+	if len(first.Entries) != 2 {
+		t.Fatalf("initial tail missed entries: %+v", first)
+	}
+	for node, position := range first.Positions {
+		if position != (logPosition{Cursor: node + "-tail"}) {
+			t.Fatalf("live position includes history paging state: %+v", position)
+		}
+	}
+
 	f := newFixture(t)
-	n := f.joined("exporter")
-	reportCaps(t, f, n, protocol.LogPageCapability, protocol.LogStructuredCapability)
+	n := f.joined("tail")
 	input := logQueryInput{
-		LogQuery: protocol.LogQuery{Hosts: []string{"Example.test"}},
-		NodeIDs:  []string{n.NodeID},
+		LogQuery:  protocol.LogQuery{Follow: true},
+		NodeIDs:   []string{n.NodeID},
+		Positions: map[string]logPosition{n.NodeID: {Cursor: "old-master-tail", Offset: 3}},
 	}
-	var task logExportStatus
-	f.call("POST", "/api/logs/export", input, 200, "", &task)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	var query *protocol.LogQuery
-	if err := waitUntil(ctx, time.Millisecond, func() (bool, error) {
-		query = f.core.nextLog(n.NodeID, false)
-		return query != nil, nil
-	}); err != nil {
+	body, err := json.Marshal(input)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !query.Page || len(query.Hosts) != 1 || query.Hosts[0] != "example.test" {
-		t.Fatalf("unexpected export query: %+v", query)
+	request := httptest.NewRequest("POST", "/api/logs/query", bytes.NewReader(body))
+	query, _, err := f.core.parseLogQuery(request)
+	if err != nil || query.Positions[n.NodeID] != (logPosition{Cursor: "old-master-tail"}) {
+		t.Fatalf("existing live follower could not resume: %+v, %v", query, err)
 	}
-	f.core.finishLog(n.NodeID, protocol.LogResult{ID: query.ID, PageStart: "first-page", Entries: []protocol.LogEntry{
-		{Kind: "access", Time: time.Now().UTC(), Host: "example.test", Path: "/fixture", Status: 200},
-	}})
-	path := "/api/logs/export/" + task.ID
-	if err := waitUntil(ctx, time.Millisecond, func() (bool, error) {
-		f.call("GET", path, nil, 200, "", &task)
-		return task.Status != "running", nil
-	}); err != nil {
-		t.Fatal(err)
+
+	next := mergedLogs{Positions: map[string]logPosition{}}
+	next.merge([]machineLogPage{
+		{node: "first", position: first.Positions["first"], page: protocol.LogResult{Cursor: "next-tail",
+			Entries: []protocol.LogEntry{{Time: now.Add(2 * time.Second), Path: "/new"}}}},
+		{node: "second", position: first.Positions["second"]},
+	}, 100, true)
+	if len(next.Entries) != 1 || next.Entries[0].Path != "/new" ||
+		next.Positions["first"] != (logPosition{Cursor: "next-tail"}) || next.Positions["second"] != first.Positions["second"] {
+		t.Fatalf("incremental live results or cursors are wrong: %+v", next)
 	}
-	csv := string(f.call("GET", task.Download, nil, 200, "", nil))
-	if task.Rows != 1 || task.Partial || !strings.Contains(csv, "example.test") || !strings.Contains(csv, "/fixture") {
-		t.Fatalf("unexpected export output: %+v %s", task, csv)
-	}
-	// Another login on the same Master cannot fetch an earlier session's export.
-	f.call("POST", "/api/login", map[string]string{"username": "admin", "password": "test-only-password"}, 200, "", nil)
-	f.call("GET", task.Download, nil, 404, "", nil)
+}
+
+func TestLogExportRoutesRemoved(t *testing.T) {
+	f := newFixture(t)
+	f.call("POST", "/api/logs/export", nil, 404, "", nil)
+	f.call("GET", "/api/logs/export/old-task/download", nil, 404, "", nil)
+	var reports []reportRow
+	f.call("GET", "/api/reports?format=csv", nil, 200, "", &reports)
 }
 
 func TestMergedLogsResumeUnconsumedMachinePage(t *testing.T) {

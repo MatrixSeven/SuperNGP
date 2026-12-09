@@ -301,9 +301,7 @@ func TestTelemetryLogsAndRetention(t *testing.T) {
 	if node.RequestsPerSecond == nil || *node.RequestsPerSecond != 2 {
 		t.Fatal("bad QPS")
 	}
-	if !bytes.Contains(f.call("GET", "/api/reports?group=node&format=csv", nil, 200, "", nil), []byte("metrics")) {
-		t.Fatal("csv missing data")
-	}
+
 	f.call("PUT", "/api/retention", map[string]int{"days": 91}, 400, "", nil)
 	f.call("PUT", "/api/retention", map[string]int{"days": 14}, 200, "", nil)
 	ch := make(chan error, 1)

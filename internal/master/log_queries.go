@@ -21,7 +21,7 @@ type logQueryInput struct {
 	protocol.LogQuery
 	NodeIDs   []string               `json:"nodeIds,omitempty"`
 	Positions map[string]logPosition `json:"positions,omitempty"`
-	Stats     bool                   `json:"stats,omitempty"`
+	StatsOnly bool                   `json:"statsOnly,omitempty"`
 }
 
 type logMissing struct {
@@ -66,6 +66,7 @@ func (s *Server) parseLogQuery(r *http.Request) (logQueryInput, []Node, error) {
 		q.Kind = "access"
 	}
 	if len(in.NodeIDs) > 128 || len(in.Positions) > 128 ||
+		in.StatsOnly && (q.Follow || len(in.Positions) != 0) ||
 		q.Limit < 1 || q.Limit > protocol.MaxLogPageEntries ||
 		!slices.Contains([]string{"access", "error", "worker"}, q.Kind) ||
 		len(q.Search) > 512 || len(q.PathPrefix) > 2048 || len(q.RequestID) > 128 || len(q.Upstream) > 256 || len(q.UpstreamID) > 100 ||
@@ -114,10 +115,14 @@ func (s *Server) parseLogQuery(r *http.Request) (logQueryInput, []Node, error) {
 			return in, nil, problem(400, "客户端 IP 或 CIDR 无效")
 		}
 	}
-	for _, pos := range in.Positions {
+	for nodeID, pos := range in.Positions {
 		if len(pos.Cursor) > protocol.MaxLogCursor || pos.Offset < 0 || pos.Offset > q.Limit ||
-			pos.Offset > 0 && pos.Cursor == "" || q.Follow && pos.Offset != 0 {
+			pos.Offset > 0 && pos.Cursor == "" {
 			return in, nil, problem(400, "日志分页位置无效")
+		}
+		if q.Follow {
+			// Older Master responses carried a history offset alongside the live cursor.
+			in.Positions[nodeID] = logPosition{Cursor: pos.Cursor}
 		}
 	}
 	ids := in.NodeIDs
@@ -148,7 +153,6 @@ type machineLogPage struct {
 	node     string
 	position logPosition
 	page     protocol.LogResult
-	stats    *protocol.LogStats
 	err      error
 }
 
@@ -156,11 +160,12 @@ func (s *Server) queryLogs(ctx context.Context, in logQueryInput, nodes []Node) 
 	result := mergedLogs{
 		Entries: []protocol.LogEntry{}, Positions: make(map[string]logPosition, len(nodes)),
 	}
-	if in.Stats && !in.Follow && len(in.Positions) == 0 {
+	if in.StatsOnly {
 		result.Stats = &protocol.LogStats{}
 	}
 	done := make(chan machineLogPage, len(nodes))
 	var requests int
+	initialFollow := in.Follow && len(in.Positions) == 0
 	for _, node := range nodes {
 		pos := in.Positions[node.ID]
 		result.Positions[node.ID] = pos
@@ -168,7 +173,7 @@ func (s *Server) queryLogs(ctx context.Context, in logQueryInput, nodes []Node) 
 			continue
 		}
 		requests++
-		go func(aggregate bool) {
+		go func() {
 			q := in.LogQuery
 			page := machineLogPage{node: node.ID, position: pos}
 			defer func() { done <- page }()
@@ -179,28 +184,22 @@ func (s *Server) queryLogs(ctx context.Context, in logQueryInput, nodes []Node) 
 			structured := slices.Contains(node.Capabilities, protocol.LogStructuredCapability)
 			if q.Follow && !slices.Contains(node.Capabilities, protocol.LogFollowCapability) ||
 				q.Page && !slices.Contains(node.Capabilities, protocol.LogPageCapability) ||
-				!structured && (len(q.Hosts) > 0 || len(q.Methods) > 0 || len(q.StatusClasses) > 0 ||
+				!structured && (in.StatsOnly || len(q.Hosts) > 0 || len(q.Methods) > 0 || len(q.StatusClasses) > 0 ||
 					q.PathPrefix != "" || q.RequestID != "" || q.Client != "" || q.Upstream != "" || q.UpstreamID != "" ||
 					q.MinDurationMS > 0 || q.Blocked || q.Follow && (q.Preset != "" || !q.Until.IsZero())) {
 				page.err = problem(409, "当前机器需要升级后才能使用该日志查询")
 				return
 			}
-			if q.Follow {
+			if q.Follow && !initialFollow {
 				// Preserve every returned row and advance each cursor only once.
 				q.Limit = max(1, (q.Limit+len(nodes)-1)/len(nodes))
 			}
 			wait, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			q.ID, q.Cursor = id(), pos.Cursor
+			q.ScanStats = in.StatsOnly
 			page.page, page.err = s.queryNodeLogs(wait, node.ID, q)
-			if page.err == nil && aggregate && structured {
-				q.ID, q.Cursor, q.ScanStats = id(), "", true
-				stats, err := s.queryNodeLogs(wait, node.ID, q)
-				if err == nil {
-					page.stats = stats.Stats
-				}
-			}
-		}(result.Stats != nil)
+		}()
 	}
 	var pages []machineLogPage
 	for i := 0; i < requests; i++ {
@@ -212,13 +211,14 @@ func (s *Server) queryLogs(ctx context.Context, in logQueryInput, nodes []Node) 
 			continue
 		}
 		if result.Stats != nil {
-			if read.stats == nil {
+			if read.page.Stats == nil {
 				result.Stats.Partial = true
 			} else {
-				result.Stats.Merge(*read.stats)
+				result.Stats.Merge(*read.page.Stats)
 			}
+		} else {
+			pages = append(pages, read)
 		}
-		pages = append(pages, read)
 	}
 	slices.SortFunc(result.Missing, func(a, b logMissing) int { return strings.Compare(a.NodeID, b.NodeID) })
 	if result.Stats != nil {
@@ -226,6 +226,9 @@ func (s *Server) queryLogs(ctx context.Context, in logQueryInput, nodes []Node) 
 		result.Stats.Summarize()
 	}
 	result.merge(pages, in.Limit, in.Follow)
+	if initialFollow && len(result.Entries) > in.Limit {
+		result.Entries = result.Entries[len(result.Entries)-in.Limit:]
+	}
 	return result
 }
 
@@ -289,14 +292,18 @@ func (out *mergedLogs) merge(pages []machineLogPage, limit int, follow bool) {
 	}
 	for _, read := range pages {
 		pos := read.position
-		pos.Offset += consumed[read.node]
-		switch {
-		case follow:
+		if follow {
+			// The live cursor already points past every row in the batch.
+			// Offsets only apply when replaying a partially consumed history page.
+			pos.Offset = 0
 			if read.page.Cursor != "" {
 				pos.Cursor = read.page.Cursor
 			}
-		case pos.Offset >= len(read.page.Entries):
-			pos = logPosition{Cursor: read.page.Cursor, Done: !read.page.More}
+		} else {
+			pos.Offset += consumed[read.node]
+			if pos.Offset >= len(read.page.Entries) {
+				pos = logPosition{Cursor: read.page.Cursor, Done: !read.page.More}
+			}
 		}
 		out.More = out.More || (follow && read.page.More || !follow && !pos.Done)
 		out.Positions[read.node] = pos

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Message } from '@arco-design/web-react'
-import { IconDownload, IconFilter } from '@arco-design/web-react/icon'
+import { IconFilter } from '@arco-design/web-react/icon'
 import { fmt, ident, request, time, useResource } from './api'
 import { bytes } from './models'
 import BlockIP from './BlockIP'
@@ -29,7 +29,7 @@ const logWindows = [
   [15, '近 15 分钟'], [60, '近 1 小时'], [1440, '近 24 小时'],
   [10080, '近 7 天'], [43200, '近 30 天'],
 ] as const
-const pageSizes = [10, 15, 25, 50, 100]
+const logsPerPage = 100
 import type { Column } from './ui'
 import { routeURL, useHashRoute } from './router'
 const logRange = (query: URLSearchParams) => logWindows.find(([n]) => n === Number(query.get('minutes')))?.[0] || 60
@@ -88,13 +88,11 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
   const host = embedded?.host || params.get('logHost') || (!embedded && params.get('host')) || ''
   const requestPath = params.get('logPath') || ''
   const preset = (exactStatus ? 'all' : status === '5xx' ? '5xx' : params.get('preset') || 'all') as QuickPreset
-  const limit = Number(params.get('limit')) || (preset === '5xx' ? 500 : 100)
   const viewMode = params.get('view') === 'stream' ? 'stream' : 'table'
   const setNode = (node: string) => setParams({ node, logNodes: undefined })
   const setKind = (kind: string) => setParams({ kind, preset: undefined, status: undefined })
   const setService = (id: string) => setParams({ service: undefined, scope: id ? 'service:' + id : undefined,
     logHost: undefined, host: undefined, node: undefined, logNodes: undefined })
-  const setLimit = (limit: number) => setParams({ limit })
   const setStatus = (status: string) => setParams({ status, preset: undefined, logClasses: undefined })
   const setPreset = (preset: QuickPreset) => setParams({ preset: preset === 'all' ? undefined : preset, status: undefined, logClasses: undefined })
   const setViewMode = (view: 'table' | 'stream') => setParams({ view })
@@ -105,10 +103,6 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
     try { return JSON.parse(localStorage.getItem('ngp-log-views') || '{}') } catch { return {} }
   })
   const [showMore, setShowMore] = useState(false)
-  const [exportId, setExportId] = useState('')
-  const [exportError, setExportError] = useState('')
-  const [exportBusy, setExportBusy] = useState(false)
-  const [exportPolling, setExportPolling] = useState(false)
   const [hiddenColumns, setHiddenColumns] = useState<string[]>(() => {
     try { return JSON.parse(localStorage.getItem('ngp-log-columns') || '[]') } catch { return [] }
   })
@@ -142,8 +136,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
   const canPage = queriedNodes.some((n) => n.capabilities?.includes('log-page'))
   const following = params.get('follow') === '1' && supportsFollow
   const paged = !following && canPage
-  const scope = canPage ? params.get('logScope') || 'range' : 'range'
-  const pageSize = pageSizes.includes(Number(params.get('pageSize'))) ? Number(params.get('pageSize')) : matchMedia('(max-width: 640px)').matches ? 10 : 15
+  const scope = canPage && !following ? params.get('logScope') || 'range' : 'range'
   const online = queriedNodes.some((n) => n.status === 'online')
   const path = node ? '/nodes/' + ident(node.id) + '/logs' : ''
   const structured = queriedNodes.some((n) => n.capabilities?.includes('log-structured'))
@@ -185,7 +178,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
   const usingMerged = canPage && (!following || structured || queriedNodes.length > 1)
   const merged: LogQuery | undefined = usingMerged && validRange ? {
     nodeIds: queriedNodes.map((n) => n.id).sort(), kind, siteId: service || undefined,
-    limit: following ? 100 : pageSize, since, until, currentFile: scope === 'current',
+    limit: logsPerPage, since, until, currentFile: scope === 'current',
     search: searchValue || undefined, preset: kind === 'access' && preset !== 'all' ? preset : undefined,
     status: kind === 'access' && exactStatus ? Number(exactStatus) : undefined,
     hosts: structured && host ? [host] : undefined,
@@ -198,7 +191,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
     minDurationMs: minDuration || undefined,
     blocked: blocked || undefined,
   } : undefined
-  const recent = useLogRows(!usingMerged && validRange ? path : '', filters.toString(), range, limit, online, following)
+  const recent = useLogRows(!usingMerged && validRange ? path : '', filters.toString(), range, logsPerPage, online, following)
   const pages = useLogPages(merged, scope === 'range' ? range : undefined, following)
   const logs = usingMerged ? pages : recent
   const object = embedded?.kind || objectDraft || scopeKind || (service ? host ? 'domain' : 'service' : nodeId ? 'node' : 'all')
@@ -206,6 +199,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
     ? request<Upstream[]>('/upstreams', 'GET', undefined, signal) : Promise.resolve([]), [object])
   const domains = (siteCatalog.data || []).flatMap((s) => s.domains.map((name) => ({ id: s.id, name })))
   const resultsEnd = useRef<HTMLDivElement>(null)
+  const resultsStart = useRef<HTMLDivElement>(null)
   const [seen, setSeen] = useState(0)
   const [pausedRows, setPausedRows] = useState<typeof logs.data>()
   const followRows = useRef(logs.data)
@@ -229,19 +223,13 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
     })
     observer.observe(resultsEnd.current)
     return () => observer.disconnect()
-  }, [following, filter, host, requestPath, exactStatus, preset, nodeId, service, kind])
+  }, [following, pages.key, path, filters.toString()])
   useEffect(() => {
     if (following && !pausedRows && pages.added > 0) {
       resultsEnd.current?.scrollIntoView({ block: 'nearest' })
       setSeen(pages.added)
     }
   }, [following, pages.added, pausedRows])
-  const recentExport = useResource((signal) => exportId
-    ? request<{ status: string; download?: string; rows: number; error?: string; partial?: boolean }>(
-        '/logs/export/' + ident(exportId), 'GET', undefined, signal,
-      ) : Promise.resolve(undefined), [exportId], exportPolling ? 1500 : 0)
-  useEffect(() => { if (recentExport.error || (recentExport.data && recentExport.data.status !== 'running')) setExportPolling(false) }, [recentExport.data, recentExport.error])
-
   const orderedRows = useMemo(
     () => (pausedRows || logs.data || []).slice().sort((a, b) =>
       following ? Date.parse(a.time) - Date.parse(b.time) : Date.parse(b.time) - Date.parse(a.time)),
@@ -339,44 +327,24 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
       logDuration: undefined, logUpstream: undefined, logBlocked: undefined, upstreamId: undefined })
   }
 
-  function download(content: string, type: string, extension: string) {
-    const blob = new Blob([content], { type })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `ngp-logs-${node?.name || 'machines'}-${kind}.${extension}`
-    a.click()
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-  }
-
-  function exportPageCSV() {
-    const cell = (value: unknown) => {
-      const text = String(value ?? '')
-      const safe = /^[=+@-]/.test(text.trimStart()) || /^[\t\r\n]/.test(text) ? "'" + text : text
-      return '"' + safe.replaceAll('"', '""') + '"'
+  function pageControls(position: 'top' | 'bottom') {
+    function turn(index: number) {
+      setActive(undefined)
+      pages.turn(index)
+      if (position === 'bottom') resultsStart.current?.scrollIntoView({ block: 'start' })
     }
-    const rows = displayRows.map((row) => [row.time, row.host, row.method, row.path, row.status,
-      row.durationMs, row.bytes, row.client, row.upstream, nodes.find((n) => n.id === row.nodeId)?.name || node?.name,
-      row.blockedBy, row.message].map(cell).join(','))
-    download('\ufeff' + ['时间,域名,方法,路径,状态码,耗时,字节,客户端 IP,上游,机器,封禁规则,消息', ...rows].join('\r\n'),
-      'text/csv;charset=utf-8', 'csv')
-  }
-
-  async function exportAll() {
-    if (!merged || exportBusy) return
-    setExportBusy(true)
-    setExportError('')
-    try {
-      const receipt = await request<{ id: string }>('/logs/export', 'POST', {
-        ...merged, since: scope === 'range' ? new Date(Date.now() - range * 60000).toISOString() : merged.since,
-      })
-      setExportId(receipt.id)
-      setExportPolling(true)
-    } catch (error) {
-      setExportError(error instanceof Error ? error.message : String(error))
-    } finally {
-      setExportBusy(false)
-    }
+    const disabled = !pages.ready || pages.loading || !online
+    return <nav className={'log-page-bar' + (position === 'bottom' ? ' log-page-bar-bottom' : '')}
+      aria-label={position === 'top' ? '日志分页' : '日志页尾分页'}>
+      <span className="hint" role={position === 'top' ? 'status' : undefined}>
+        第 {pages.index + 1} 页 · {pages.ready ? displayRows.length + ' 条 · ' : ''}每页 {logsPerPage} 条
+      </span>
+      <div className="actions">
+        <Button size="small" disabled={disabled || !pages.index} onClick={() => turn(0)}>第一页</Button>
+        <Button size="small" disabled={disabled || !pages.index} onClick={() => turn(pages.index - 1)}>上一页</Button>
+        <Button size="small" disabled={disabled || !pages.more} onClick={() => turn(pages.index + 1)}>下一页</Button>
+      </div>
+    </nav>
   }
 
   function changeObject(value: string) {
@@ -395,7 +363,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
       {!embedded && <Heading title="日志中心">
         <Refresh click={refresh} loading={logs.loading && !logs.data} />
       </Heading>}
-      <ErrorBox error={base.error || siteCatalog.error || logs.error || exportError || recentExport.error || recentExport.data?.error} />
+      <ErrorBox error={base.error || siteCatalog.error || logs.error || pages.statsError} />
       <Panel title="查询条件" tools={<Button onClick={reset}>重置</Button>}>
         <FilterBar>
           {!embedded && <Field label="对象">
@@ -437,15 +405,13 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
             </select>
           </Field>
           <Field label="时间范围">
-            <select value={following ? 'follow' : scope === 'range' ? String(range) : scope} onChange={(e) => {
+            <select value={scope === 'range' ? String(range) : scope} onChange={(e) => {
               const value = e.target.value
-              if (value === 'follow') setParams({ follow: 1, logScope: undefined })
-              else if (Number(value)) setParams({ minutes: Number(value), logScope: undefined, follow: undefined })
+              if (Number(value)) setParams({ minutes: Number(value), logScope: following ? params.get('logScope') || undefined : undefined })
               else setParams({ logScope: value, follow: undefined })
             }}>
-              {supportsFollow && <optgroup label="实时"><option value="follow">跟随最新</option></optgroup>}
               <optgroup label="相对时间">{logWindows.map(([v, l]) => <option value={v} key={v}>{l}</option>)}</optgroup>
-              {canPage && <optgroup label="日历">
+              {canPage && !following && <optgroup label="日历">
                 <option value="today">今天</option><option value="yesterday">昨天</option><option value="custom">自定义时间段</option>
                 <option value="retained">全部保留日志</option>
                 {scope === 'current' && <option value="current">当前日志文件</option>}
@@ -539,15 +505,12 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
                 ['stream', paged ? '文本' : '终端流'],
               ]}
             />
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={following}
-                disabled={!supportsFollow}
-                onChange={(e) => setParams({ follow: e.target.checked ? 1 : undefined, logScope: undefined })}
-              />
-              实时跟随
-            </label>
+            <div className="segments" role="group" aria-label="日志读取模式">
+              <button type="button" className={!following ? 'selected' : ''} aria-pressed={!following}
+                onClick={() => { setActive(undefined); setParams({ follow: undefined }) }}>历史查询</button>
+              <button type="button" className={following ? 'selected' : ''} aria-pressed={following} disabled={!supportsFollow}
+                onClick={() => { setActive(undefined); setParams({ follow: 1 }) }}>实时跟随</button>
+            </div>
           </>
         }
         flush
@@ -557,26 +520,8 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
             placeholder="例如 502" inputMode="numeric" maxLength={3} value={code}
             onChange={(e) => setCode(e.target.value)} onBlur={applyStatus}
             onKeyDown={(e) => { if (e.key === 'Enter') applyStatus() }} /></Field>
-          {!following && <Field label={paged ? '每页条数' : '返回上限'}>
-            <select value={paged ? pageSize : limit} onChange={(e) => {
-              if (paged) setParams({ pageSize: Number(e.target.value) })
-              else setLimit(Number(e.target.value))
-            }}>
-              {(paged ? pageSizes : [50, 100, 200, 500]).map((n) => <option key={n} value={n}>{n} 条</option>)}
-            </select>
-          </Field>}
-          <details className="log-options">
-            <summary><IconDownload /> 导出</summary>
-            <div className="actions gap-top">
-              <Button onClick={exportPageCSV} disabled={!displayRows.length}>当前页 CSV</Button>
-              <Button onClick={exportAll} disabled={!merged || !online || recentExport.data?.status === 'running'}
-                loading={exportBusy}>全部结果 CSV（最多 10,000 行）</Button>
-              <Button disabled={!displayRows.length} onClick={() => download(JSON.stringify(displayRows, null, 2), 'application/json', 'json')}>JSON</Button>
-            </div>
-          </details>
-          {exportId && (recentExport.data?.download
-            ? <a href={recentExport.data.download} download>下载 CSV · {fmt(recentExport.data.rows)} 行{recentExport.data.partial ? '（部分结果）' : ''}</a>
-            : recentExport.data?.status !== 'failed' && <span className="hint">正在导出 · {fmt(recentExport.data?.rows || 0)} 行</span>)}
+          {paged && kind === 'access' && <Button onClick={pages.summarize}
+            disabled={!pages.ready || pages.loading} loading={pages.statsLoading}>统计时间范围</Button>}
           {!embedded && <><Button onClick={() => setViewName('')}>保存当前筛选</Button>
             {!!Object.keys(savedViews).length && <select aria-label="已保存视图" value="" onChange={(e) => {
               if (savedViews[e.target.value]) location.hash = savedViews[e.target.value]
@@ -650,7 +595,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
                   })}
                 </div>
                 <div className="log-meta-row num-cell">
-                  <span>本页 {summary.total} 条</span>
+                  <span>{following ? '当前' : '本页'} {summary.total} 条</span>
                   <span>2xx: {summary.s2}</span>
                   <span>3xx: {summary.s3}</span>
                   <span>4xx: {summary.s4}</span>
@@ -661,18 +606,12 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
           </div>
         )}
 
-        {paged && pages.data && (
-          <div className="log-page-bar" aria-label="日志分页">
-            <span className="hint" role="status">第 {pages.index + 1} 页 · {pages.data.length} 条</span>
-            <div className="actions">
-              <Button size="small" disabled={!pages.index || pages.loading || !online} onClick={() => { setActive(undefined); pages.turn(0) }}>第一页</Button>
-              <Button size="small" disabled={!pages.index || pages.loading || !online} onClick={() => { setActive(undefined); pages.turn(pages.index - 1) }}>上一页</Button>
-              <Button size="small" loading={pages.loading} disabled={pages.loading || !pages.more || !online} onClick={() => { setActive(undefined); pages.turn(pages.index + 1) }}>
-                {pages.scanLimited ? '继续向前查找' : '下一页'}
-              </Button>
-            </div>
-          </div>
-        )}
+        <div ref={resultsStart} className="log-results-start" />
+        {paged && pageControls('top')}
+        {following && <div className="log-page-bar">
+          <span className="hint">实时跟随 · 显示最近 {logsPerPage} 条</span>
+          <LinkButton onClick={() => setParams({ follow: undefined })}>查看历史并翻页</LinkButton>
+        </div>}
         {paged && pages.scannedUntil && <p className="note log-follow-note" role="status">
           已向前扫描到 {new Date(pages.scannedUntil).toLocaleTimeString('zh-CN', { hour12: false })}
           {pages.scannedBytes ? ' · ' + bytes(pages.scannedBytes) : ''}
@@ -684,7 +623,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
         {online && !canPage && !supportsFollow && (
           <p className="note log-follow-note">当前机器支持手动查询。升级后可开启实时跟随。</p>
         )}
-        {following && node?.status !== 'online' && (
+        {following && !online && (
           <p className="note log-follow-note">实时跟随已暂停，机器恢复在线后继续读取。</p>
         )}
         {following && logs.gap && (
@@ -731,7 +670,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
             rowKey={(r) => String(r.rowId)}
             loading={logs.loading && (paged || !logs.data)}
             empty={empty}
-            paginate={!paged && !following}
+            paginate={false}
             columns={([
               { title: '时间', cell: (r) => <span className="num-cell">{logTime(r.time)}</span> },
               {
@@ -836,6 +775,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
             ] satisfies Column<LogRow & { rowId: number }>[]).filter((column) => !hiddenColumns.includes(column.title))}
           />
         )}
+        {paged && pages.ready && displayRows.length > 0 && pageControls('bottom')}
         {following && pages.added > seen && <div className="panel-toolbar">
           <LinkButton onClick={() => {
             setPausedRows(undefined)
@@ -867,11 +807,6 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
                   <LinkButton onClick={() => setBlock(active)}>封禁</LinkButton>
                 )}
                 {active.path && <LinkButton onClick={() => applyField('logPath', active.path!)}>按路径查看</LinkButton>}
-                {active.method && active.path && <LinkButton onClick={async () => {
-                  const quote = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'"
-                  await navigator.clipboard.writeText('curl -X ' + quote(active.method!) + ' ' + quote(logAddress(active)))
-                  Message.success('已复制 cURL')
-                }}>复制 cURL</LinkButton>}
                 {active.siteId && active.host && <a className="link-button" href={routeURL('domains/detail', {
                   site: active.siteId, host: active.host, from: location.hash,
                 })}>打开域名详情</a>}
