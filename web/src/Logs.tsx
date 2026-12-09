@@ -20,6 +20,7 @@ import {
   LinkButton,
   Panel,
   Refresh,
+  RowMenu,
   Segments,
   Sheet,
 } from './ui'
@@ -67,6 +68,17 @@ function forwardedIP(row: LogRow) {
   return headers?.['CF-Connecting-IP'] || headers?.['X-Forwarded-For'] || headers?.['X-Real-IP']
 }
 
+function userAgentLabel(value: string) {
+  const browser = /\b(Edg|EdgA|EdgiOS|OPR|Firefox|FxiOS|CriOS|Chrome|Chromium)\/(\d+)/g
+  const names: Record<string, string> = { Edg: 'Edge', EdgA: 'Edge', EdgiOS: 'Edge', OPR: 'Opera', FxiOS: 'Firefox', CriOS: 'Chrome' }
+  const matches = Array.from(value.matchAll(browser))
+  // Edge and Opera also include a Chrome product token before their own.
+  const product = matches.at(-1)
+  if (product) return (names[product[1]] || product[1]) + ' ' + product[2]
+  const safari = value.match(/\bVersion\/(\d+).*\bSafari\//)
+  return safari ? 'Safari ' + safari[1] : value
+}
+
 export interface LogScope {
   kind: 'service' | 'domain' | 'node'
   id: string
@@ -104,7 +116,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
   })
   const [showMore, setShowMore] = useState(false)
   const [hiddenColumns, setHiddenColumns] = useState<string[]>(() => {
-    try { return JSON.parse(localStorage.getItem('ngp-log-columns') || '[]') } catch { return [] }
+    try { return JSON.parse(localStorage.getItem('ngp-log-columns') || '["上游"]') } catch { return ['上游'] }
   })
   const [active, setActive] = useState<LogRow>()
   const [block, setBlock] = useState<LogRow>()
@@ -336,9 +348,16 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
     const disabled = !pages.ready || pages.loading || !online
     return <nav className={'log-page-bar' + (position === 'bottom' ? ' log-page-bar-bottom' : '')}
       aria-label={position === 'top' ? '日志分页' : '日志页尾分页'}>
-      <span className="hint" role={position === 'top' ? 'status' : undefined}>
-        第 {pages.index + 1} 页 · {pages.ready ? displayRows.length + ' 条 · ' : ''}每页 {logsPerPage} 条
-      </span>
+      <div className="log-page-caption">
+        <span className="hint" role={position === 'top' ? 'status' : undefined}>
+          第 {pages.index + 1} 页 · {pages.ready ? displayRows.length + ' 条 · ' : ''}每页 {logsPerPage} 条
+        </span>
+        {position === 'top' && pages.scannedUntil && <span className="log-secondary"
+          title="本次查询在所选机器上读取的本地日志总量">
+          扫描至 {new Date(pages.scannedUntil).toLocaleTimeString('zh-CN', { hour12: false })}
+          {pages.scannedBytes ? ' · ' + bytes(pages.scannedBytes) : ''}
+        </span>}
+      </div>
       <div className="actions">
         <Button size="small" disabled={disabled || !pages.index} onClick={() => turn(0)}>第一页</Button>
         <Button size="small" disabled={disabled || !pages.index} onClick={() => turn(pages.index - 1)}>上一页</Button>
@@ -357,6 +376,116 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
     if (date.toDateString() === new Date().toDateString()) return date.toLocaleTimeString('zh-CN', { hour12: false })
     return time(value)
   }
+
+  const access = kind === 'access'
+  const show = (column: string) => !hiddenColumns.includes(column)
+  const machine = (row: LogRow) => nodes.find((n) => n.id === row.nodeId)?.name || node?.name
+  const columnOptions = access
+    ? ['请求地址', '域名', '状态码', '耗时', '字节', '来源 IP', '机器', 'UA', '上游']
+    : ['机器']
+
+  function filterIP(value: string) {
+    if (structured) setParams({ logIP: value })
+    else applyQuickKeyword(value)
+  }
+
+  const logColumns: Column<LogRow>[] = [
+    {
+      title: '时间', width: 94, className: 'log-time-column',
+      cell: (row) => {
+        const stamp = new Date(row.time)
+        return <time className="log-cell-stack num-cell" dateTime={row.time} title={time(row.time)}>
+          <span>{stamp.toLocaleTimeString('zh-CN', { hour12: false })}</span>
+          {stamp.toDateString() !== new Date().toDateString() &&
+            <small className="log-secondary">{stamp.toLocaleDateString('zh-CN')}</small>}
+        </time>
+      },
+    },
+    {
+      title: access ? '请求' : '消息', className: 'log-request-column',
+      cell: (row) => {
+        const hostLabel = row.host || siteCatalog.data?.find((site) => site.id === row.siteId)?.name
+        return <div className="log-cell-stack log-request-cell">
+          {(!access || show('请求地址')) && <div className="log-inline">
+            {row.method && <span className="log-method">{row.method}</span>}
+            <button type="button" className={'log-chip-btn log-clip ' + (row.path ? 'mono' : '')}
+              title={logAddress(row) || row.message} onClick={() => setActive(row)}>
+              {row.path || row.message || '—'}
+            </button>
+            {row.path && <button type="button" className="log-filter-icon"
+              aria-label={'按路径筛选 ' + row.path} title="按路径筛选"
+              onClick={() => applyField('logPath', row.path!)}><IconFilter /></button>}
+          </div>}
+          {access && show('域名') && hostLabel && <div className="log-inline log-secondary">
+            <button type="button" className="log-chip-btn log-clip" title={hostLabel}
+              onClick={() => row.host ? applyField('logHost', row.host) : setActive(row)}>{hostLabel}</button>
+          </div>}
+        </div>
+      },
+    },
+    ...(access ? [
+      ...(show('状态码') ? [{
+        title: '状态', width: 78, className: 'log-status-column',
+        cell: (row: LogRow) => row.status ? <div className="log-cell-stack">
+          <button type="button" className="log-chip-btn num-cell" title={'按状态码 ' + row.status + ' 筛选'}
+            onClick={() => setStatus(String(row.status))}>
+            <Chip tone={row.status >= 500 ? 'bad' : row.status >= 400 ? 'warn' : row.status >= 300 ? 'neutral' : 'good'}>{row.status}</Chip>
+          </button>
+          {row.blockedBy && <small className="log-secondary">已拦截</small>}
+        </div> : '—',
+      }] : []),
+      ...(show('耗时') || show('字节') ? [{
+        title: show('耗时') ? show('字节') ? '耗时 / 大小' : '耗时' : '大小',
+        width: 106, className: 'log-metrics-column',
+        cell: (row: LogRow) => <div className="log-cell-stack num-cell">
+          {show('耗时') && <span className={(row.durationMs || 0) >= 1000 ? 'danger-text' : undefined}>
+            {row.durationMs == null ? '—' : fmt(row.durationMs, 1) + ' ms'}
+          </span>}
+          {show('字节') && <span className={show('耗时') ? 'log-secondary' : undefined}>{bytes(row.bytes)}</span>}
+        </div>,
+      }] : []),
+      ...(show('来源 IP') ? [{
+        title: '来源 IP', width: '21%', className: 'log-source-column',
+        cell: (row: LogRow) => {
+          const sourceDetails = [row.location, show('机器') ? machine(row) : undefined].filter(Boolean).join(' · ')
+          return <div className="log-cell-stack">
+            {row.client ? <button type="button" className="log-chip-btn log-source-ip num-cell"
+              aria-label={'按来源 IP 筛选 ' + row.client} title={row.client}
+              onClick={() => filterIP(row.client!)}>{row.client}</button> : <span>—</span>}
+            {sourceDetails && <small className="log-secondary log-clip" title={sourceDetails}>{sourceDetails}</small>}
+          </div>
+        },
+      }] : []),
+      ...(show('UA') ? [{
+        title: 'UA', width: '14%', className: 'log-ua-column',
+        cell: (row: LogRow) => {
+          const ua = row.headers?.['User-Agent']
+          return ua ? <button type="button" className="log-chip-btn log-clip log-secondary" title={ua}
+            onClick={() => setActive(row)}>{userAgentLabel(ua)}</button> : '—'
+        },
+      }] : []),
+      ...(show('上游') ? [{
+        title: '上游', width: 152, className: 'log-upstream-column',
+        cell: (row: LogRow) => <span className="log-clip log-secondary" title={row.upstream}>{row.upstream || '—'}</span>,
+      }] : []),
+    ] : [{
+      title: '级别', width: 82, className: 'log-status-column',
+      cell: (row: LogRow) => row.level
+        ? <Chip tone={row.level === 'error' || row.level === 'crit' ? 'bad' : 'neutral'}>{row.level}</Chip> : '—',
+    }]),
+    ...(show('机器') && (!access || !show('来源 IP')) ? [{
+      title: '机器', width: '18%', className: 'log-source-column',
+      cell: (row: LogRow) => <span className="log-clip log-secondary" title={machine(row)}>{machine(row) || '—'}</span>,
+    }] : []),
+    {
+      title: '操作', width: 58, className: 'log-actions-column',
+      cell: (row) => <RowMenu items={[
+        { label: '查看详情', run: () => setActive(row) },
+        ...(row.kind === 'access' && row.client
+          ? [{ label: '封禁来源 IP', danger: true, run: () => setBlock(row) }] : []),
+      ]} />,
+    },
+  ]
 
   return (
     <>
@@ -530,7 +659,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
               {Object.keys(savedViews).map((name) => <option key={name}>{name}</option>)}
             </select>}</>}
           {viewMode === 'table' && <details className="log-options"><summary>显示列</summary>
-            <div className="actions gap-top">{['域名', '请求地址', '来源 IP', 'UA', '状态码', '耗时', '字节', '上游', '机器'].map((column) =>
+            <div className="actions gap-top">{columnOptions.map((column) =>
               <label key={column} className="check"><input type="checkbox" checked={!hiddenColumns.includes(column)}
                 onChange={(e) => {
                   const next = e.target.checked ? hiddenColumns.filter((name) => name !== column) : [...hiddenColumns, column]
@@ -612,11 +741,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
           <span className="hint">实时跟随 · 显示最近 {logsPerPage} 条</span>
           <LinkButton onClick={() => setParams({ follow: undefined })}>查看历史并翻页</LinkButton>
         </div>}
-        {paged && pages.scannedUntil && <p className="note log-follow-note" role="status">
-          已向前扫描到 {new Date(pages.scannedUntil).toLocaleTimeString('zh-CN', { hour12: false })}
-          {pages.scannedBytes ? ' · ' + bytes(pages.scannedBytes) : ''}
-          {pages.scanLimited && !displayRows.length ? '，仍无匹配' : ''}
-        </p>}
+
         {paged && pages.gap && (
           <p className="note log-follow-note" role="status">部分查询时的日志已轮转清理或截断。当前页只显示仍可读取的记录。</p>
         )}
@@ -671,108 +796,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
             loading={logs.loading && (paged || !logs.data)}
             empty={empty}
             paginate={false}
-            columns={([
-              { title: '时间', cell: (r) => <span className="num-cell">{logTime(r.time)}</span> },
-              {
-                title: '类型 / 等级',
-                cell: (r) => (
-                  <Chip tone={r.level === 'error' || r.level === 'crit' ? 'bad' : 'neutral'}>
-                    {r.kind} {r.level}
-                  </Chip>
-                ),
-              },
-              {
-                title: '域名',
-                cell: (r) => {
-                  const label = r.host || siteCatalog.data?.find((s) => s.id === r.siteId)?.name
-                  return label ? (
-                    <button
-                      type="button"
-                      className="log-chip-btn mono"
-                      title="点击按此域名筛选"
-                      onClick={() => r.host ? applyField('logHost', r.host) : setActive(r)}
-                    >
-                      {label} {r.host && <IconFilter />}
-                    </button>
-                  ) : (
-                    '—'
-                  )
-                },
-              },
-              {
-                title: kind === 'access' ? '请求地址' : '请求 / 消息',
-                cell: (r) => (
-                  <div className="actions log-request-cell"><button
-                    type="button"
-                    className="log-chip-btn ellipsis mono"
-                    title={r.message || logAddress(r)}
-                    onClick={() => setActive(r)}
-                  >
-                    {[r.method, logAddress(r)].filter(Boolean).join(' ') || r.message || '—'}
-                  </button>
-                  {r.path && <button type="button" className="log-chip-btn log-filter-icon"
-                    aria-label={'按路径筛选 ' + r.path} title="按路径筛选" onClick={() => applyField('logPath', r.path!)}><IconFilter /></button>}
-                  </div>
-                ),
-              },
-              ...(kind === 'access' ? [
-                {
-                  title: '来源 IP',
-                  cell: (r: LogRow) => (
-                    <>
-                      {r.client ? (
-                        <div className="actions log-source-actions">
-                          <button type="button" className="log-chip-btn mono" title="按此 IP 筛选"
-                            onClick={() => structured ? setParams({ logIP: r.client }) : applyQuickKeyword(r.client)}>{r.client} <IconFilter /></button>
-                          <LinkButton onClick={() => setBlock(r)}>封禁</LinkButton>
-                        </div>
-                      ) : '—'}
-                      {r.location && <small className="subline log-field" title={r.location}>{r.location}</small>}
-                      {forwardedIP(r) && forwardedIP(r) !== r.client && (
-                        <small className="subline log-field" title="代理上报，原始请求头">转发头 {forwardedIP(r)}</small>
-                      )}
-                    </>
-                  ),
-                },
-                {
-                  title: 'UA',
-                  cell: (r: LogRow) => {
-                    const ua = r.headers?.['User-Agent']
-                    return ua ? <span className="log-ua" title={ua}>{ua}</span> : '—'
-                  },
-                },
-              ] : []),
-              {
-                title: '状态码',
-                cell: (r) =>
-                  r.status ? (
-                    <button
-                      type="button"
-                      className="log-chip-btn"
-                      title="点击按此状态码筛选"
-                      onClick={() => setStatus(String(r.status))}
-                    >
-                      <Chip tone={r.status >= 500 ? 'bad' : r.status >= 400 ? 'warn' : 'good'}>
-                        {r.status}{r.blockedBy ? ' 封禁' : ''}
-                      </Chip>
-                    </button>
-                  ) : (
-                    '—'
-                  ),
-              },
-              {
-                title: '耗时',
-                cell: (r) => (
-                  <span className={'num-cell' + ((r.durationMs || 0) >= 1000 ? ' danger-text' : '')}>
-                    {r.durationMs == null ? '—' : fmt(r.durationMs, 1) + ' ms'}
-                  </span>
-                ),
-              },
-              { title: '字节', cell: (r) => bytes(r.bytes) },
-              { title: '上游', cell: (r) => <span className="ellipsis" title={r.upstream}>{r.upstream || '—'}</span> },
-              { title: '机器', cell: (r) => nodes.find((n) => n.id === r.nodeId)?.name || node?.name || '—' },
-              { title: '操作', cell: (r) => <LinkButton onClick={() => setActive(r)}>详情</LinkButton> },
-            ] satisfies Column<LogRow & { rowId: number }>[]).filter((column) => !hiddenColumns.includes(column.title))}
+            columns={logColumns}
           />
         )}
         {paged && pages.ready && displayRows.length > 0 && pageControls('bottom')}
@@ -795,13 +819,13 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
       }}><Field label="视图名称"><input required value={viewName} onChange={(e) => setViewName(e.target.value)} /></Field></FormDialog>}
 
       {active && (
-        <Sheet title={[active.method, active.path, active.status, active.durationMs == null ? '' : fmt(active.durationMs, 1) + ' ms', logTime(active.time)].filter(Boolean).join(' · ')} close={() => setActive(undefined)}>
+        <Sheet title="日志详情" close={() => setActive(undefined)}>
           <Panel
             title="结构化字段"
             tools={
               <div className="actions">
                 {active.client && (
-                  <LinkButton onClick={() => structured ? setParams({ logIP: active.client }) : applyQuickKeyword(active.client)}>同 IP 全部请求</LinkButton>
+                  <LinkButton onClick={() => filterIP(active.client!)}>同 IP 全部请求</LinkButton>
                 )}
                 {active.kind === 'access' && active.client && (
                   <LinkButton onClick={() => setBlock(active)}>封禁</LinkButton>

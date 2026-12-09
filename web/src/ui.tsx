@@ -151,7 +151,13 @@ export function RowMenu({ items }: {
   </Dropdown>
 }
 
-export type Column<T> = { title: ReactNode; cell: (row: T) => ReactNode; width?: number | string; label?: string }
+export type Column<T> = {
+  title: ReactNode
+  cell: (row: T) => ReactNode
+  width?: number | string
+  label?: string
+  className?: string
+}
 export function Grid<T extends object>({
   rows,
   columns,
@@ -180,6 +186,7 @@ export function Grid<T extends object>({
         columns={columns.map((c) => ({
           title: c.title,
           width: c.width,
+          className: c.className,
           render: (_v, row: T) => className?.endsWith('-inventory') ? <div className="data-cell" data-label={c.label || (typeof c.title === 'string' ? c.title : undefined)}>{c.cell(row)}</div> : c.cell(row),
         }))}
         data={rows || []}
