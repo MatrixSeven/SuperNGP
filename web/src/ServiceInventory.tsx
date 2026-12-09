@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Button } from '@arco-design/web-react'
+import { IconRight } from '@arco-design/web-react/icon'
 import type { Cert, HostReport, NodeRow, Report, Site, Upstream } from './models'
 import { useDeploymentSummaries, type DeploymentSummary } from './ServiceDeployments'
 import { deploymentState, siteStatus } from './service-health'
@@ -8,7 +9,7 @@ import { DomainActions, ErrorBox, Grid, LinkButton, RowMenu } from './ui'
 import { routeURL } from './router'
 import { DomainToggle } from './DomainEntries'
 import { domainURL, hostReportKey, matchesRouteKind } from './domains'
-import { EntryCertificate, EntryMachines, EntryProtocol, EntryRoute, EntryTraffic, entryLogURL } from './EntryListCells'
+import { EntryCertificate, EntryMachines, EntryProtocol, EntryRoute, EntryTraffic, entryLogURL, entryServiceName } from './EntryListCells'
 
 function SyncCell({ site, nodes, deployments = [], pending }: {
   site: Site; nodes: NodeRow[]; deployments?: DeploymentSummary[]; pending: boolean
@@ -71,7 +72,8 @@ export default function ServiceInventory({
               detailHref={routeURL('domains/detail', { site: site.id, host: domain, from: location.hash })} />
           </div>
           const first = site.domains[0]
-          const same = site.domains.length === 1 && first.toLowerCase() === site.name.toLowerCase()
+          const name = entryServiceName(site)
+          const same = first?.toLowerCase() === name.toLowerCase()
           const proxy = matchesRouteKind(site, 'proxy')
           const description = matchesRouteKind(site, 'static') && !proxy ? '静态站点'
             : site.routes.length ? '反向代理 · ' + site.routes.length + ' 条路由'
@@ -80,14 +82,14 @@ export default function ServiceInventory({
           return <div className="entry-list-tree">
             {site.domains.length > 1 && <button type="button" className="entry-list-expand"
               aria-label={(open ? '收起' : '展开') + site.name + '的域名'} aria-expanded={open} onClick={() => toggle(site.id)}>
-              <span aria-hidden="true">▸</span>
+              <IconRight aria-hidden="true" />
             </button>}
             <div className="entry-list-stack">
               <a className="entry-list-primary entry-list-clip" title={site.name}
-                href={routeURL('services/detail', { id: site.id, from: location.hash })}>{site.name}</a>
+                href={routeURL('services/detail', { id: site.id, from: location.hash })}>{name}</a>
               <div className="entry-list-inline entry-list-secondary" title={same ? description : site.domains.join('、')}>
                 <span className="entry-list-clip">{same || !first ? description : first}</span>
-                {site.domains.length > 1 && <small className="entry-list-mini">+{site.domains.length - 1}</small>}
+                {site.domains.length > 1 && <small className="entry-list-domain-count">{same ? site.domains.length + ' 个域名' : '+' + (site.domains.length - 1)}</small>}
               </div>
             </div>
           </div>

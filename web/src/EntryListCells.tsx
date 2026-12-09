@@ -7,6 +7,12 @@ import { RowMenu } from './ui'
 
 type Traffic = Pick<HostReport, 'requests' | 'errors4xx' | 'errors5xx'>
 
+export function entryServiceName(site: Site) {
+  const imported = /^[^·]+ · (?:\d+ · )?(.+?)(?: · \d+)?$/.exec(site.name)
+  const domainList = imported?.[1].split(',').every((name) => /^(?:\*\.)?[\w-]+(?:\.[\w-]+)+$/.test(name.trim()))
+  return domainList && site.domains[0] ? site.domains[0] : site.name
+}
+
 export function trafficSeverity(report?: Traffic) {
   if (!report?.requests) return 'neutral'
   if (report.errors5xx || (report.errors4xx + report.errors5xx) / report.requests >= 0.05) return 'bad'

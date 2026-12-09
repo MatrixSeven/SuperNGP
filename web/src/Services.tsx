@@ -209,11 +209,11 @@ export default function Services() {
               <option value="">全部机器</option>
               {nodes.map((node) => <option key={node.id} value={node.id}>{node.name}</option>)}
             </select>
-            <select className="compact-select" aria-label="路由类型" value={kindFilter} onChange={(e) => setParams({ kind: e.target.value })}>
-              <option value="all">全部路由类型</option>
-              <option value="static">静态资源</option>
-              <option value="proxy">反向代理</option>
-            </select>
+            <div className="entry-list-kind" role="group" aria-label="路由类型">
+              <Segments value={kindFilter} onChange={(kind) => setParams({ kind: kind === 'all' ? undefined : kind })} items={[
+                ['all', '全部'], ['static', '静态资源'], ['proxy', '反向代理'],
+              ]} />
+            </div>
             <select className="compact-select" aria-label="流量时间窗" value={range} onChange={(e) => setParams({ range: e.target.value })}>
               <option value="1h">近 1 小时</option>
               <option value="24h">近 24 小时</option>

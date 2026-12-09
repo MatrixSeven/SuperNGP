@@ -555,6 +555,9 @@
 .entry-list-filters { flex-wrap: wrap; gap: 6px; }
 .entry-list-filters input[type="search"] { flex: 1 1 180px; max-width: 280px; }
 .entry-list-filters select { max-width: 185px; }
+.entry-list-kind { flex: none; }
+.entry-list-kind .segments { flex-wrap: nowrap; }
+.entry-list-kind .segments > button { white-space: nowrap; }
 .entry-list-stack { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; align-content: center; min-width: 0; width: 100%; }
 .entry-list-primary {
   display: block; color: #162733; font-size: 13px; font-weight: 600;
@@ -587,19 +590,20 @@ button.entry-list-signal { cursor: pointer; }
 .entry-list-machine.bad { color: var(--bad); }
 .entry-list-inline > .arco-btn { flex: none; min-width: 0; padding-inline: 3px; }
 .entry-list-machine:hover, button.entry-list-signal:hover { text-decoration: underline; }
-.entry-list-tree { display: flex; align-items: flex-start; min-width: 0; gap: 6px; }
-.entry-list-tree .entry-list-stack { flex: 1 1 auto; }
+.entry-list-tree { display: grid; grid-template-columns: 18px minmax(0, 1fr); align-items: start; min-width: 0; gap: 5px; }
+.entry-list-tree > .entry-list-stack { grid-column: 2; }
+.entry-list-domain-count { flex: none; font-size: 11px; line-height: 16px; color: var(--muted); }
 .entry-list-expand {
   display: grid; place-items: center; flex: none; width: 18px; height: 18px; padding: 0;
   border: 0; border-radius: 4px; background: transparent; color: #64748b; cursor: pointer;
 }
 .entry-list-expand:hover, .entry-list-expand:focus-visible { color: var(--brand); background: var(--brand-soft); }
-.entry-list-expand span { transition: transform 120ms ease; }
-.entry-list-expand[aria-expanded="true"] span { transform: rotate(90deg); }
+.entry-list-expand svg { width: 13px; height: 13px; transition: transform 120ms ease; }
+.entry-list-expand[aria-expanded="true"] svg { transform: rotate(90deg); }
 .entry-list-child .arco-table-td { background: var(--surface-subtle); }
-.entry-list-child-name { position: relative; padding-inline-start: 24px; }
+.entry-list-child-name { position: relative; padding-inline-start: 34px; }
 .entry-list-child-name::before {
-  position: absolute; content: ''; width: 9px; height: 8px; inset-inline-start: 9px; top: 1px;
+  position: absolute; content: ''; width: 9px; height: 8px; inset-inline-start: 22px; top: 1px;
   border: solid var(--line); border-width: 0 0 1px 1px;
 }
 @media (prefers-reduced-motion: no-preference) {

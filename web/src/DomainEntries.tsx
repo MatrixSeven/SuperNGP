@@ -7,7 +7,7 @@ import { domainEnabled, domainURL, type domainEntries } from './domains'
 import { DomainActions, ErrorBox, Field, FormDialog, Grid, RowMenu, Segments } from './ui'
 import { routeURL } from './router'
 import { useDeploymentSummaries, type DeploymentSummary } from './ServiceDeployments'
-import { EntryCertificate, EntryMachines, EntryProtocol, EntryRoute, EntryTraffic, entryLogURL } from './EntryListCells'
+import { EntryCertificate, EntryMachines, EntryProtocol, EntryRoute, EntryTraffic, entryLogURL, entryServiceName } from './EntryListCells'
 
 const pageSize = 20
 
@@ -40,15 +40,21 @@ export default function DomainEntries({ entries, upstreams, reports, certs, edit
   return <>
     <ErrorBox error={error} />
     <Grid className="domain-inventory" loading={loading} paginate={false} rows={rows} rowKey={(row) => row.id} empty="暂无匹配的域名入口" columns={[
-      { title: '域名 / 所属服务', width: '26%', cell: ({ site, domain }) => <div className="entry-list-stack">
-        <div className="entry-list-primary mono" title={domain}>
-          <DomainActions domain={domain} href={domainURL(site, domain)}
-            detailHref={routeURL('domains/detail', { site: site.id, host: domain, from: location.hash })} />
+      { title: '域名 / 所属服务', width: '26%', cell: ({ site, domain }) => {
+        const serviceName = entryServiceName(site)
+        const same = serviceName.toLowerCase() === domain.toLowerCase()
+        return <div className="entry-list-stack">
+          <div className="entry-list-primary mono" title={domain}>
+            <DomainActions domain={domain} href={domainURL(site, domain)}
+              detailHref={routeURL('domains/detail', { site: site.id, host: domain, from: location.hash })} />
+          </div>
+          {same && site.domains.length === 1 ? <span className="entry-list-secondary">独立服务</span>
+            : <a className="entry-list-secondary" title={site.name}
+              href={routeURL('services/detail', { id: site.id, from: location.hash })}>
+              {same ? site.domains.length + ' 个域名' : serviceName}
+            </a>}
         </div>
-        {site.name.toLowerCase() === domain.toLowerCase() ? <span className="entry-list-secondary">独立服务</span>
-          : <a className="entry-list-secondary" title={site.name}
-            href={routeURL('services/detail', { id: site.id, from: location.hash })}>{site.name}</a>}
-      </div> },
+      } },
       { title: '入口', width: 64, cell: ({ site, domain }) => <DomainToggle site={site} domain={domain}
         deployments={data?.get(site.id)} saved={() => { saved(); reload() }} /> },
       { title: '协议', width: '13%', cell: ({ site }) => <EntryProtocol site={site} compact /> },
