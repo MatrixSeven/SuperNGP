@@ -64,10 +64,27 @@ func guardMigration(db queryer, node string) error {
 	return nil
 }
 func sameConfig(a, b protocol.Snapshot) bool {
+	return equivalentConfig(a, b, false)
+}
+
+func sameRuntimeConfig(a, b protocol.Snapshot) bool {
+	return equivalentConfig(a, b, true)
+}
+
+func equivalentConfig(a, b protocol.Snapshot, ignoreNames bool) bool {
 	normalize := func(s protocol.Snapshot) []byte {
 		s.Revision, s.Challenges = 0, nil
 		s.Sites = append([]protocol.Site(nil), s.Sites...)
 		s.Upstreams = append([]protocol.Upstream(nil), s.Upstreams...)
+		if ignoreNames {
+			// The generated listeners and upstreams use IDs.
+			for i := range s.Sites {
+				s.Sites[i].Name = ""
+			}
+			for i := range s.Upstreams {
+				s.Upstreams[i].Name = ""
+			}
+		}
 		s.AccessPolicies = slices.Clone(s.AccessPolicies)
 		slices.SortFunc(s.AccessPolicies, func(a, b protocol.AccessPolicy) int { return strings.Compare(a.ID, b.ID) })
 		s.Certificates = append([]protocol.Certificate(nil), s.Certificates...)

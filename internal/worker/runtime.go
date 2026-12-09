@@ -100,7 +100,7 @@ func (r *Runtime) capabilities() []string {
 	features = append(features, protocol.ManagedIngressCapability, protocol.ServerNameRoutingCapability)
 	features = append(features, protocol.DomainStateCapability, protocol.TrafficDetailCapability)
 	if r.local().checkIPv6() == nil {
-		features = append(features, protocol.IPv6Capability)
+		features = append(features, protocol.IPv6Capability, protocol.HTTPIPv6Capability)
 	}
 	return features
 }
@@ -338,7 +338,7 @@ func (r *Runtime) Apply(s protocol.Snapshot) error {
 		return r.recover()
 	}
 	for _, site := range s.Sites {
-		if site.Enabled && site.IPv6 {
+		if site.Enabled && site.ListensIPv6() {
 			if err := r.local().checkIPv6(); err != nil {
 				return err
 			}

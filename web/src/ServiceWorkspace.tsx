@@ -4,6 +4,7 @@ import { IconSafe } from '@arco-design/web-react/icon'
 import { time } from './api'
 import type { Cert, NodeRow, Site, Upstream } from './models'
 import { routeURL } from './router'
+import { listenerStack } from './EntryListCells'
 import { Chip, ErrorBox, LinkButton, Panel } from './ui'
 import { NodeStatus, rev } from './node-ui'
 import { relevantDeployments } from './ServiceDeployments'
@@ -17,7 +18,7 @@ export function siteListeners(site: Site) {
     site.httpPort ? 'HTTP ' + site.httpPort : '',
     site.httpsPort ? 'HTTPS ' + site.httpsPort : '',
     site.http2 && site.httpsPort ? 'HTTP/2' : '',
-    site.ipv6 ? 'IPv4 + IPv6' : '',
+    listenerStack(site),
   ].filter(Boolean).join(' · ')
 }
 

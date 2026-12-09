@@ -282,8 +282,11 @@ func checkRuntimeCapabilities(n Node, snap protocol.Snapshot) error {
 		if (ipHTTPS || ipv6Host) && !slices.Contains(n.Capabilities, protocol.IPCertificateCapability) {
 			return problem(409, "机器 %s 需要升级后才能发布 IP 服务 %s", n.Name, site.Name)
 		}
-		if site.IPv6 && !slices.Contains(n.Capabilities, protocol.IPv6Capability) {
+		if (site.IPv6 || site.ListensIPv6()) && !slices.Contains(n.Capabilities, protocol.IPv6Capability) {
 			return problem(409, "Worker %s 无法为服务 %s 监听 IPv6，请检查版本和本机 IPv6 地址", n.Name, site.Name)
+		}
+		if site.HTTPPort > 0 && site.HTTPListenIPv6() != site.IPv6 && !slices.Contains(n.Capabilities, protocol.HTTPIPv6Capability) {
+			return problem(409, "机器 %s 需要升级后才能分别设置服务 %s 的 HTTP 和 HTTPS 地址族", n.Name, site.Name)
 		}
 		if site.MaxBodyMiB > 1 && !slices.Contains(n.Capabilities, protocol.BodySizeCapability) {
 			return problem(409, "Worker %s 尚未报告自定义上传上限能力，无法发布服务 %s", n.Name, site.Name)

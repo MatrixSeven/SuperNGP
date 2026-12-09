@@ -182,6 +182,7 @@ func (s *Server) routes() {
 	s.accountRoutes()
 	s.nodeRoutes()
 	s.configRoutes()
+	s.tagRoutes()
 	s.observationRoutes()
 	s.geoIPRoutes()
 	s.certificateRoutes()

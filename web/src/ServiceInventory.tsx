@@ -4,12 +4,13 @@ import { IconRight } from '@arco-design/web-react/icon'
 import type { Cert, HostReport, NodeRow, Report, Site, Upstream } from './models'
 import { useDeploymentSummaries, type DeploymentSummary } from './ServiceDeployments'
 import { deploymentState, siteStatus } from './service-health'
-import { publicationAction, sitePublication, type PublicationPlan } from './Publishing'
+import { canPublish, publicationAction, sitePublication, type PublicationPlan } from './Publishing'
 import { DomainActions, ErrorBox, Grid, LinkButton, RowMenu } from './ui'
 import { routeURL } from './router'
 import { DomainToggle } from './DomainEntries'
 import { domainURL, hostReportKey, matchesRouteKind } from './domains'
 import { EntryCertificate, EntryMachines, EntryProtocol, EntryRoute, EntryTraffic, entryLogURL, entryServiceName } from './EntryListCells'
+import { TagChips, type RowTags } from './Tags'
 
 function SyncCell({ site, nodes, deployments = [], pending }: {
   site: Site; nodes: NodeRow[]; deployments?: DeploymentSummary[]; pending: boolean
@@ -32,7 +33,7 @@ type InventoryRow = { site: Site; domain?: string }
 
 export default function ServiceInventory({
   services, nodes, reports, hostReports, certificates, upstreams, plans, select, inspect, inspectNode, publication, publish, loading,
-  expanded, toggle, openDomain, saved, worker,
+  expanded, toggle, openDomain, saved, worker, tags,
 }: {
   services: Site[]; nodes: NodeRow[]; reports: Map<string, Report>; hostReports: Map<string, HostReport>
   certificates: Map<string, Cert>; upstreams: Upstream[]; plans: Map<string, Cert>
@@ -47,6 +48,7 @@ export default function ServiceInventory({
   openDomain: (site: Site, domain: string) => void
   saved: () => void
   worker: string
+  tags: RowTags
 }) {
   const [page, setPage] = useState(0)
   const pageSize = 15
@@ -91,6 +93,7 @@ export default function ServiceInventory({
                 <span className="entry-list-clip">{same || !first ? description : first}</span>
                 {site.domains.length > 1 && <small className="entry-list-domain-count">{same ? site.domains.length + ' 个域名' : '+' + (site.domains.length - 1)}</small>}
               </div>
+              <TagChips rows={tags} target={site} />
             </div>
           </div>
         } },
@@ -121,11 +124,12 @@ export default function ServiceInventory({
           </div>
           const cert = certificates.get(site.certificateId || '')
           const plan = plans.get(site.id)
-          const available = sitePublication(publication, site, summary.data?.get(site.id)?.map((row) => row.nodeId))
+          const available = sitePublication(publication, site, summary.data?.get(site.id)?.map((row) => row.nodeId)).filter(canPublish)
           return <div className="row-actions entry-list-actions">
             <LinkButton onClick={() => select(site, 'edit')}>编辑</LinkButton>
             <RowMenu items={[
               { label: '服务详情', run: () => select(site) },
+              { label: '设置标签', run: () => tags.catalog.setTarget(site) },
               { label: '查看日志', run: () => { location.hash = entryLogURL(site, undefined, worker) } },
               ...(site.httpsPort ? [{ label: '切换证书', run: () => select(site, 'routes', 'switch') }] : []),
               { label: plan?.autoPublish === 'pending' ? '签发进度' : cert ? '证书续签' : '申请证书', run: () => select(site, 'routes', 'issue') },

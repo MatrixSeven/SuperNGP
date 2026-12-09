@@ -103,6 +103,9 @@ func (s *Server) deleteUpstreams(ids []string) error {
 			if err := remove(tx, "upstream", id); err != nil {
 				return err
 			}
+			if err := storeTagBinding(tx, tagBinding{Kind: "upstream", ID: id}); err != nil {
+				return err
+			}
 		}
 		return nil
 	})

@@ -1,12 +1,13 @@
 import { useState } from 'react'
 import { Button, Message } from '@arco-design/web-react'
-import { IconDelete, IconPlus } from '@arco-design/web-react/icon'
+import { IconDelete, IconPlus, IconTag } from '@arco-design/web-react/icon'
 import { ident, request, useResource } from './api'
 import { blankUpstream } from './models'
 import type { Backend, NodeRow, Site, Upstream } from './models'
 import UpstreamForm, { algorithms, backendsFor, scopeLabel, usable } from './upstream-editor'
 import { bindingNodes } from './node-ui'
 import { Chip, ErrorBox, FilterBar, FormDialog, Grid, Heading, LinkButton, Panel, Refresh } from './ui'
+import { TagChips, TagDialogs, TagFilter, useTagCatalog } from './Tags'
 
 function BackendSummary({ rows }: { rows: Backend[] }) {
   if (!rows.length) return <span className="hint">—</span>
@@ -28,6 +29,10 @@ import { useHashRoute } from './router'
 export default function Upstreams({ embedded = false, saved }: { embedded?: boolean; saved?: () => void }) {
   const { params, setParams } = useHashRoute()
   const search = params.get('q') || '', scope = params.get('upstreamScope') || '', worker = params.get('upstreamNode') || ''
+  const tags = useTagCatalog('upstream')
+  const tag = params.get('tag') || ''
+  const filterTag = (id: string) => { setParams({ tag: id || undefined }); setSelected([]) }
+  const rowTags = { catalog: tags, filter: filterTag }
   const setSearch = (q: string) => setParams({ q }, { replace: true })
   const setScope = (upstreamScope: string) => setParams({ upstreamScope })
   const setWorker = (upstreamNode: string) => setParams({ upstreamNode })
@@ -42,7 +47,7 @@ export default function Upstreams({ embedded = false, saved }: { embedded?: bool
     ])
     return { upstreams, nodes, sites }
   }, [])
-  const refresh = () => { reload(); saved?.() }
+  const refresh = () => { reload(); tags.reload(); saved?.() }
   const nodes = (data?.nodes || []).filter((n) => n.status !== 'retired')
   const upstreams = data?.upstreams || []
   const refs = new Map<string, Site[]>()
@@ -54,6 +59,7 @@ export default function Upstreams({ embedded = false, saved }: { embedded?: bool
   }
   const query = search.trim().toLowerCase()
   const rows = upstreams.filter((group) => {
+    if (tag && !tags.bindings[group.id]?.includes(tag)) return false
     if ((scope && (group.scope || 'shared') !== scope) || (worker && !usable(group, [worker]))) return false
     if (!query) return true
     const text = [
@@ -67,7 +73,7 @@ export default function Upstreams({ embedded = false, saved }: { embedded?: bool
     return text.join(' ').toLowerCase().includes(query)
   })
   const checked = rows.filter((group) => selected.includes(group.id) && !refs.has(group.id))
-  const filtersActive = !!(query || scope || worker)
+  const filtersActive = !!(query || scope || worker || tag)
 
   function create() {
     const draft = blankUpstream()
@@ -80,7 +86,8 @@ export default function Upstreams({ embedded = false, saved }: { embedded?: bool
     <>
       {!embedded && (
         <Heading title="上游服务" description="为反向代理配置后端、负载均衡和机器使用范围。">
-          <Refresh click={reload} loading={loading} />
+          <Refresh click={refresh} loading={loading} />
+          <Button icon={<IconTag />} onClick={() => tags.setManaging(true)}>管理标签</Button>
           <Button type="primary" icon={<IconPlus />} onClick={create}>
             新建上游
           </Button>
@@ -92,7 +99,8 @@ export default function Upstreams({ embedded = false, saved }: { embedded?: bool
         tools={
           embedded ? (
             <>
-              <Refresh click={reload} loading={loading} />
+              <Refresh click={refresh} loading={loading} />
+              <Button icon={<IconTag />} onClick={() => tags.setManaging(true)}>管理标签</Button>
               <Button type="primary" size="small" icon={<IconPlus />} onClick={create}>
                 新建上游
               </Button>
@@ -102,7 +110,7 @@ export default function Upstreams({ embedded = false, saved }: { embedded?: bool
         flush
       >
         <FilterBar className="toolbar upstream-toolbar" reset={filtersActive ? () => {
-          setParams({ q: undefined, upstreamScope: undefined, upstreamNode: undefined }); setSelected([])
+          setParams({ q: undefined, upstreamScope: undefined, upstreamNode: undefined, tag: undefined }); setSelected([])
         } : undefined}>
           <input
             type="search"
@@ -156,10 +164,11 @@ export default function Upstreams({ embedded = false, saved }: { embedded?: bool
             {checked.length > 100 && <small className="hint">单次最多删除 100 组</small>}
           </div>
         </FilterBar>
+        <TagFilter catalog={tags} value={tag} onChange={filterTag} />
         <Grid
           rows={rows}
           rowKey={(group) => group.id}
-          loading={loading && !data}
+          loading={loading && !data || !!tag && tags.loading}
           empty={filtersActive ? '没有匹配的上游组' : '暂无上游组'}
           rowSelection={{
             selectedRowKeys: checked.map((group) => group.id),
@@ -178,6 +187,7 @@ export default function Upstreams({ embedded = false, saved }: { embedded?: bool
                   <small className="subline">
                     {(group.scheme || 'http').toUpperCase()} · {algorithms[group.algorithm || 'round_robin']}
                   </small>
+                  <TagChips rows={rowTags} target={group} />
                 </>
               ),
             },
@@ -232,6 +242,7 @@ export default function Upstreams({ embedded = false, saved }: { embedded?: bool
               cell: (group) => (
                 <div className="actions">
                   <LinkButton onClick={() => setEditor(group)}>配置</LinkButton>
+                  <LinkButton onClick={() => tags.setTarget(group)}>设置标签</LinkButton>
                   {!refs.has(group.id) && <LinkButton onClick={() => setDeletion([group])}>删除</LinkButton>}
                 </div>
               ),
@@ -239,6 +250,7 @@ export default function Upstreams({ embedded = false, saved }: { embedded?: bool
           ]}
         />
       </Panel>
+      <TagDialogs catalog={tags} removed={(id) => { if (id === tag) filterTag('') }} />
       {editor && (
         <UpstreamForm initial={editor} nodes={bindingNodes(data?.nodes || [], [...(editor.nodeIds || []), ...Object.keys(editor.nodeServers || {})])}
           close={() => setEditor(undefined)} saved={refresh} />

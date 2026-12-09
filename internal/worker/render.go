@@ -426,7 +426,7 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 		if site.MaxBodyMiB < -1 || site.MaxBodyMiB > 1024 {
 			return "", errors.New("invalid upload limit: use -1 for unlimited, 0 for the default, or 1–1024 MiB")
 		}
-		if site.IPv6 && local.ipv6() == "" {
+		if site.ListensIPv6() && local.ipv6() == "" {
 			return "", errors.New("this Worker needs a local IPv6 address for dual-stack sites")
 		}
 		if site.HTTPPort == 0 && site.HTTPSPort == 0 {
@@ -467,7 +467,7 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 			if !validDomain(d) {
 				return "", fmt.Errorf("invalid domain %q", d)
 			}
-			if site.IPv6 {
+			if site.ListensIPv6() {
 				dualDomains[strings.ToLower(d)] = true
 			}
 		}
@@ -525,8 +525,10 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 		}
 		for _, tlsPort := range []bool{false, true} {
 			p := site.HTTPPort
+			v6 := site.HTTPListenIPv6()
 			if tlsPort {
 				p = site.HTTPSPort
+				v6 = site.IPv6
 			}
 			if p == 0 {
 				continue
@@ -538,7 +540,7 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 				return "", fmt.Errorf("HTTP and HTTPS share port %d", p)
 			}
 			ports[p] = tlsPort
-			dualPorts[p] = dualPorts[p] || site.IPv6
+			dualPorts[p] = dualPorts[p] || v6
 			for _, d := range site.Domains {
 				k := fmt.Sprintf("%d/%s", p, strings.ToLower(d))
 				if endpoint[k] {
@@ -547,7 +549,7 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 				endpoint[k] = true
 				if p == 80 && !tlsPort {
 					covered[strings.ToLower(d)] = true
-					coveredV6[strings.ToLower(d)] = site.IPv6
+					coveredV6[strings.ToLower(d)] = v6
 				}
 			}
 			options := ""
@@ -563,7 +565,7 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 				options = " default_server"
 			}
 			serverStart := b.Len()
-			fmt.Fprintf(&b, "  server {\n    %s\n    server_name %s;\n    set $ngp_site '%s';\n", local.listeners(p, true, site.IPv6, options), serverNames, site.ID)
+			fmt.Fprintf(&b, "  server {\n    %s\n    server_name %s;\n    set $ngp_site '%s';\n", local.listeners(p, true, v6, options), serverNames, site.ID)
 			guard := httpDomainGuard
 			if tlsPort {
 				guard = tlsDomainGuard

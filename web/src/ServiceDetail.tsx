@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Button, Switch } from '@arco-design/web-react'
+import { Button, Spin, Switch } from '@arco-design/web-react'
 import { ident, request, useResource } from './api'
 import { canReissue, certificateBusy, ReissueCertificate, ServiceCertificate } from './acme-form'
 import CertificateSwitch from './CertificateSwitch'
@@ -8,7 +8,7 @@ import { DetailLayout } from './DetailLayout'
 import { DomainStateDialog } from './DomainEntries'
 import { domainEnabled, domainURL } from './domains'
 import Logs from './Logs'
-import { sitePublication, type PublicationPlan } from './Publishing'
+import { canPublish, sitePublication, type PublicationPlan } from './Publishing'
 import type { AccessPolicy, Cert, NodeRow, Site, Upstream } from './models'
 import ServiceDeployments, { useServiceDeployments } from './ServiceDeployments'
 import { ServiceIPAccess } from './service-ip-access'
@@ -63,7 +63,8 @@ export default function ServiceDetail({ site, nodes, allNodes = nodes, groups, c
 
   const observed = deployment.data?.deployments.filter((row) => row.assigned || row.desiredPresent || row.appliedPresent || row.unconfirmed)
   const pending = sitePublication(publication, site, observed?.map((row) => row.nodeId))
-  const publishable = pending.filter((plan) => plan.token)
+  const sending = waiting || pending.some((plan) => plan.action === 'sync')
+  const publishable = sending ? [] : pending.filter(canPublish)
   const publishNodes = (nodeIds = publishable.map((plan) => plan.nodeId)) => publish(site, nodeIds)
   const editor = useResource((signal) => edit || clone ? request<Site>('/services/' + ident(site.id), 'GET', undefined, signal)
     : Promise.resolve(undefined), [site.id, edit, clone])
@@ -143,7 +144,8 @@ export default function ServiceDetail({ site, nodes, allNodes = nodes, groups, c
         <Switch aria-label="启用服务" checked={site.enabled} onChange={setEnabled} />
         <Chip tone={site.enabled ? 'good' : 'neutral'}>{site.enabled ? '已启用' : '已停用'}</Chip>
         <Button onClick={openEditor}>编辑配置</Button>
-        {!!publishable.length && <Button type="primary" onClick={() => publishNodes()}>发布配置 · {publishable.length} 台</Button>}
+        {sending ? <span className="actions" role="status"><Spin size={14} /> 发布中</span>
+          : !!publishable.length && <Button type="primary" onClick={() => publishNodes()}>发布配置 · {publishable.length} 台</Button>}
         <RowMenu items={[
           { label: '克隆服务', run: () => setClone(true) },
           { label: '下线或删除…', danger: true, run: () => open('deploy') },
@@ -152,7 +154,7 @@ export default function ServiceDetail({ site, nodes, allNodes = nodes, groups, c
       {(draftSaved && !revisions || !!pending.length) && <div className="health-banner warn" role="status">
         <span>{pending.some((row) => row.applyError) ? '机器发布失败'
           : pending.some((row) => row.action === 'publish') ? '配置有变更，发布后生效'
-          : pending.length ? '等待机器生效'
+          : pending.length ? '已下发，等待机器校验、重载及回报'
           : site.nodeIds?.length ? '草稿已保存' : '草稿已保存，请先绑定机器'}</span>
         <Button type="text" onClick={() => open('deploy')}>查看发布记录</Button>
       </div>}
@@ -161,7 +163,7 @@ export default function ServiceDetail({ site, nodes, allNodes = nodes, groups, c
           tools={<a className="link-button" href={routeURL('nodes/detail', { id: item.id, tab: 'tasks', from: location.hash })}>查看机器任务</a>}>
           <TaskProgress steps={['已下发', '校验与重载', '已生效']} current={item.state === 'applied' ? 3 : 1}
             error={item.state === 'failed' ? item.error : undefined}
-            waiting={item.state === 'pending' ? checking ? '等待机器回报' : '仍在后台处理' : undefined}
+            waiting={item.state === 'pending' ? checking ? '等待机器校验、重载并回报结果' : '仍在等待回报，可返回这里检查' : undefined}
             retry={item.state === 'pending' && !checking ? () => { deployment.reload(); setChecking(true) } : undefined} />
         </Panel>)}
       </div>}
@@ -171,12 +173,12 @@ export default function ServiceDetail({ site, nodes, allNodes = nodes, groups, c
     {(edit || clone) && editor.data?.id === site.id && <SiteForm initial={clone
       ? { ...editor.data, id: '', name: editor.data.name + ' 副本', domains: [], nodeIds: [], enabled: false, defaultHttp: false, defaultHttps: false }
       : editor.data} nodes={allNodes} upstreams={groups} certs={certificates} policies={policies}
-      close={clone ? () => setClone(false) : closeEditor} saved={(record, reviewPublication) => {
+      close={clone ? () => setClone(false) : closeEditor} saved={(record, mode) => {
         refresh()
         if (clone) { setClone(false); navigate('services/detail', { id: record.id, from: location.hash }); return }
         closeEditor()
-        setDraftSaved(true)
-        if (reviewPublication) {
+        setDraftSaved(mode !== 'details')
+        if (mode === 'review') {
           publish(record, [...new Set([...(site.nodeIds || []), ...(record.nodeIds || []), ...(observed || []).map((row) => row.nodeId)])])
         }
       }} />}

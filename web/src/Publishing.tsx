@@ -34,6 +34,10 @@ export function sitePublication(plans: PublicationPlan[], site: Site, observedNo
     : observedNodeIds.includes(plan.nodeId)))
 }
 
+export function canPublish(plan: PublicationPlan) {
+  return !!plan.token && (plan.action === 'publish' || plan.action === 'retry')
+}
+
 const actionLabels = { publish: '确认发布', sync: '请求同步', retry: '重试发布' }
 const changeLabels = { added: '新增服务', updated: '更新服务', removed: '移除服务' }
 
@@ -45,7 +49,7 @@ export function PublicationState({ plan }: { plan: PublicationPlan }) {
   const state = plan.action === 'blocked' ? { tone: 'bad', label: '发布受阻' } as const
     : plan.action === 'publish' ? { tone: 'warn', label: plan.nodeStatus === 'online' ? '待生效' : '离线待生效' } as const
     : plan.action === 'retry' ? { tone: 'bad', label: '应用失败' } as const
-    : plan.action === 'sync' ? { tone: 'blue', label: plan.nodeStatus === 'online' ? '等待生效' : '离线待生效' } as const
+    : plan.action === 'sync' ? { tone: 'blue', label: plan.nodeStatus === 'online' ? '发布中 · 等待机器回报' : '已下发 · 离线待生效' } as const
     : plan.nodeStatus !== 'online' ? { tone: 'neutral', label: plan.reason || '最近回报一致' } as const
     : { tone: 'good', label: plan.reason || '配置一致' } as const
   return <>
@@ -91,7 +95,7 @@ export function PublishDialog({ title, nodeIds, siteId, close, saved }: {
     siteId && plan.action === 'publish' && !plan.changes?.some((change) => change.siteId === siteId)
       ? { ...plan, token: undefined, reason: '该服务当前没有待发布的草稿', action: 'unchanged' as const }
       : plan)
-  const selected = plans.filter((plan) => ids.includes(plan.nodeId) && plan.token)
+  const selected = plans.filter((plan) => ids.includes(plan.nodeId) && canPublish(plan))
   const actions = new Set(selected.map((plan) => publicationAction(plan)))
   const ok = actions.size === 1 ? [...actions][0] : '确认处理'
   return <FormDialog title={title} close={close} ok={ok} disabled={loading || !!error || !selected.length}
@@ -116,7 +120,7 @@ export function PublishDialog({ title, nodeIds, siteId, close, saved }: {
     {plans.length > 0 && <div className="stack">
       {plans.map((plan) => <div key={plan.nodeId} className="note">
         <label className="check">
-          <input type="checkbox" checked={!!plan.token && ids.includes(plan.nodeId)} disabled={!plan.token}
+          <input type="checkbox" checked={canPublish(plan) && ids.includes(plan.nodeId)} disabled={!canPublish(plan)}
             onChange={(event) => setIds(event.target.checked ? [...ids, plan.nodeId] : ids.filter((id) => id !== plan.nodeId))} />
           <strong>{plan.nodeName}</strong>
           <small className="hint">{stateNames[plan.nodeStatus] || plan.nodeStatus}</small>
@@ -125,7 +129,8 @@ export function PublishDialog({ title, nodeIds, siteId, close, saved }: {
         <PublicationChanges plan={plan} />
       </div>)}
     </div>}
-    {!!data && !plans.some((plan) => plan.token) && <p className="hint">当前没有可发布的配置。请查看上方的机器状态。</p>}
+    {!!data && !plans.some(canPublish) && !plans.some((plan) => plan.action === 'blocked' || plan.action === 'sync') &&
+      <p className="hint">配置已一致，无需发布。</p>}
     <div className="actions"><Refresh click={reload} loading={loading} /></div>
   </FormDialog>
 }

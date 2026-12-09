@@ -72,13 +72,21 @@ export function EntryProtocol({ site, compact = false }: { site: Site; compact?:
   const rest = [
     site.httpsPort && site.httpPort ? (site.redirectHttps ? site.httpPort + '→' + site.httpsPort : 'HTTP ' + site.httpPort) : '',
     site.httpsPort && site.http2 ? 'H2' : '',
-    site.ipv6 ? '双栈' : '',
+    listenerStack(site),
   ].filter(Boolean)
   if (!compact) return <span className="entry-list-secondary" title={[lead, ...rest].join(' · ')}>{[lead, ...rest].join(' · ')}</span>
   return <div className="entry-list-stack">
     <span>{lead}</span>
     {rest.length > 0 && <span className="entry-list-secondary" title={rest.join(' · ')}>{rest.join(' · ')}</span>}
   </div>
+}
+
+export function listenerStack(site: Site) {
+  const http = !!(site.httpPort && (site.httpIpv6 ?? site.ipv6))
+  const https = !!(site.httpsPort && site.ipv6)
+  if (!http && !https) return ''
+  if (!site.httpPort || !site.httpsPort || http && https) return '双栈'
+  return http ? 'HTTP 双栈' : 'HTTPS 双栈'
 }
 
 export function EntryMachines({ machines, inspect, fallback }: {

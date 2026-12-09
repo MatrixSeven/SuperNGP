@@ -376,7 +376,7 @@ func writeChallenge(tx *sql.Tx, nodes []string, ch protocol.Challenge, add bool)
 			}
 			entry := ch
 			dualSite := func(site protocol.Site) bool {
-				return site.Enabled && site.IPv6 && slices.ContainsFunc(site.Domains, func(d string) bool { return matchesIngressDomain(d, ch.Domain) })
+				return site.Enabled && site.ListensIPv6() && slices.ContainsFunc(site.Domains, func(d string) bool { return matchesIngressDomain(d, ch.Domain) })
 			}
 			entry.IPv6 = protocol.HostIP(ch.Domain).Is6() || slices.ContainsFunc(snap.Sites, dualSite) || slices.ContainsFunc(drafts, func(site protocol.Site) bool { return slices.Contains(site.NodeIDs, id) && dualSite(site) })
 			snap.Challenges = append(snap.Challenges, entry)

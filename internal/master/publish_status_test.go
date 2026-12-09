@@ -75,3 +75,31 @@ func TestReviewedBatchIsAtomicWhenDraftChanges(t *testing.T) {
 		t.Fatalf("stale review committed an earlier machine in the batch: %+v", machine)
 	}
 }
+
+func TestPublicationIgnoresServiceDisplayName(t *testing.T) {
+	f := newFixture(t)
+	node := f.joined("edge")
+	site := f.site(node.NodeID, "app", 8181)
+	revision := f.publish(node.NodeID)
+	ackActiveConfig(t, f, node, revision, "")
+
+	site.Name = "App production"
+	f.call("PUT", "/api/services/"+site.ID, site, 200, "", nil)
+	var plans []publicationPlan
+	f.call("GET", "/api/publish/status?nodeId="+node.NodeID, nil, 200, "", &plans)
+	if len(plans) != 1 || plans[0].Action != "unchanged" || plans[0].Token != "" {
+		t.Fatalf("renaming a service should not create a publishable change: %+v", plans)
+	}
+	var status serviceStatus
+	f.call("GET", "/api/services/"+site.ID+"/deployments", nil, 200, "", &status)
+	if len(status.Deployments) != 1 || !status.Deployments[0].DraftMatchesApplied {
+		t.Fatalf("renamed service should still show its configuration as applied: %+v", status.Deployments)
+	}
+
+	site.HTTPPort = 8182
+	f.call("PUT", "/api/services/"+site.ID, site, 200, "", nil)
+	f.call("GET", "/api/publish/status?nodeId="+node.NodeID, nil, 200, "", &plans)
+	if plans[0].Action != "publish" || len(plans[0].Changes) != 1 {
+		t.Fatalf("listener changes should remain publishable: %+v", plans)
+	}
+}

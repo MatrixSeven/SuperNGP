@@ -131,7 +131,7 @@ func preparePublication(tx *sql.Tx, n Node) (plan publicationPlan, snap protocol
 		}
 	}
 	switch {
-	case !sameConfig(snap, desired):
+	case !sameRuntimeConfig(snap, desired):
 		snap.Challenges = desired.Challenges
 		if _, err = validateRendered(snap); err != nil {
 			return
@@ -179,7 +179,7 @@ func publicationChanges(previous, next protocol.Snapshot) ([]publishChange, bool
 		change := publishChange{SiteID: site.ID, Name: site.Name, Kind: "added"}
 		if previousIDs[site.ID] {
 			before, after := siteProjection(previous, site.ID), siteProjection(next, site.ID)
-			if sameConfig(before, after) {
+			if sameRuntimeConfig(before, after) {
 				continue
 			}
 			change.Kind = "updated"
@@ -192,7 +192,7 @@ func publicationChanges(previous, next protocol.Snapshot) ([]publishChange, bool
 			changes = append(changes, publishChange{SiteID: site.ID, Name: site.Name, Kind: "removed"})
 		}
 	}
-	return changes, !sameConfig(filterSites(previous, func(protocol.Site) bool { return false }), filterSites(next, func(protocol.Site) bool { return false }))
+	return changes, !sameRuntimeConfig(filterSites(previous, func(protocol.Site) bool { return false }), filterSites(next, func(protocol.Site) bool { return false }))
 }
 
 func publicationSiteDetails(before, after protocol.Snapshot) []string {
@@ -201,7 +201,8 @@ func publicationSiteDetails(before, after protocol.Snapshot) []string {
 	if !slices.Equal(a.Domains, b.Domains) || !slices.Equal(a.DisabledDomains, b.DisabledDomains) || !slices.Equal(a.ServerNamePatterns, b.ServerNamePatterns) {
 		details = append(details, "域名入口")
 	}
-	if a.HTTPPort != b.HTTPPort || a.HTTPSPort != b.HTTPSPort || a.HTTP2 != b.HTTP2 || a.IPv6 != b.IPv6 || a.RedirectHTTPS != b.RedirectHTTPS {
+	if a.HTTPPort != b.HTTPPort || a.HTTPSPort != b.HTTPSPort || a.HTTP2 != b.HTTP2 || a.IPv6 != b.IPv6 ||
+		a.HTTPListenIPv6() != b.HTTPListenIPv6() || a.RedirectHTTPS != b.RedirectHTTPS {
 		details = append(details, "监听与跳转")
 	}
 	if !reflect.DeepEqual(a.Routes, b.Routes) || !reflect.DeepEqual(before.Upstreams, after.Upstreams) {

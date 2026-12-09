@@ -54,6 +54,32 @@ func TestRuntimeLimitsAndLocalBindings(t *testing.T) {
 	}
 }
 
+func TestIndependentHTTPAddressFamily(t *testing.T) {
+	enable := true
+	site := protocol.Site{
+		ID: "app", Enabled: true, Domains: []string{"test.local"}, HTTPPort: 80, HTTPSPort: 443,
+		CertificateID: "cert", HTTPIPv6: &enable,
+		ManagedIngress: &protocol.ManagedIngress{HTTP: "return 301 https://$host$request_uri;", HTTPS: "return 200;"},
+	}
+	snap := protocol.Snapshot{Revision: 1, Sites: []protocol.Site{site}, Certificates: []protocol.Certificate{{ID: "cert"}}}
+	config, err := Render(snap, t.TempDir(), 8888, "test", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(config, "listen 80; listen [::]:80;") || strings.Contains(config, "listen [::]:443") {
+		t.Fatal("only the HTTP listener should bind IPv6")
+	}
+	enable = false
+	snap.Sites[0].IPv6 = true
+	config, err = Render(snap, t.TempDir(), 8888, "test", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(config, "listen 443 ssl; listen [::]:443 ssl;") || strings.Contains(config, "listen [::]:80") {
+		t.Fatal("only the HTTPS listener should bind IPv6")
+	}
+}
+
 func TestNginxUserIsExplicitAndLocal(t *testing.T) {
 	snapshot := protocol.Snapshot{Revision: 1}
 	dir := t.TempDir()

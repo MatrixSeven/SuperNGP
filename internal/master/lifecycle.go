@@ -331,8 +331,8 @@ func serviceDeploymentStatus(db queryer, id string, workers []deploymentWorker) 
 			}
 		}
 		if row.DraftError == "" {
-			row.DraftMatchesDesired = sameConfig(draft, d)
-			row.DraftMatchesApplied = sameConfig(draft, a)
+			row.DraftMatchesDesired = sameRuntimeConfig(draft, d)
+			row.DraftMatchesApplied = sameRuntimeConfig(draft, a)
 		}
 		switch {
 		case (!row.Assigned || !site.Enabled || !row.DesiredPresent) && (row.DesiredPresent || row.AppliedPresent || row.Unconfirmed):
@@ -368,6 +368,9 @@ func (s *Server) deleteService(_ http.ResponseWriter, r *http.Request) (any, err
 		}
 		if !res.CanDelete {
 			return problem(409, "暂不能删除服务：%s", strings.Join(res.Blockers, "，"))
+		}
+		if err := storeTagBinding(tx, tagBinding{Kind: "site", ID: id}); err != nil {
+			return err
 		}
 		return remove(tx, "site", id)
 	})

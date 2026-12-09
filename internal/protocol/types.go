@@ -19,6 +19,7 @@ const (
 	HTTP01Capability            = "acme-http01"
 	IPCertificateCapability     = "acme-http01-ip"
 	IPv6Capability              = "ipv6"
+	HTTPIPv6Capability          = "http-listener-ipv6"
 	BodySizeCapability          = "site-body-size"
 	RuntimeLimitsCapability     = "runtime-limits"
 	RouteTuningCapability       = "route-tuning"
@@ -112,6 +113,7 @@ type Site struct {
 	HTTPSPort           int             `json:"httpsPort"`
 	HTTP2               bool            `json:"http2,omitempty"`
 	IPv6                bool            `json:"ipv6,omitempty"`
+	HTTPIPv6            *bool           `json:"httpIpv6,omitempty"`
 	MaxBodyMiB          int             `json:"maxBodyMiB,omitempty"`
 	CertificateID       string          `json:"certificateId,omitempty"`
 	RedirectHTTPS       bool            `json:"redirectHttps"`
@@ -120,6 +122,17 @@ type Site struct {
 	NodeIDs             []string        `json:"nodeIds,omitempty"`
 	IPAccess            *IPAccess       `json:"ipAccess,omitempty"`
 	AccessPolicyID      string          `json:"accessPolicyId,omitempty"`
+}
+
+func (s Site) HTTPListenIPv6() bool {
+	if s.HTTPIPv6 != nil {
+		return *s.HTTPIPv6
+	}
+	return s.IPv6
+}
+
+func (s Site) ListensIPv6() bool {
+	return s.HTTPPort > 0 && s.HTTPListenIPv6() || s.HTTPSPort > 0 && s.IPv6
 }
 
 // ManagedIngress contains server bodies. Listener, names, certificates and

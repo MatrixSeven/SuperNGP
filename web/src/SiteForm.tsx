@@ -25,12 +25,13 @@ export default function SiteForm({
   certs: Cert[]
   policies: AccessPolicy[]
   close: () => void
-  saved: (site: Site, reviewPublication: boolean) => void
+  saved: (site: Site, mode: 'details' | 'draft' | 'review') => void
   embedded?: boolean
 }) {
-  const [site, setSite] = useState(() => ({
+  const original = {
     ...initial, maxBodyMiB: initial.maxBodyMiB || (initial.localIngress || initial.managedIngress ? 0 : 1),
-  })),
+  }
+  const [site, setSite] = useState(original),
     [domains, setDomains] = useState(initial.domains.join('\n')),
     [domainPatterns, setDomainPatterns] = useState((initial.serverNamePatterns || []).join('\n')),
     [listener, setListener] = useState<'http' | 'https'>(initial.httpsPort ? 'https' : 'http')
@@ -48,7 +49,10 @@ export default function SiteForm({
     setSite((p) => ({ ...p, [key]: v }))
   }
   const targets = site.nodeIds || []
-  const canReview = !!(targets.length || initial.nodeIds?.length)
+  const configChanged = !site.id || domains !== initial.domains.join('\n') ||
+    domainPatterns !== (initial.serverNamePatterns || []).join('\n') ||
+    JSON.stringify({ ...site, name: '' }) !== JSON.stringify({ ...original, name: '' })
+  const canReview = configChanged && !!(targets.length || initial.nodeIds?.length)
   const options = bindingNodes(nodes, [...targets, ...site.routes.flatMap((route) => Object.keys(route.staticPaths || {}))])
   const custom = !!(site.localIngress || site.managedIngress)
   const automaticHTTP = !!(site.managedIngress && site.redirectHttps)
@@ -64,7 +68,8 @@ export default function SiteForm({
     ...(site.routes.some((route) => route.match === 'exact' || route.proxyHost) ? ['route-tuning'] : []),
     ...(site.routes.some((route) => upstreams.some((upstream) => upstream.id === route.upstreamId && !!upstream.keepalive)) ? ['upstream-keepalive'] : []),
     ...(site.accessPolicyId || site.routes.some((route) => route.accessPolicyId) ? ['access-control'] : []),
-    ...(site.ipv6 ? ['ipv6'] : []),
+    ...(site.httpPort && (site.httpIpv6 ?? site.ipv6) || site.httpsPort && site.ipv6 ? ['ipv6'] : []),
+    ...(site.httpPort && site.httpIpv6 !== undefined && site.httpIpv6 !== !!site.ipv6 ? ['http-listener-ipv6'] : []),
     ...(site.hsts ||
     site.maxBodyMiB === -1 ||
     (!custom && site.redirectHttps && site.redirectHttpsStatus === 301) ||
@@ -79,7 +84,6 @@ export default function SiteForm({
     (n) => targets.includes(n.id) && needs.some((key) => !n.capabilities?.includes(key)),
   )
   const hasAdvanced = !!(
-    site.ipv6 ||
     site.hsts ||
     site.http2 ||
     (site.maxBodyMiB && site.maxBodyMiB !== 1)
@@ -112,8 +116,8 @@ export default function SiteForm({
       if (restriction) throw Error(restriction)
     }
     const result = await request<Site>('/services' + (site.id ? '/' + ident(site.id) : ''), site.id ? 'PUT' : 'POST', payload)
-    Message.success('服务草稿已保存')
-    saved(result, reviewPublication)
+    Message.success(configChanged ? '配置已保存' : '服务资料已保存')
+    saved(result, reviewPublication ? 'review' : configChanged ? 'draft' : 'details')
   }
   return (
     <FormDialog
@@ -121,7 +125,7 @@ export default function SiteForm({
       embedded={embedded}
       title={site.id ? '编辑服务' : '新建服务'}
       close={close}
-      ok={canReview ? '保存并查看发布' : '保存草稿'}
+      ok={canReview ? '保存并发布…' : configChanged ? '保存草稿' : '保存'}
       submit={() => save(canReview)}
       secondarySubmit={canReview ? () => save(false) : undefined}
     >
@@ -291,6 +295,20 @@ export default function SiteForm({
               }
             />
           </Field>
+          <Field label="默认地址族">
+            <select value={site.ipv6 ? 'dual' : 'v4'} onChange={(e) => field('ipv6', e.target.value === 'dual')}>
+              <option value="v4">仅 IPv4</option>
+              <option value="dual">IPv4 + IPv6 双栈</option>
+            </select>
+          </Field>
+          {!!site.httpPort && <Field label="HTTP 地址族" hint="保留旧站 HTTP 和 HTTPS 各自的监听范围。">
+            <select value={site.httpIpv6 === undefined ? 'inherit' : site.httpIpv6 ? 'dual' : 'v4'}
+              onChange={(e) => field('httpIpv6', e.target.value === 'inherit' ? undefined : e.target.value === 'dual')}>
+              <option value="inherit">跟随默认地址族</option>
+              <option value="v4">仅 IPv4</option>
+              <option value="dual">IPv4 + IPv6 双栈</option>
+            </select>
+          </Field>}
         </div>
         <Field
           label="TLS 证书"
@@ -339,7 +357,7 @@ export default function SiteForm({
       </section>
 
       {!custom && <details className="form-section-collapse" open={hasAdvanced || undefined}>
-        <summary>5. 高级 HTTP 与安全策略（请求体上限、IPv6、HSTS、HTTP/2）</summary>
+        <summary>5. 高级 HTTP 与安全策略（请求体上限、HSTS、HTTP/2）</summary>
         <div className="stack">
           <div className="form-grid">
             <div className="stack">
@@ -364,15 +382,6 @@ export default function SiteForm({
                 不限请求体大小
               </label>
             </div>
-            <Field label="入口地址族">
-              <select
-                value={site.ipv6 ? 'dual' : 'v4'}
-                onChange={(e) => field('ipv6', e.target.value === 'dual')}
-              >
-                <option value="v4">仅 IPv4</option>
-                <option value="dual">IPv4 + IPv6 双栈</option>
-              </select>
-            </Field>
           </div>
           <div className="checks">
             <label className="check">

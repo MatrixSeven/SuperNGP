@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { Button } from '@arco-design/web-react'
-import { IconPlus } from '@arco-design/web-react/icon'
+import { IconPlus, IconTag } from '@arco-design/web-react/icon'
 import { request, useResource } from './api'
 import { ErrorBox, FilterBar, Heading, LinkButton, Panel, Refresh, Segments } from './ui'
 import { blankSite } from './models'
 import type { AccessPolicy, Cert, HostReport, NodeRow, Report, Site, Upstream } from './models'
-import { PublishDialog, sitePublication, usePublication } from './Publishing'
+import { canPublish, PublishDialog, sitePublication, usePublication } from './Publishing'
 import SiteForm from './SiteForm'
 import ServiceDetail, { type ServiceDetailTab } from './ServiceDetail'
 import { routeURL, useHashRoute } from './router'
@@ -18,6 +18,7 @@ import type { RouteKindFilter } from './domains'
 import { referencesPolicy } from './AccessPolicies'
 import { certificateHealth, siteStatus } from './service-health'
 import { trafficSeverity } from './EntryListCells'
+import { TagDialogs, TagFilter, useTagCatalog } from './Tags'
 
 type SiteFilter = 'all' | 'enabled' | 'disabled' | 'unassigned' | 'issues' | 'expiring' | 'http'
 
@@ -25,6 +26,10 @@ export default function Services() {
   const { page, params, navigate, setParams } = useHashRoute()
   const tab = page === 'domains/detail' || page === 'services' && params.get('view') === 'domains' ? 'domains' : 'sites'
   const detail = page === 'domains/detail' || page === 'services/detail'
+  const tags = useTagCatalog('site', !detail)
+  const tag = params.get('tag') || ''
+  const filterTag = (id: string) => setParams({ tag: id || undefined })
+  const rowTags = { catalog: tags, filter: filterTag }
   const requestedRange = params.get('range')
   const range = requestedRange === '24h' || requestedRange === '7d' ? requestedRange : '1h'
   const selection = params.get(page === 'services/detail' ? 'id' : 'site') || ''
@@ -58,7 +63,7 @@ export default function Services() {
   const openPublish = (nodeIds: string[], title: string, siteId?: string) => {
     if (nodeIds.length) setPublish({ title, nodeIds, siteId })
   }
-  const startService = (service: Site, nodeIds = sitePublication(publicationPlans, service).map((plan) => plan.nodeId)) =>
+  const startService = (service: Site, nodeIds = sitePublication(publicationPlans, service).filter(canPublish).map((plan) => plan.nodeId)) =>
     openPublish(nodeIds, '发布 ' + service.name, service.id)
 
   const { data, error, loading, reload } = useResource(
@@ -130,12 +135,12 @@ export default function Services() {
       default: return true
     }
   }
-  const visibleServices = scoped.filter((s) => (!query || [s.name, ...s.domains].some((text) => text.toLowerCase().includes(query))) &&
+  const visibleServices = scoped.filter((s) => (!tag || tags.bindings[s.id]?.includes(tag)) && (!query || [s.name, ...s.domains].some((text) => text.toLowerCase().includes(query))) &&
     matchesState(s, s.enabled, byService.get(s.id)))
-  const visibleDomains = domainEntries(scoped).filter((entry) => (!root || entry.root === root) &&
+  const visibleDomains = domainEntries(scoped).filter((entry) => (!tag || tags.bindings[entry.site.id]?.includes(tag)) && (!root || entry.root === root) &&
     (!query || [entry.site.name, entry.domain].some((text) => text.toLowerCase().includes(query))) &&
     matchesState(entry.site, domainEnabled(entry.site, entry.domain), byDomain.get(entry.id)))
-  const listKey = JSON.stringify([search, workerFilter, policyFilter, upstreamFilter, siteFilter, kindFilter, tab === 'domains' ? root : ''])
+  const listKey = JSON.stringify([search, workerFilter, policyFilter, upstreamFilter, siteFilter, kindFilter, tab === 'domains' ? root : '', tag])
   const current = services.find((s) => s.id === selection)
   const refresh = () => {
     reload()
@@ -148,7 +153,8 @@ export default function Services() {
   return (
     <>
       {!detail && <Heading title="服务与域名">
-        <Refresh click={refresh} loading={loading} />
+        <Refresh click={() => { refresh(); tags.reload() }} loading={loading} />
+        <Button icon={<IconTag />} onClick={() => tags.setManaging(true)}>管理标签</Button>
         {tab === 'sites' && <Button type="primary" icon={<IconPlus />} onClick={() => setSite(blankSite())}>新建服务</Button>}
         {tab === 'domains' && <Button type="primary" icon={<IconPlus />} onClick={() => setAddingDomain(true)}>快速添加域名</Button>}
       </Heading>}
@@ -156,7 +162,7 @@ export default function Services() {
 
       {!detail && newDraft && <div role="status" className="health-banner warn">
         <span>服务草稿「{newDraft.name}」已保存</span>
-        {sitePublication(publicationPlans, newDraft).length > 0 && <Button type="primary" onClick={() => startService(newDraft)}>发布配置</Button>}
+        {sitePublication(publicationPlans, newDraft).some(canPublish) && <Button type="primary" onClick={() => startService(newDraft)}>发布配置</Button>}
         <LinkButton onClick={() => setNewDraft(undefined)}>关闭</LinkButton>
       </div>}
 
@@ -191,9 +197,9 @@ export default function Services() {
             ]} />
           </div>
           <FilterBar className="panel-toolbar entry-list-filters"
-            reset={search || workerFilter || policyFilter || upstreamFilter || root || siteFilter !== 'all' || kindFilter !== 'all' || range !== '1h'
+            reset={search || workerFilter || policyFilter || upstreamFilter || root || tag || siteFilter !== 'all' || kindFilter !== 'all' || range !== '1h'
               ? () => setParams({ q: undefined, worker: undefined, upstream: undefined, policy: undefined, root: undefined,
-                state: undefined, kind: undefined, range: undefined, from: undefined }) : undefined}>
+                state: undefined, kind: undefined, range: undefined, from: undefined, tag: undefined }) : undefined}>
             <input type="search" className="compact-select" aria-label="搜索服务名或域名" placeholder="搜索服务名或域名"
               value={search} onChange={(e) => setParams({ q: e.target.value }, { replace: true })} />
             <select className="compact-select" aria-label="状态 / 异常" value={siteFilter} onChange={(e) => setParams({ state: e.target.value })}>
@@ -224,6 +230,7 @@ export default function Services() {
               {roots.map(([zone, count]) => <option key={zone} value={zone}>{zone} ({count})</option>)}
             </select>}
           </FilterBar>
+          <TagFilter catalog={tags} value={tag} onChange={filterTag} />
           {(workerFilter || policyFilter || upstreamFilter) && <div className="panel-toolbar filter-context">
             <span>当前筛选：{[
               workerFilter && '机器「' + (nodes.find((n) => n.id === workerFilter)?.name || workerFilter) + '」承载的服务',
@@ -238,10 +245,10 @@ export default function Services() {
           {tab === 'domains'
             ? <DomainEntries key={listKey} entries={visibleDomains} upstreams={upstreams} reports={byDomain}
                 certs={certById} edit={(s) => openSite(s, 'edit')} switchCert={(s) => openSite(s, 'routes', 'switch')}
-                inspect={setCertFocus} saved={refresh} loading={loading} inspectNode={openNode} open={openDomain} worker={workerFilter} />
+                inspect={setCertFocus} saved={refresh} loading={loading || !!tag && tags.loading} inspectNode={openNode} open={openDomain} worker={workerFilter} tags={rowTags} />
             : <ServiceInventory key={listKey} services={visibleServices} nodes={nodes} reports={byService} hostReports={byDomain}
                 certificates={certById} upstreams={upstreams} plans={plans} select={openSite} inspect={setCertFocus} inspectNode={openNode}
-                loading={loading} publication={publicationPlans} publish={startService} expanded={expanded}
+                loading={loading || !!tag && tags.loading} publication={publicationPlans} publish={startService} expanded={expanded} tags={rowTags}
                 toggle={(id) => setExpanded((current) => {
                   const next = new Set(current)
                   if (next.has(id)) next.delete(id)
@@ -250,17 +257,18 @@ export default function Services() {
                 })} saved={refresh} openDomain={openDomain} worker={workerFilter} />}
         </Panel>
       )}
+      {!detail && <TagDialogs catalog={tags} removed={(id) => { if (id === tag) filterTag('') }} />}
 
       {addingDomain && <AddDomain sites={services} close={() => setAddingDomain(false)}
         create={(domain) => setSite({ ...blankSite(), name: domain, domains: [domain] })}
         saved={(record, domain) => { refresh(); openDomain(record, domain, true) }} />}
 
       {site && <SiteForm initial={site} nodes={workerState.data || []} upstreams={upstreams} certs={certificates}
-        policies={data?.policies || []} close={() => setSite(undefined)} saved={(record, reviewPublication) => {
+        policies={data?.policies || []} close={() => setSite(undefined)} saved={(record, mode) => {
           setSite(undefined); refresh()
           if (tab === 'domains' && record.domains[0]) openDomain(record, record.domains[0], true)
           else setNewDraft(record)
-          if (reviewPublication) startService(record, record.nodeIds)
+          if (mode === 'review') startService(record, record.nodeIds)
         }} />}
       {focusedCert && (
         <CertSheet
@@ -273,7 +281,10 @@ export default function Services() {
         />
       )}
       {publish && <PublishDialog {...publish} close={() => setPublish(undefined)} saved={(revisions) => {
-        if (publish.siteId) setReceipt({ site: publish.siteId, revisions })
+        if (publish.siteId) {
+          setReceipt({ site: publish.siteId, revisions })
+          if (page !== 'services/detail') navigate('services/detail', { id: publish.siteId, tab: 'deploy', from: location.hash })
+        }
         setNewDraft(undefined); refresh()
       }} />}
     </>

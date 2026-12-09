@@ -9,7 +9,7 @@ import { DomainStateDialog } from './DomainEntries'
 import { domainEnabled, domainURL } from './domains'
 import Logs from './Logs'
 import type { Cert, HostReport, Site, Upstream } from './models'
-import { sitePublication, type PublicationPlan } from './Publishing'
+import { canPublish, sitePublication, type PublicationPlan } from './Publishing'
 import { reportMinutes } from './report-windows'
 import { routeURL, useHashRoute } from './router'
 import { relevantDeployments, useServiceDeployments } from './ServiceDeployments'
@@ -59,6 +59,7 @@ export default function DomainDetail({ site, cert, groups, publication, publish,
   const report = hostReports.data?.find((row) => row.siteId === site.id && row.host === host.toLowerCase())
   const rows = relevantDeployments(deployments.data?.deployments)
   const pending = sitePublication(publication, site, rows.map((row) => row.nodeId))
+  const publishable = pending.filter(canPublish)
   const rules = blacklist.data?.rules.filter((rule) => rule.siteId === site.id && rule.domain === host && !rule.deleted) || []
   const health = certificateHealth(site, cert)
   const enabled = site.enabled && domainEnabled(site, host)
@@ -76,7 +77,7 @@ export default function DomainDetail({ site, cert, groups, publication, publish,
   </DetailLayout>
 
   return <DetailLayout title={host} section="域名入口" from={params.get('from')} fallback="#domains" actions={<>
-    {pending.some((plan) => plan.token) && <Button type="primary" onClick={() => publish(site, pending.filter((plan) => plan.token).map((plan) => plan.nodeId))}>发布</Button>}
+    {!!publishable.length && <Button type="primary" onClick={() => publish(site, publishable.map((plan) => plan.nodeId))}>发布配置</Button>}
     <Switch aria-label={host + ' 入口'} checked={enabled} disabled={!site.enabled} onChange={setToggle} />
   </>}>
     <div className="actions gap-top">
@@ -87,7 +88,7 @@ export default function DomainDetail({ site, cert, groups, publication, publish,
     </div>
     {(pending.length > 0 || health.tone === 'warn' || health.tone === 'bad' || !!report?.errors5xx) &&
       <div className={'health-banner ' + (report?.errors5xx ? 'bad' : 'warn')} role="status">
-        {pending.length > 0 && <span>{pending.length} 台待生效</span>}
+        {pending.length > 0 && <span>{pending.some((plan) => plan.action === 'sync') ? '已下发，等待机器回报' : `${publishable.length} 台有待发布的配置`}</span>}
         {(health.tone === 'warn' || health.tone === 'bad') && <a href={routeURL('services/detail', { id: site.id, tab: 'security', from: location.hash })} className="link-button">{health.label}</a>}
         {!!report?.errors5xx && <Button type="text" onClick={() => setParams({ tab: 'logs', status: '5xx' })}>{fmt(report.errors5xx)} 条 5xx · 查看日志</Button>}
       </div>}
@@ -99,7 +100,8 @@ export default function DomainDetail({ site, cert, groups, publication, publish,
     {added && <div className="health-banner" role="status">
       <span>① 已绑定服务</span>
       {cert ? <span>② 已关联证书</span> : <Button type="text" onClick={() => issue(site)}>② 申请证书</Button>}
-      {pending.length ? <Button type="text" onClick={() => publish(site, pending.map((plan) => plan.nodeId))}>③ 发布到机器</Button> : <span>③ {active.length ? '已生效' : '待分配机器'}</span>}
+      {publishable.length ? <Button type="text" onClick={() => publish(site, publishable.map((plan) => plan.nodeId))}>③ 发布到机器</Button>
+        : <span>③ {pending.length ? '等待机器回报' : active.length ? '已生效' : '待分配机器'}</span>}
       <Button type="text" onClick={() => { setAdded(false); setParams({ added: undefined }, { replace: true }) }}>关闭</Button>
     </div>}
     <div className="tabs-line"><Segments tabs value={tab} items={[['overview', '概览'], ['logs', '访问日志']]} onChange={(tab) => setParams({ tab, status: undefined })} /></div>

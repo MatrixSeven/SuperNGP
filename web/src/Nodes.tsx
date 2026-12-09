@@ -15,7 +15,7 @@ import { freshMetrics } from './service-health'
 import { availableUpgrade, displayVersion, latestCompatible, matchesWorker, nodeRecovering, normalizeVersion } from './release-version'
 import { navigate, routeURL, useHashRoute } from './router'
 import PublishCenter from './PublishCenter'
-import { PublishDialog, usePublication } from './Publishing'
+import { canPublish, PublishDialog, usePublication } from './Publishing'
 
 type NodeTab = 'list' | 'migrations' | 'releases' | 'publish'
 type StatusFilter = 'all' | 'online' | 'offline' | 'pending' | 'error' | 'waiting'
@@ -38,7 +38,7 @@ export default function Nodes() {
   const [joining, setJoining] = useState('')
   const [publish, setPublish] = useState<{ title: string; nodeIds: string[] }>()
   const publication = usePublication(tab === 'publish' || selected.length > 0)
-  const publishable = publication.error ? [] : (publication.data || []).filter((plan) => plan.token)
+  const publishable = publication.error ? [] : (publication.data || []).filter(canPublish)
 
   const siteCatalog = useResource((signal) => tab === 'list' ? request<Site[]>('/services?view=summary', 'GET', undefined, signal)
     : Promise.resolve(undefined), [tab])

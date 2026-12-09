@@ -90,6 +90,7 @@ export interface Site {
   httpsPort: number
   certificateId?: string
   ipv6?: boolean
+  httpIpv6?: boolean
   maxBodyMiB?: number
   http2?: boolean
   hsts?: boolean

@@ -8,12 +8,13 @@ import { DomainActions, ErrorBox, Field, FormDialog, Grid, RowMenu, Segments } f
 import { routeURL } from './router'
 import { useDeploymentSummaries, type DeploymentSummary } from './ServiceDeployments'
 import { EntryCertificate, EntryMachines, EntryProtocol, EntryRoute, EntryTraffic, entryLogURL, entryServiceName } from './EntryListCells'
+import { TagChips, type RowTags } from './Tags'
 
 const pageSize = 20
 
 type DomainEntry = ReturnType<typeof domainEntries>[number]
 
-export default function DomainEntries({ entries, upstreams, reports, certs, edit, switchCert, inspect, inspectNode, saved, open, loading, worker }: {
+export default function DomainEntries({ entries, upstreams, reports, certs, edit, switchCert, inspect, inspectNode, saved, open, loading, worker, tags }: {
   entries: DomainEntry[]
   upstreams: Upstream[]
   reports: Map<string, HostReport>
@@ -26,6 +27,7 @@ export default function DomainEntries({ entries, upstreams, reports, certs, edit
   inspect: (id: string) => void
   saved: () => void
   worker: string
+  tags: RowTags
 }) {
   const [page, setPage] = useState(0)
   const [blocking, setBlocking] = useState<DomainEntry>()
@@ -53,6 +55,7 @@ export default function DomainEntries({ entries, upstreams, reports, certs, edit
               href={routeURL('services/detail', { id: site.id, from: location.hash })}>
               {same ? site.domains.length + ' 个域名' : serviceName}
             </a>}
+          <TagChips rows={tags} target={site} />
         </div>
       } },
       { title: '入口', width: 64, cell: ({ site, domain }) => <DomainToggle site={site} domain={domain}
@@ -72,6 +75,7 @@ export default function DomainEntries({ entries, upstreams, reports, certs, edit
       { title: '操作', width: 110, cell: (row) => <div className="row-actions entry-list-actions">
         <a className="link-button" href={entryLogURL(row.site, row.domain, worker)}>日志</a>
         <RowMenu items={[
+          { label: '设置服务标签', run: () => tags.catalog.setTarget(row.site) },
           { label: '编辑所属服务', run: () => edit(row.site) },
           { label: '域名详情', run: () => open(row.site, row.domain) },
           ...(row.site.httpsPort ? [{ label: '切换证书', run: () => switchCert(row.site) }] : []),

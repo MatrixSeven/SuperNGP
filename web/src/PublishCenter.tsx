@@ -4,7 +4,7 @@ import { ident, request, useResource } from './api'
 import type { NodeRow } from './models'
 import { NodeStatus, rev } from './node-ui'
 import { DiffView, ErrorBox, Grid, LinkButton, Panel, Refresh, Sheet, TaskProgress } from './ui'
-import { PublicationChanges, PublicationState, publicationAction, PublishDialog, usePublication } from './Publishing'
+import { canPublish, PublicationChanges, PublicationState, publicationAction, PublishDialog, usePublication } from './Publishing'
 
 export default function PublishCenter({ nodes, publication, inspect, publish, batch }: {
   nodes: NodeRow[]
@@ -15,7 +15,7 @@ export default function PublishCenter({ nodes, publication, inspect, publish, ba
 }) {
   const { data, error, loading, reload } = publication
   const plans = data || []
-  const count = error ? 0 : plans.filter((plan) => plan.token).length
+  const count = error ? 0 : plans.filter(canPublish).length
   return <Panel title="配置发布" flush tools={<>
     <Refresh click={reload} loading={loading} />
     {count > 0 && <Button type="primary" size="small" onClick={batch}>批量发布（{count}）</Button>}
@@ -34,7 +34,7 @@ export default function PublishCenter({ nodes, publication, inspect, publish, ba
       { title: '发布状态', cell: (plan) => <><PublicationState plan={plan} /><PublicationChanges plan={plan} /></> },
       { title: '操作', width: 170, cell: (plan) => <div className="row-actions">
         <LinkButton onClick={() => inspect(plan.nodeId)}>{plan.action === 'publish' ? '查看变更' : '配置详情'}</LinkButton>
-        {!error && plan.token && <Button size="mini" onClick={() => publish([plan.nodeId], plan.nodeName + ' · 机器配置')}>{publicationAction(plan)}</Button>}
+        {!error && canPublish(plan) && <Button size="mini" onClick={() => publish([plan.nodeId], plan.nodeName + ' · 机器配置')}>{publicationAction(plan)}</Button>}
       </div> },
     ]} />
   </Panel>
@@ -60,7 +60,7 @@ export function GlobalPublishCenter({ close, updated }: { close: () => void; upd
   const publication = usePublication()
   const rows = publication.data || []
   const changed = rows.filter((plan) => plan.action !== 'unchanged' || receipt[plan.nodeId] != null)
-  const ids = changed.flatMap((plan) => plan.token ? [plan.nodeId] : [])
+  const ids = changed.flatMap((plan) => canPublish(plan) ? [plan.nodeId] : [])
   const pending = changed.some((plan) => receipt[plan.nodeId] > plan.appliedRevision && !plan.applyError)
   const reload = publication.reload
   useEffect(() => {
@@ -103,7 +103,7 @@ export function GlobalPublishCenter({ close, updated }: { close: () => void; upd
           <LinkButton onClick={() => setExpanded(expanded === plan.nodeId ? '' : plan.nodeId)}>
             {expanded === plan.nodeId ? '收起差异' : '查看差异'}
           </LinkButton>
-          {!!plan.token && <Button disabled={!!publication.error}
+          {canPublish(plan) && <Button disabled={!!publication.error}
             onClick={() => setConfirm({ title: '发布 ' + plan.nodeName, ids: [plan.nodeId] })}>
             {publicationAction(plan)}
           </Button>}

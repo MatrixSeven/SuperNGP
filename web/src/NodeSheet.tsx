@@ -13,7 +13,7 @@ import Logs from './Logs'
 import { DetailLayout } from './DetailLayout'
 import { DetailTrends } from './DetailTrends'
 import { NodeTasks } from './NodeTasks'
-import { PublicationChanges, PublicationState, PublishDialog, publicationAction, usePublication } from './Publishing'
+import { canPublish, PublicationChanges, PublicationState, PublishDialog, publicationAction, usePublication } from './Publishing'
 
 export type NodeTab = 'overview' | 'publish' | 'logs' | 'tasks' | 'history' | 'danger'
 
@@ -240,7 +240,7 @@ export function NodeDetail({
           title="配置校验与发布"
           tools={<>
             <Refresh click={reload} loading={publication.loading} />
-            {plan?.token && !publication.error && <Button type="primary" disabled={busy || pending} onClick={() => setPublishOpen(true)}>
+            {plan && canPublish(plan) && !publication.error && <Button type="primary" disabled={busy || pending} onClick={() => setPublishOpen(true)}>
               {publicationAction(plan)}
             </Button>}
           </>}
