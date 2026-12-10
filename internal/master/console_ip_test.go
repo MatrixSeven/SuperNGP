@@ -37,7 +37,11 @@ func TestConsoleIPPolicyProtectsAdminAndLogin(t *testing.T) {
 		}
 	}
 	request("GET", "/api/session", "", false, "127.0.0.1", 403)
-	request("POST", "/api/login", "", false, "127.0.0.1", 404)
+	f.call("PUT", "/api/system/password-login", map[string]bool{"enabled": true}, 200, "", nil)
+	login := `{"username":"test-user","password":"test-password"}`
+	request("POST", "/api/login", login, false, "127.0.0.1", 403)
+	request("POST", "/api/login", login, true, "127.0.0.1", 401)
+	request("POST", "/api/login", login, true, "192.0.2.1", 403)
 	request("GET", "/api/auth/wechat", "", false, "127.0.0.1", 403)
 	request("GET", "/api/session", "", true, "127.0.0.1", 200)
 	request("GET", "/api/session", "", true, "192.0.2.1", 403)

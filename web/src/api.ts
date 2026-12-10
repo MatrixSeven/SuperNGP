@@ -23,7 +23,7 @@ export async function request<T>(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
-  const signIn = path === '/auth/passkey/login/finish' || path.startsWith('/auth/wechat/finish?')
+  const signIn = path === '/login' || path === '/auth/passkey/login/finish' || path.startsWith('/auth/wechat/finish?')
   if (signIn || path === '/logout') resetValidators()
   const generation = sessionGeneration
   const previous = method === 'GET' ? validators.get(path) : undefined

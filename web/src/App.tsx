@@ -29,6 +29,7 @@ import Settings from './Settings'
 import SystemSettings from './SystemSettings'
 import WechatLogin from './WechatLogin'
 import { PasskeyLogin } from './Passkeys'
+import { PasswordLogin } from './PasswordLogin'
 import CommandPalette from './CommandPalette'
 import { Blocklist } from './BlockIP'
 import AccessPolicies from './AccessPolicies'
@@ -110,7 +111,8 @@ function Brand() {
 function Login({ done, expired, invite }: { done: (s: Session) => void; expired: boolean; invite: string }) {
   const [error, setError] = useState(''),
     [finishing, setFinishing] = useState(false),
-    [passkeyBusy, setPasskeyBusy] = useState(false)
+    [passkeyBusy, setPasskeyBusy] = useState(false),
+    [passwordBusy, setPasswordBusy] = useState(false)
   return (
     <main className="login">
       <section className="login-aside">
@@ -134,8 +136,12 @@ function Login({ done, expired, invite }: { done: (s: Session) => void; expired:
           <h2>{invite ? '接受邀请' : '登录控制台'}</h2>
           {invite && <p className="hint">使用微信验证身份，即可加入 Super NGP。</p>}
           <ErrorBox error={error || (expired ? '登录已过期，请重新登录' : '')} />
-          {!invite && <PasskeyLogin done={done} disabled={finishing} setBusy={setPasskeyBusy} onError={setError} />}
-          <WechatLogin key={invite} invite={invite} disabled={passkeyBusy} done={done} setFinishing={setFinishing} />
+          {!invite && <>
+            <PasswordLogin done={done} disabled={finishing || passkeyBusy} setBusy={setPasswordBusy} />
+            <div className="login-alternatives">其他登录方式</div>
+            <PasskeyLogin done={done} disabled={finishing || passwordBusy} setBusy={setPasskeyBusy} onError={setError} />
+          </>}
+          <WechatLogin key={invite} invite={invite} disabled={passkeyBusy || passwordBusy} done={done} setFinishing={setFinishing} />
         </div>
       </section>
     </main>

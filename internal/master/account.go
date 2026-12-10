@@ -10,6 +10,11 @@ import (
 )
 
 func (s *Server) accountRoutes() {
+	s.route("GET /api/auth/password", false, s.passwordStatus)
+	s.route("POST /api/login", false, s.passwordLogin)
+	s.route("GET /api/account/password", true, s.accountPassword)
+	s.route("PUT /api/account/password", true, s.setAccountPassword)
+	s.route("PUT /api/system/password-login", true, s.setPasswordPolicy)
 	s.route("POST /api/account/logout-others", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		cookie, _ := r.Cookie("ngp_session")
 		userID, err := sessionUserID(s.db, r)

@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-func TestPasswordDisabledAndLogoutOwnOtherSessions(t *testing.T) {
+func TestLogoutOwnOtherSessions(t *testing.T) {
 	f := newFixture(t)
 	newBrowser := func(member string) fixture {
 		jar, err := cookiejar.New(nil)
@@ -29,8 +29,6 @@ func TestPasswordDisabledAndLogoutOwnOtherSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	other, member := newBrowser(legacyConsoleUser), newBrowser(invited.ID)
-	f.call("POST", "/api/login", map[string]string{"username": "admin", "password": "legacy"}, 404, "", nil)
-	f.call("PUT", "/api/account/password", map[string]string{}, 404, "", nil)
 	f.call("POST", "/api/account/logout-others", nil, 200, "", nil)
 	f.call("GET", "/api/session", nil, 200, "", nil)
 	other.call("GET", "/api/session", nil, 401, "", nil)

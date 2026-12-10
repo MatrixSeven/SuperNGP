@@ -951,6 +951,53 @@ pre {
   font-size: var(--size-page);
   margin-bottom: 5px;
 }
+.login-form .login-password {
+  gap: 12px;
+}
+.login-password input:disabled {
+  cursor: not-allowed;
+  background: var(--surface-subtle);
+}
+.login-password-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #edf4f4;
+  color: #3f5c62;
+  font-size: var(--size-body);
+}
+.login-alternatives {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: var(--size-aux);
+}
+.login-alternatives::before,
+.login-alternatives::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+.password-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.password-setting + .password-setting {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.password-setting > :last-child {
+  flex-shrink: 0;
+}
+.password-setting p {
+  margin-top: 4px;
+}
 .login-lock {
   color: #176c63;
   background: #edf7f3;

@@ -20,6 +20,7 @@ const (
 type consoleUser struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
+	LoginName string    `json:"loginName,omitempty"`
 	WechatKey string    `json:"wechatKey,omitempty"`
 	Invited   bool      `json:"invited,omitempty"`
 	JoinedAt  time.Time `json:"joinedAt,omitempty"`

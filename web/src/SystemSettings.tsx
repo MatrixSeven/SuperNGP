@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { PasskeySettings } from './Passkeys'
+import { PasswordLoginSettings } from './PasswordLogin'
 import ConsoleMembers from './ConsoleMembers'
 import { Button, Message } from '@arco-design/web-react'
 import { request, time, useResource } from './api'
@@ -156,6 +157,7 @@ function AccessSecurity() {
       <LinkButton onClick={() => setLogout(true)}>退出其他会话</LinkButton>
     </Panel>
     <PasskeySettings />
+    <PasswordLoginSettings />
     <ConsoleMembers />
     <BlacklistSettings />
     {logout && <FormDialog title="退出其他会话" close={() => setLogout(false)} ok="确认退出" danger submit={async () => {
