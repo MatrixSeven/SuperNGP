@@ -1,7 +1,6 @@
-import { useId, useState } from 'react'
+import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { Button, Message, Switch } from '@arco-design/web-react'
-import { IconLock } from '@arco-design/web-react/icon'
 import { ApiError, message, request, useResource } from './api'
 import type { Session } from './App'
 import { ErrorBox, Field, FormDialog, LinkButton, Panel } from './ui'
@@ -13,53 +12,53 @@ export function PasswordLogin({ done, disabled, setBusy }: {
   disabled: boolean
   setBusy: (value: boolean) => void
 }) {
-  const status = useResource((signal) => request<{ enabled: boolean }>('/auth/password', 'GET', undefined, signal), [])
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [active, setActive] = useState(false)
   const [error, setError] = useState('')
-  const statusId = useId()
-  const allowed = status.data?.enabled === true && !status.error
-  const hint = status.error ? '暂时无法读取密码登录状态' : status.loading ? '正在读取登录方式…' : passwordDisabled
+  const blocked = disabled || active
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!allowed || disabled || active) return
+    if (blocked) return
     setActive(true)
     setBusy(true)
     setError('')
     try {
+      const { enabled } = await request<{ enabled: boolean }>('/auth/password')
+      if (!enabled) {
+        setPassword('')
+        setError(passwordDisabled)
+        return
+      }
+      if (!username.trim() || !password) {
+        setError('请输入帐号和密码')
+        return
+      }
       done(await request<Session>('/login', 'POST', { username, password }))
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 403 && cause.message === passwordDisabled) {
         setPassword('')
-        status.reload()
-      } else {
-        setError(message(cause))
       }
+      setError(message(cause))
     } finally {
       setActive(false)
       setBusy(false)
     }
   }
 
-  return <form className="form-stack login-password" aria-label="帐号密码登录" aria-describedby={!allowed ? statusId : undefined} onSubmit={signIn}>
-    {!allowed && <div className="login-password-status" id={statusId} role="status">
-      <IconLock aria-hidden="true" />
-      <span>{hint}</span>
-      {status.error && <LinkButton onClick={status.reload}>重试</LinkButton>}
-    </div>}
+  return <form className="form-stack login-password" aria-label="帐号密码登录" noValidate onSubmit={signIn}>
     <Field label="帐号">
       <input name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="输入登录帐号"
-        maxLength={40} required disabled={!allowed || disabled || active} value={username} onChange={(event) => setUsername(event.target.value)} />
+        maxLength={40} required disabled={blocked} value={username} onChange={(event) => setUsername(event.target.value)} />
     </Field>
     <Field label="密码">
       <input name="password" type="password" autoComplete="current-password" placeholder="输入密码"
-        maxLength={72} required disabled={!allowed || disabled || active} value={password} onChange={(event) => setPassword(event.target.value)} />
+        maxLength={72} required disabled={blocked} value={password} onChange={(event) => setPassword(event.target.value)} />
     </Field>
-    {allowed && <ErrorBox error={error} />}
-    <Button htmlType="submit" size="large" type={allowed ? 'primary' : 'secondary'} loading={active}
-      disabled={!allowed || disabled || active}>帐号密码登录</Button>
+    <ErrorBox error={error} />
+    <Button htmlType="submit" size="large" type="primary" loading={active}
+      disabled={blocked}>帐号密码登录</Button>
   </form>
 }
 

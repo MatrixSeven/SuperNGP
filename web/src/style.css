@@ -954,20 +954,6 @@ pre {
 .login-form .login-password {
   gap: 12px;
 }
-.login-password input:disabled {
-  cursor: not-allowed;
-  background: var(--surface-subtle);
-}
-.login-password-status {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  background: #edf4f4;
-  color: #3f5c62;
-  font-size: var(--size-body);
-}
 .login-alternatives {
   display: flex;
   align-items: center;
