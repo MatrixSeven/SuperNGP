@@ -334,7 +334,7 @@ export default function App() {
             </div>
           </div>
         </div>
-        <div className="workspace" key={contentKey}>
+        <div className={page.id === 'monitors' ? 'workspace workspace-monitors' : 'workspace'} key={contentKey}>
           <div className={'workspace-inner' + (page.id === 'topology' ? ' workspace-full' : '')}>
             <ErrorBox error={error} />
             <Suspense fallback={<p className="hint">正在加载页面…</p>}><Page key={contentKey} /></Suspense>

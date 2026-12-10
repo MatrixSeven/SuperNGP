@@ -62,17 +62,18 @@
 .uptime-beat:is(:hover, :focus-visible) > .uptime-beat-tip { display: block; }
 .uptime-beats.large .uptime-beat:nth-last-child(-n+20) .uptime-beat-tip { left: auto; right: -8px; }
 .uptime-beat-range { margin-top: 6px; width: min(100%, 540px); display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; gap: 10px; }
-.uptime-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
-.uptime-detail > .panel { min-width: 0; margin: 0; }
+.uptime-detail, .uptime-detail-scroll { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 12px; }
+.uptime-detail-scroll { grid-auto-rows: max-content; }
+.uptime-detail-header > .panel, .uptime-detail-scroll > .panel { min-width: 0; margin: 0; }
 .uptime-detail-title { display: flex; align-items: start; justify-content: space-between; gap: 10px; }
 .uptime-detail-title h2 { margin: 0 0 3px; overflow-wrap: anywhere; }
 .uptime-detail-title small { overflow-wrap: anywhere; }
 .uptime-detail-links, .uptime-detail-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-top: 10px; }
 .uptime-detail-links { font-size: 12px; color: var(--muted); }
 .uptime-detail-stats, .uptime-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin-top: 12px; }
-.uptime-detail-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.uptime-detail-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 0; }
 .uptime-detail-stats > div {
-  min-width: 0; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 6px; background: var(--surface-subtle);
+  min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface);
 }
 .uptime-detail-stats small { display: block; color: var(--muted); }
 .uptime-detail-stats strong { display: block; padding-top: 2px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -95,11 +96,32 @@
 .monitor-form > section { padding-bottom: 8px; border-bottom: 1px solid var(--line-soft); }
 .uptime-advanced summary { cursor: pointer; font-weight: 650; margin-bottom: 10px; }
 .uptime-page .uptime-mobile-back { display: none; }
+@media (min-width: 961px) and (min-height: 540px) {
+  .workspace.workspace-monitors { overflow: clip; padding-bottom: 16px; }
+  .workspace-monitors > .workspace-inner { display: flex; flex-direction: column; height: 100%; }
+  .uptime-page, .uptime-list, .uptime-selected, .uptime-detail { display: flex; flex-direction: column; min-height: 0; }
+  .uptime-page, .uptime-workspace, .uptime-detail { flex: 1; }
+  .uptime-page > :not(.uptime-workspace), .uptime-list > :not(.uptime-groups), .uptime-detail-header { flex: none; }
+  .uptime-workspace { min-height: 0; align-items: stretch; }
+  .uptime-selected { min-width: 0; }
+  .uptime-groups, .uptime-detail-scroll {
+    min-height: 0; flex: 1; align-content: start; overflow: auto;
+    overscroll-behavior-y: contain; scrollbar-gutter: stable;
+  }
+  .uptime-groups { padding-right: 4px; }
+  .uptime-detail-scroll { padding: 2px 4px 8px 2px; }
+  .uptime-detail-title > div { min-width: 0; }
+  .uptime-detail-title > .chip { flex: none; }
+  .uptime-detail-title h2, .uptime-detail-title small {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  }
+  .uptime-groups:focus-visible, .uptime-detail-scroll:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+}
 @media (max-width: 960px) {
   .uptime-workspace { display: block; }
   .uptime-page:not(.showing-detail) .uptime-selected, .uptime-page.showing-detail .uptime-list { display: none; }
   .uptime-page.showing-detail > .page-heading, .uptime-page.showing-detail > .uptime-rollup { display: none; }
-  .uptime-page .uptime-mobile-back { display: inline-flex; margin-bottom: 10px; }
+  .uptime-page .uptime-mobile-back { display: block; position: sticky; top: 0; z-index: 2; padding-bottom: 8px; background: var(--canvas); }
   .uptime-detail-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .uptime-beats.large { gap: 2px; }
 }
