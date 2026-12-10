@@ -96,7 +96,7 @@ export interface Session {
   version: string
 }
 
-const brandImage = '/ngp.svg?v=3'
+const brandImage = '/ngp.svg?v=4'
 
 function Brand() {
   return (
@@ -115,24 +115,39 @@ function Login({ done, expired, invite }: { done: (s: Session) => void; expired:
     [finishing, setFinishing] = useState(false),
     [passkeyBusy, setPasskeyBusy] = useState(false),
     [passwordBusy, setPasswordBusy] = useState(false)
-  const wechat = <WechatLogin key={invite} invite={invite} disabled={passkeyBusy || passwordBusy}
-    done={done} setFinishing={setFinishing} />
   return (
     <main className="login">
+      <div className="login-aside">
+        <Brand />
+        <div className="login-intro">
+          <p className="login-title"><span>Nginx</span> 管理控制台</p>
+          <p>集中管理多台机器的域名、反向代理和 HTTPS 证书。</p>
+          <svg className="login-network" aria-hidden="true" viewBox="0 0 430 132" fill="none">
+            <path d="M48 66h87m70 0h52c22 0 24-36 46-36h55m-101 36h101M257 66c22 0 24 36 46 36h55"
+              stroke="#b5c8ce" strokeWidth="2" />
+            <path d="M48 66h87m70 0h52c22 0 24-36 46-36h55" stroke="#439e90" strokeWidth="2.5" />
+            <rect x="19" y="47" width="38" height="38" rx="12" fill="#fff" stroke="#c4d7da" />
+            <circle cx="38" cy="66" r="5" fill="#439e90" />
+            <image href={brandImage} x="135" y="31" width="70" height="70" />
+            <rect x="357" y="17" width="43" height="26" rx="8" fill="#e5f5f0" stroke="#add7cf" />
+            <rect x="357" y="53" width="43" height="26" rx="8" fill="#fff" stroke="#c4d7da" />
+            <rect x="357" y="89" width="43" height="26" rx="8" fill="#fff" stroke="#c4d7da" />
+            <path d="M370 30h17m-17 36h17m-17 36h17" stroke="#5f8591" strokeWidth="2.5" strokeLinecap="round" />
+          </svg>
+        </div>
+      </div>
       <section className="login-panel" aria-labelledby="login-title">
-        <header className="login-brand"><Brand /></header>
         <div className="form-stack login-actions">
           <h1 id="login-title">{invite ? '接受邀请' : '登录控制台'}</h1>
           {invite && <p className="hint">使用微信验证身份，即可加入 Super NGP。</p>}
           <ErrorBox error={error || (expired ? '登录已过期，请重新登录' : '')} />
-          {invite ? wechat : <>
+          {!invite && <>
             <PasswordLogin done={done} disabled={finishing || passkeyBusy} setBusy={setPasswordBusy} />
             <div className="login-alternatives">其他登录方式</div>
-            <div className="login-providers">
-              <PasskeyLogin done={done} disabled={finishing || passwordBusy} setBusy={setPasskeyBusy} onError={setError} />
-              <div>{wechat}</div>
-            </div>
+            <PasskeyLogin done={done} disabled={finishing || passwordBusy} setBusy={setPasskeyBusy} onError={setError} />
           </>}
+          <WechatLogin key={invite} invite={invite} disabled={passkeyBusy || passwordBusy}
+            done={done} setFinishing={setFinishing} />
         </div>
       </section>
     </main>
