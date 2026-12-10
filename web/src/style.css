@@ -149,14 +149,14 @@ textarea:focus-visible {
 }
 .brand b {
   font-size: 18px;
-  color: #233c46;
-  letter-spacing: 0.1px;
+  color: var(--ink);
+  font-weight: 750;
+  letter-spacing: -0.3px;
 }
 .brand small {
   font-size: var(--size-aux);
-  letter-spacing: 0.8px;
-  color: #758490;
-  margin-top: 1px;
+  color: var(--muted);
+  margin-top: 2px;
 }
 .sidebar nav {
   overflow: auto;
@@ -197,9 +197,8 @@ textarea:focus-visible {
   background: radial-gradient(ellipse at 18% 0%, var(--nav-active-bg), transparent 68%);
   border-color: var(--nav-border);
 }
-.sidebar .brand img { border: 1px solid var(--nav-border); border-radius: 9px; }
 .sidebar .brand b { color: var(--surface); }
-.sidebar .brand small { color: var(--nav-text); font-family: ui-monospace, monospace; font-size: var(--size-aux); }
+.sidebar .brand small { color: var(--nav-text); }
 .side-footer {
   padding: 16px 24px;
   display: flex;
@@ -882,74 +881,78 @@ pre {
 .login {
   min-height: 100dvh;
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  background: white;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  background: #f8fafc;
 }
 .login-aside {
-  background: #185f58;
-  color: white;
-  position: relative;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  padding: 45px max(7vw, 32px);
+  display: grid;
+  grid-template-rows: auto 1fr;
+  padding: clamp(32px, 4vw, 64px) clamp(32px, 6vw, 100px);
+  background: radial-gradient(ellipse at 0 100%, #e0efef, transparent 65%), #edf3f6;
+  border-right: 1px solid var(--line);
 }
 .login-aside .brand {
-  position: absolute;
-  top: 7%;
-  left: 7vw;
+  height: auto;
   border: 0;
   padding: 0;
 }
-.login-aside .brand b,
-.login-aside .brand small {
-  color: white;
-}
 .login-aside .brand img {
-  border: 1px solid #70a99c;
-  border-radius: 10px;
+  width: 42px;
+  height: 42px;
 }
-.login-intro > svg {
-  font-size: 37px;
-  color: #a3d6c6;
-  margin-bottom: 16px;
+.login-intro {
+  align-self: center;
+  display: grid;
+  gap: clamp(22px, 4vw, 58px);
+  margin: 20px 0;
 }
 .login-intro h1 {
-  font-size: clamp(26px, 3.3vw, 56px);
+  font-size: clamp(34px, 4.3vw, 66px);
+  line-height: 1.12;
+  font-weight: 750;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+.login-intro h1 span {
+  display: block;
+  color: #175e57;
+  margin-bottom: 4px;
 }
 .login-intro p {
-  color: #cee2dc;
-  margin-top: 12px;
+  max-width: 30em;
+  color: var(--ink-2);
+  margin-top: 18px;
+  font-size: clamp(14px, 1.15vw, 18px);
+  line-height: 1.7;
 }
 .login-network {
-  width: 75%;
-  display: flex;
-  height: 70px;
-  border-top: 1px solid #589084;
-  position: relative;
-  justify-content: space-between;
-  margin-top: 55px;
-}
-.login-network i {
-  width: 10px;
-  height: 10px;
-  transform: translateY(-50%);
-  border-radius: 50%;
-  background: #a3d6c6;
+  display: block;
+  width: min(430px, 100%);
+  height: auto;
+  border: 1px solid #d5e3e7;
+  border-radius: 18px;
+  background: #ffffffa6;
 }
 .login-form {
   display: grid;
   place-items: center;
-  padding: 32px;
+  padding: clamp(20px, 4vw, 60px);
 }
 .login-form .login-actions {
-  width: min(340px, 100%);
-  gap: 18px;
+  width: min(421px, 100%);
+  padding: clamp(20px, 3.6vw, 44px);
+  gap: 16px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: 0 12px 32px #1425320a;
 }
 .login-form h2 {
-  font-size: var(--size-page);
-  margin-bottom: 5px;
+  font-size: clamp(22px, 2vw, 28px);
+  margin-bottom: 8px;
+}
+.login-form .login-password input {
+  min-height: 39px;
 }
 .login-form .login-password {
   gap: 12px;
@@ -983,15 +986,6 @@ pre {
 }
 .password-setting p {
   margin-top: 4px;
-}
-.login-lock {
-  color: #176c63;
-  background: #edf7f3;
-  border-radius: 12px;
-  padding: 12px;
-  align-self: flex-start;
-  font-size: 21px;
-  line-height: 1;
 }
 .scrim {
   display: none;
@@ -1056,15 +1050,14 @@ pre {
   }
   .login-aside {
     padding: 18px 22px;
-  }
-  .login-aside .brand {
-    position: static;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
   }
   .login-intro {
     display: none;
   }
   .login-form {
-    padding: 55px 24px;
+    padding: clamp(24px, 7vh, 48px) 18px;
   }
   .table-wrap table {
     min-width: 560px;
