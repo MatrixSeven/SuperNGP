@@ -10,6 +10,7 @@ const aliases: Record<string, { page: string; tab?: string }> = {
   blocklist: { page: 'security', tab: 'blacklist' },
   geoip: { page: 'alerts', tab: 'settings' },
   system: { page: 'alerts', tab: 'settings' },
+  '/monitors': { page: 'monitors' },
 }
 
 function read(hash: string) {
@@ -74,7 +75,7 @@ export function routeURL(page: string, params?: Params | URLSearchParams) {
   const query = params instanceof URLSearchParams ? params.toString()
     : new URLSearchParams(Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== '')
       .map(([key, value]) => [key, String(value)])).toString()
-  return '#' + page + (query ? '?' + query : '')
+  return '#' + (page === 'monitors' ? '/monitors' : page) + (query ? '?' + query : '')
 }
 
 export function navigate(page: string, params?: Params | URLSearchParams, replace = false) {

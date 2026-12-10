@@ -1,0 +1,105 @@
+.uptime-channel-link { display: inline-flex; align-items: center; gap: 5px; }
+.uptime-rollup {
+  display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-bottom: 14px;
+}
+.uptime-rollup > * {
+  display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 5px 12px;
+  border: 1px solid var(--line-soft); background: var(--surface); border-radius: 8px; color: var(--ink-2);
+  font: inherit; font-size: 13px;
+}
+.uptime-rollup > button { cursor: pointer; }
+.uptime-rollup > button:hover { border-color: var(--brand); }
+.uptime-overview-chip > span { width: 7px; height: 7px; border-radius: 50%; background: #94a3b8; }
+.uptime-overview-chip.good > span { background: #16a34a; }
+.uptime-overview-chip.bad { border-color: #f2bbb6; color: #a51e20; background: #fff6f5; }
+.uptime-overview-chip.bad > span { background: #dc2626; }
+.uptime-workspace { display: grid; grid-template-columns: 350px minmax(0, 1fr); align-items: start; gap: 14px; }
+.uptime-list {
+  min-width: 0; padding: 12px;
+  background: var(--surface); border: 1px solid var(--line-soft); border-radius: 10px;
+  box-shadow: 0 1px 4px #0f26300d;
+}
+.uptime-list .segments { margin-top: 9px; }
+.uptime-search > input { width: 100%; min-width: 0; }
+.uptime-groups { margin-top: 12px; display: grid; gap: 10px; }
+.uptime-groups details > summary {
+  font-weight: 650; padding: 4px 2px 7px; color: var(--ink-2); cursor: pointer;
+}
+.uptime-groups details > summary small { color: var(--muted); font-weight: 400; }
+.uptime-monitor-card {
+  position: relative; display: grid; gap: 7px; text-align: left; width: 100%; min-width: 0;
+  margin-bottom: 5px; padding: 9px 10px; border: 1px solid var(--line-soft); border-radius: 7px;
+  background: var(--surface); color: var(--ink-1); cursor: pointer; font: inherit;
+}
+.uptime-monitor-card:is(:hover, :focus-visible) { z-index: 1; border-color: var(--brand); }
+.uptime-monitor-card.active { background: var(--brand-soft); border-color: var(--brand); }
+.uptime-monitor-card.failed:not(.active) { border-color: #f0c7c5; background: #fff9f8; }
+.uptime-card-head { display: grid; align-items: center; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; }
+.uptime-card-head strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.uptime-card-head small { color: var(--muted); }
+.uptime-rate {
+  padding: 2px 5px; border-radius: 4px; background: var(--surface-subtle);
+  color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums;
+}
+.uptime-rate.good { background: #eaf6ed; color: #16733b; }
+.uptime-rate.warn { background: #fff4dc; color: #99550a; }
+.uptime-rate.bad { background: #ffe7e4; color: #ae2925; }
+.uptime-beats { display: grid; grid-template-columns: repeat(30, 4px); gap: 2px; height: 18px; width: fit-content; max-width: 100%; }
+.uptime-beats.large {
+  grid-template-columns: repeat(60, minmax(1px, 6px)); gap: 3px; height: 28px; width: min(100%, 540px);
+}
+.uptime-beat { position: relative; background: #e2e8f0; border-radius: 2px; }
+.uptime-beats.large .uptime-beat { border-radius: 3px; }
+.uptime-beat.beat-1 { background: #16a34a; }
+.uptime-beat.beat-0 { background: #dc2626; }
+.uptime-beat.beat-2 { background: #d97706; }
+.uptime-beat-tip {
+  display: none; z-index: 3; position: absolute; bottom: calc(100% + 6px); left: -8px; pointer-events: none;
+  padding: 6px 9px; border-radius: 5px; color: white; background: #182836; font: 11px/1.4 system-ui;
+  width: max-content; max-width: min(220px, 60vw); box-shadow: 0 2px 7px #17263230; white-space: normal;
+}
+.uptime-beat-tip > span { display: block; color: #fecaca; margin-top: 3px; }
+.uptime-beat:is(:hover, :focus-visible) > .uptime-beat-tip { display: block; }
+.uptime-beats.large .uptime-beat:nth-last-child(-n+20) .uptime-beat-tip { left: auto; right: -8px; }
+.uptime-beat-range { margin-top: 6px; width: min(100%, 540px); display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; gap: 10px; }
+.uptime-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.uptime-detail > .panel { min-width: 0; margin: 0; }
+.uptime-detail-title { display: flex; align-items: start; justify-content: space-between; gap: 10px; }
+.uptime-detail-title h2 { margin: 0 0 3px; overflow-wrap: anywhere; }
+.uptime-detail-title small { overflow-wrap: anywhere; }
+.uptime-detail-links, .uptime-detail-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-top: 10px; }
+.uptime-detail-links { font-size: 12px; color: var(--muted); }
+.uptime-detail-stats, .uptime-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin-top: 12px; }
+.uptime-detail-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.uptime-detail-stats > div {
+  min-width: 0; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 6px; background: var(--surface-subtle);
+}
+.uptime-detail-stats small { display: block; color: var(--muted); }
+.uptime-detail-stats strong { display: block; padding-top: 2px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.uptime-chart { position: relative; }
+.uptime-chart > svg { display: block; width: 100%; height: auto; cursor: crosshair; }
+.uptime-chart svg text { fill: var(--muted); font: 11px system-ui; }
+.uptime-chart-grid { stroke: var(--line-soft); stroke-width: 1px; }
+.uptime-chart-tip {
+  position: absolute; top: 12px; z-index: 2; display: grid; gap: 3px; pointer-events: none;
+  min-width: 122px; padding: 6px 9px; border-radius: 5px; background: #182836; color: white; font-size: 11px;
+}
+.uptime-chart-empty { min-height: 95px; display: grid; place-items: center; color: var(--muted); }
+.uptime-channel-picker {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px 12px; min-width: 0;
+  padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 7px;
+}
+.uptime-channel-picker legend { padding-inline: 4px; }
+.uptime-channel-picker legend a { padding-left: 7px; font-size: 12px; }
+.monitor-form > section > h3 { margin: 0 0 8px; font-size: 14px; }
+.monitor-form > section { padding-bottom: 8px; border-bottom: 1px solid var(--line-soft); }
+.uptime-advanced summary { cursor: pointer; font-weight: 650; margin-bottom: 10px; }
+.uptime-page .uptime-mobile-back { display: none; }
+@media (max-width: 960px) {
+  .uptime-workspace { display: block; }
+  .uptime-page:not(.showing-detail) .uptime-selected, .uptime-page.showing-detail .uptime-list { display: none; }
+  .uptime-page.showing-detail > .page-heading, .uptime-page.showing-detail > .uptime-rollup { display: none; }
+  .uptime-page .uptime-mobile-back { display: inline-flex; margin-bottom: 10px; }
+  .uptime-detail-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .uptime-beats.large { gap: 2px; }
+}

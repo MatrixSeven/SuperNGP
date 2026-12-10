@@ -43,6 +43,7 @@ type Server struct {
 	issueMu            sync.Mutex
 	issuing            map[string]bool
 	deliveryWake       chan struct{}
+	uptime             *uptimeService
 	maintenanceStarted time.Time
 	deltas             releaseDeltaCache
 	geoIP              geoIPStore
@@ -106,10 +107,21 @@ func New(opts Options) (*Server, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := s.migrateNotificationChannels(); err != nil {
+		cancel()
+		db.Close()
+		return nil, err
+	}
+	if s.uptime, err = newUptimeService(s); err != nil {
+		cancel()
+		db.Close()
+		return nil, err
+	}
 	s.loadGeoIP()
 	s.routes()
 	s.startBackground()
 	s.startNotificationOutbox()
+	s.uptime.start()
 	return s, nil
 }
 func (s *Server) Close() error {
@@ -162,6 +174,7 @@ func (s *Server) routes() {
 		return map[string]string{"username": user.Name, "version": s.opts.Version}, err
 	})
 	s.accountRoutes()
+	s.uptimeRoutes()
 	s.passkeyRoutes()
 	s.invitationRoutes()
 	s.nodeRoutes()

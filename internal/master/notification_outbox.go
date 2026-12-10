@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"time"
 )
@@ -33,13 +34,14 @@ func recordDelivery(tx *sql.Tx, receipt deliveryReceipt) error {
 	return err
 }
 
-func enqueueNotification(tx *sql.Tx, event alertEvent, channel, endpoint string, manual bool) error {
+func enqueueNotification(tx *sql.Tx, event alertEvent, channel notificationChannel, manual bool) error {
 	var count int
 	if err := tx.QueryRow("SELECT COUNT(*) FROM notification_outbox").Scan(&count); err != nil {
 		return err
 	}
 	now := time.Now().UTC()
-	receipt := deliveryReceipt{ID: id(), EventID: event.ID, Channel: channel, Time: now, State: "pending", NextAttemptAt: &now}
+	receipt := notificationReceipt(event, channel, id())
+	receipt.State, receipt.NextAttemptAt = "pending", &now
 	if count >= pendingAlertLimit {
 		if manual {
 			return problem(409, "告警投递队列已满，请等待处理")
@@ -48,12 +50,12 @@ func enqueueNotification(tx *sql.Tx, event alertEvent, channel, endpoint string,
 		receipt.CanRetry = true
 		return recordDelivery(tx, receipt)
 	}
-	job := notificationJob{Event: event, TargetHash: hash(endpoint), Created: now, Receipt: receipt}
+	job := notificationJob{Event: event, TargetHash: channelTargetHash(channel), Created: now, Receipt: receipt}
 	body, err := json.Marshal(job)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec("INSERT INTO notification_outbox(id,event_id,channel,created,next_at,body) VALUES(?,?,?,?,?,?)", receipt.ID, event.ID, channel, now.Unix(), now.UnixMilli(), body)
+	_, err = tx.Exec("INSERT INTO notification_outbox(id,event_id,channel,created,next_at,body) VALUES(?,?,?,?,?,?)", receipt.ID, event.ID, channel.ID, now.Unix(), now.UnixMilli(), body)
 	return err
 }
 
@@ -109,20 +111,19 @@ func (s *Server) processNotification(now time.Time) (bool, error) {
 	if err := json.Unmarshal(body, &job); err != nil {
 		return false, err
 	}
-	cfg, err := settings(s.db)
-	if err != nil {
+	channel, err := load[notificationChannel](s.db, notificationChannelKind, job.Receipt.Channel)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
-	endpoint := cfg.endpoint(job.Receipt.Channel)
 	switch {
 	case now.Sub(job.Created) >= 24*time.Hour:
 		job.Receipt.State, job.Receipt.Error = "cancelled", "投递已超过保留时限"
-	case endpoint == "" || hash(endpoint) != job.TargetHash:
-		job.Receipt.State, job.Receipt.Error = "cancelled", "通道地址已变更，可在核对后重试"
-	case !cfg.Enabled:
-		return false, nil
+	case errors.Is(err, sql.ErrNoRows) || channelTargetHash(channel) != job.TargetHash:
+		job.Receipt.State, job.Receipt.Error = "cancelled", "渠道已删除或配置已变更，可核对后重试"
+	case !channel.Enabled:
+		job.Receipt.State, job.Receipt.Error = "cancelled", "通知渠道已停用，可启用后重试"
 	default:
-		r := sendNotification(s.ctx, job.Event, job.Receipt.Channel, endpoint, job.Receipt.ID)
+		r := sendNotification(s.ctx, job.Event, channel, job.Receipt.ID)
 		if s.ctx.Err() != nil {
 			// On shutdown retain the original queue entry and idempotency key.
 			return false, nil
@@ -156,20 +157,42 @@ func retryableNotification(status int) bool {
 	return status == 0 || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500
 }
 
-func (s *Server) notificationDeliveries(_ http.ResponseWriter, _ *http.Request) (any, error) {
-	existing, err := history(s.db, "deliveries")
+func (s *Server) notificationDeliveries(_ http.ResponseWriter, r *http.Request) (any, error) {
+	query := r.URL.Query()
+	channel, state, incident := query.Get("channel"), query.Get("state"), query.Get("incident")
+	limit := 200
+	if state != "" {
+		limit = 2000
+	}
+	// Filter by destination and incident before limiting history so a busy
+	// channel cannot hide deliveries belonging to a different incident.
+	rows, err := s.db.Query(`SELECT body FROM deliveries WHERE (?='' OR json_extract(body,'$.channel')=?)
+		AND (?='' OR json_extract(body,'$.incidentId')=?) ORDER BY id DESC LIMIT ?`, channel, channel, incident, incident, limit)
 	if err != nil {
 		return nil, err
 	}
-	items := make([]deliveryReceipt, 0, len(existing))
-	for _, body := range existing {
+	items := []deliveryReceipt{}
+	for rows.Next() {
 		var row deliveryReceipt
+		var body []byte
+		if err := rows.Scan(&body); err != nil {
+			rows.Close()
+			return nil, err
+		}
 		if err := json.Unmarshal(body, &row); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		items = append(items, row)
 	}
-	rows, err := s.db.Query("SELECT body FROM notification_outbox ORDER BY created DESC,id LIMIT 200")
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	rows, err = s.db.Query(`SELECT body FROM notification_outbox WHERE (?='' OR channel=?)
+		AND (?='' OR json_extract(body,'$.receipt.incidentId')=?) ORDER BY created DESC,id LIMIT ?`,
+		channel, channel, incident, incident, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -193,6 +216,9 @@ func (s *Server) notificationDeliveries(_ http.ResponseWriter, _ *http.Request) 
 			items[i].CanRetry = false
 		}
 		newer[key] = true
+	}
+	if state != "" {
+		items = slices.DeleteFunc(items, func(item deliveryReceipt) bool { return item.State != state })
 	}
 	return items[:min(len(items), 200)], rows.Err()
 }
@@ -230,15 +256,14 @@ func (s *Server) retryNotification(_ http.ResponseWriter, r *http.Request) (any,
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		cfg, err := settings(tx)
+		channel, err := load[notificationChannel](tx, notificationChannelKind, past.Channel)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && !channel.Enabled {
+			return problem(409, "请先启用并配置该渠道")
+		}
 		if err != nil {
 			return err
 		}
-		endpoint := cfg.endpoint(past.Channel)
-		if !cfg.Enabled || endpoint == "" {
-			return problem(409, "请先启用通知并配置该渠道")
-		}
-		return enqueueNotification(tx, event, past.Channel, endpoint, true)
+		return enqueueNotification(tx, event, channel, true)
 	})
 	if err == nil {
 		s.wakeNotifications()

@@ -13,13 +13,15 @@ import {
   IconRight,
   IconSafe,
   IconSearch,
+  IconSettings,
+  IconHeart,
   IconShareAlt,
   IconStorage,
 } from '@arco-design/web-react/icon'
 import { ApiError, message, request, useResource } from './api'
 import { ErrorBox, Segments } from './ui'
 import Overview from './Overview'
-import { normalizeRoute, useHashRoute } from './router'
+import { normalizeRoute, routeURL, useHashRoute } from './router'
 import Nodes from './Nodes'
 import Certificates from './Certificates'
 import Logs from './Logs'
@@ -34,6 +36,7 @@ import { GlobalPublishCenter } from './PublishCenter'
 import type { AccessPolicy, Site } from './models'
 
 const TopologyPage = lazy(() => import('./TopologyPage'))
+const UptimeMonitors = lazy(() => import('./UptimeMonitors'))
 const Services = lazy(() => import('./Services'))
 const Upstreams = lazy(() => import('./Upstreams'))
 
@@ -66,8 +69,12 @@ function Alerts() {
   const { params, setParams } = useHashRoute()
   const tab = params.get('tab') === 'settings' ? 'settings' : 'alerts'
   return <>
-    <Segments tabs value={tab} onChange={(tab) => setParams({ tab, section: undefined })}
-      items={[[ 'alerts', '告警' ], [ 'settings', '系统设置' ]]} />
+    <nav className="alert-section-tabs" aria-label="告警与系统设置">
+      <button type="button" aria-current={tab === 'alerts' ? 'page' : undefined}
+        onClick={() => setParams({ tab: 'alerts', section: undefined })}><IconNotification /> 告警</button>
+      <button type="button" aria-current={tab === 'settings' ? 'page' : undefined}
+        onClick={() => setParams({ tab: 'settings', section: undefined })}><IconSettings /> 系统设置</button>
+    </nav>
     {tab === 'settings' ? <SystemSettings /> : <Settings />}
   </>
 }
@@ -75,6 +82,7 @@ function Alerts() {
 const pages = [
   { id: 'overview', name: '运行总览', icon: IconDashboard, view: Overview, group: '总览与观测' },
   { id: 'logs', name: '日志中心', icon: IconCodeBlock, view: Logs, group: '总览与观测' },
+  { id: 'monitors', name: '服务监控', icon: IconHeart, view: UptimeMonitors, group: '总览与观测' },
   { id: 'topology', name: '流量拓扑', icon: IconShareAlt, view: TopologyPage, group: '总览与观测' },
   { id: 'services', name: '服务与域名', icon: IconBranch, view: Services, group: '流量与安全' },
   { id: 'upstreams', name: '上游服务', icon: IconStorage, view: Upstreams, group: '流量与安全' },
@@ -264,7 +272,7 @@ export default function App() {
                 .map((p) => (
                   <a
                     key={p.id}
-                    href={'#' + p.id}
+                    href={routeURL(p.id)}
                     onClick={() => setMobile(false)}
                     aria-current={activePage === p.id ? 'page' : undefined}
                     className={activePage === p.id ? 'active' : ''}

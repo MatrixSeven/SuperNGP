@@ -1,16 +1,12 @@
 package master
 
 import (
-	"bytes"
-	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -33,19 +29,28 @@ func settings(db queryer) (notificationSettings, error) {
 }
 
 type alertEvent struct {
-	ID         string    `json:"id"`
-	Type       string    `json:"type"`
-	Title      string    `json:"title"`
-	Message    string    `json:"message"`
-	Time       time.Time `json:"time"`
-	Resource   string    `json:"resource,omitempty"`
-	ResourceID string    `json:"resourceId,omitempty"`
+	ID              string    `json:"id"`
+	Type            string    `json:"type"`
+	Title           string    `json:"title"`
+	Message         string    `json:"message"`
+	Time            time.Time `json:"time"`
+	Resource        string    `json:"resource,omitempty"`
+	ResourceID      string    `json:"resourceId,omitempty"`
+	IncidentID      string    `json:"incidentId,omitempty"`
+	Target          string    `json:"target,omitempty"`
+	Code            int       `json:"code,omitempty"`
+	LatencyMS       int       `json:"latencyMs,omitempty"`
+	DowntimeSeconds int64     `json:"downtimeSeconds,omitempty"`
 }
 
 type deliveryReceipt struct {
 	ID            string     `json:"id"`
 	EventID       string     `json:"eventId"`
 	Channel       string     `json:"channel"`
+	ChannelName   string     `json:"channelName,omitempty"`
+	ChannelType   string     `json:"channelType,omitempty"`
+	IncidentID    string     `json:"incidentId,omitempty"`
+	ElapsedMS     int64      `json:"elapsedMs"`
 	Time          time.Time  `json:"time"`
 	OK            bool       `json:"ok"`
 	Status        int        `json:"status"`
@@ -57,6 +62,7 @@ type deliveryReceipt struct {
 }
 
 func (s *Server) alertRoutes() {
+	s.channelRoutes()
 	s.route("POST /api/notifications/test", true, s.testNotification)
 	s.route("GET /api/events", true, func(http.ResponseWriter, *http.Request) (any, error) { return history(s.db, "notices") })
 	s.route("GET /api/deliveries", true, s.notificationDeliveries)
@@ -72,6 +78,10 @@ func (s *Server) alertRoutes() {
 			return nil, e
 		}
 		var n notificationSettings
+		u := s.uptime
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		updated := map[string]uptimeMonitor{}
 		e := transaction(s.db, func(tx *sql.Tx) error {
 			var e error
 			n, e = settings(tx)
@@ -94,9 +104,22 @@ func (s *Server) alertRoutes() {
 					return problem(400, "通知地址无效")
 				}
 			}
+			if err := syncLegacyChannels(tx, n); err != nil {
+				return err
+			}
+			for _, kind := range []string{"bark", "webhook"} {
+				if n.endpoint(kind) == "" {
+					if err := u.unbindChannel(tx, kind, updated); err != nil {
+						return err
+					}
+				}
+			}
 			return put(tx, "system", "notifications", n)
 		})
-		if e == nil && n.Enabled {
+		if e == nil {
+			for id, monitor := range updated {
+				u.entries[id].monitor = monitor
+			}
 			s.wakeNotifications()
 		}
 		return n.view(), e
@@ -110,27 +133,19 @@ func (s *Server) testNotification(_ http.ResponseWriter, r *http.Request) (any, 
 	if err := read(r, &input); err != nil {
 		return nil, err
 	}
-	cfg, err := settings(s.db)
+	if !legacyChannelID(input.Channel) {
+		return nil, problem(400, "请选择 Bark 或 Webhook")
+	}
+	channel, err := load[notificationChannel](s.db, notificationChannelKind, input.Channel)
+	if err == sql.ErrNoRows {
+		return nil, problem(409, "请先保存该通知通道的地址")
+	}
 	if err != nil {
 		return nil, err
 	}
-	var endpoint string
-	switch input.Channel {
-	case "bark":
-		endpoint = cfg.BarkURL
-	case "webhook":
-		endpoint = cfg.WebhookURL
-	default:
-		return nil, problem(400, "请选择 Bark 或 Webhook")
-	}
-	if endpoint == "" {
-		return nil, problem(409, "请先保存该通知通道的地址")
-	}
-	event := alertEvent{ID: id(), Type: "notification_test", Title: "Super NGP 测试通知", Message: "通知通道测试", Time: time.Now().UTC()}
-	receipt := sendNotification(r.Context(), event, input.Channel, endpoint, id())
-	receipt.Attempt = 1
-	return receipt, transaction(s.db, func(tx *sql.Tx) error { return recordDelivery(tx, receipt) })
+	return s.sendTestChannel(r, channel)
 }
+
 func (s *Server) notice(key, kind, title, message string) {
 	event := alertEvent{ID: id(), Type: kind, Title: title, Message: message, Time: time.Now().UTC()}
 	switch parts := strings.SplitN(key, ":", 4); parts[0] {
@@ -146,44 +161,55 @@ func (s *Server) notice(key, kind, title, message string) {
 			event.Resource, event.ResourceID = "certificate", parts[2]
 		}
 	}
-	err := transaction(s.db, func(tx *sql.Tx) error {
-		var last int64
-		e := tx.QueryRow("SELECT created FROM notices WHERE key=? ORDER BY id DESC LIMIT 1", key).Scan(&last)
-		if e != nil && e != sql.ErrNoRows {
-			return e
-		}
-		if last > event.Time.Add(-24*time.Hour).Unix() {
-			return nil
-		}
-		b, e := json.Marshal(event)
-		if e != nil {
-			return e
-		}
-		if _, e = tx.Exec("INSERT INTO notices(key,created,body) VALUES(?,?,?)", key, event.Time.Unix(), b); e != nil {
-			return e
-		}
-		if _, e = tx.Exec("DELETE FROM notices WHERE id<=(SELECT id FROM notices ORDER BY id DESC LIMIT 1 OFFSET 2000)"); e != nil {
-			return e
-		}
-		cfg, err := settings(tx)
-		if err != nil || !cfg.Enabled {
-			return err
-		}
-		for _, channel := range []string{"bark", "webhook"} {
-			if endpoint := cfg.endpoint(channel); endpoint != "" {
-				if err := enqueueNotification(tx, event, channel, endpoint, false); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	})
+	err := transaction(s.db, func(tx *sql.Tx) error { return queueAlertEvent(tx, event, key, nil, true) })
 	if err != nil {
 		log.Printf("master: record notice: %v", err)
 		return
 	}
 	s.wakeNotifications()
 }
+
+// The event and all selected deliveries are recorded in the caller's transaction.
+func queueAlertEvent(tx *sql.Tx, event alertEvent, key string, ids []string, system bool) error {
+	if key != "" {
+		var last int64
+		err := tx.QueryRow("SELECT created FROM notices WHERE key=? ORDER BY id DESC LIMIT 1", key).Scan(&last)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if last > event.Time.Add(-24*time.Hour).Unix() {
+			return nil
+		}
+	} else {
+		key = event.ID
+	}
+	body, err := json.Marshal(event)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec("INSERT INTO notices(key,created,body) VALUES(?,?,?)", key, event.Time.Unix(), body); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM notices WHERE id<=(SELECT id FROM notices ORDER BY id DESC LIMIT 1 OFFSET 2000)"); err != nil {
+		return err
+	}
+	if !system && len(ids) == 0 {
+		return nil
+	}
+	channels, err := list[notificationChannel](tx, notificationChannelKind)
+	if err != nil {
+		return err
+	}
+	for _, channel := range channels {
+		if channel.Enabled && (system && channel.SystemAlerts || !system && slices.Contains(ids, channel.ID)) {
+			if err := enqueueNotification(tx, event, channel, false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (s notificationSettings) endpoint(channel string) string {
 	if channel == "bark" {
 		return s.BarkURL
@@ -192,50 +218,4 @@ func (s notificationSettings) endpoint(channel string) string {
 		return s.WebhookURL
 	}
 	return ""
-}
-
-func sendNotification(ctx context.Context, event alertEvent, channel, endpoint, deliveryID string) deliveryReceipt {
-	var payload any = event
-	if channel == "bark" {
-		payload = map[string]string{"title": event.Title, "body": event.Message, "group": "Super NGP"}
-	}
-	body, _ := json.Marshal(payload)
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(body))
-	code := 0
-	if err == nil {
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Idempotency-Key", event.ID+"-"+channel)
-		client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		resp, e := client.Do(req)
-		err = e
-		if resp != nil {
-			code = resp.StatusCode
-			buf, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
-			resp.Body.Close()
-			if code < 200 || code >= 300 {
-				err = fmt.Errorf("HTTP %d", code)
-			} else if channel == "bark" {
-				var b struct{ Code int }
-				if json.Unmarshal(buf, &b) != nil || b.Code != 200 {
-					err = errors.New("Bark 未确认成功")
-				}
-			}
-		}
-	}
-	// HTTP client errors can contain the secret URL, so store only the public outcome.
-	detail := ""
-	if err != nil {
-		if code > 0 {
-			detail = fmt.Sprintf("接收方未确认，HTTP %d", code)
-		} else {
-			detail = "无法连接通知服务"
-		}
-	}
-	state := "delivered"
-	if err != nil {
-		state = "failed"
-	}
-	return deliveryReceipt{ID: deliveryID, EventID: event.ID, Channel: channel, Time: time.Now().UTC(), OK: err == nil, Status: code, Error: detail, State: state}
 }

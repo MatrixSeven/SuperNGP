@@ -44,6 +44,13 @@ func openStore(dir string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	// On a new database this enables page reclamation without rewriting existing databases.
+	if info, err := os.Stat(path); err == nil && info.Size() == 0 {
+		if _, err = db.Exec("PRAGMA auto_vacuum=INCREMENTAL"); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
 	_, err = db.Exec(`
 		PRAGMA journal_mode=WAL;
 		PRAGMA busy_timeout=5000;
@@ -68,6 +75,9 @@ func openStore(dir string) (*sql.DB, error) {
 		CREATE TABLE IF NOT EXISTS deliveries (id INTEGER PRIMARY KEY AUTOINCREMENT, created INTEGER NOT NULL, body BLOB NOT NULL);
 		CREATE TABLE IF NOT EXISTS notification_outbox (id TEXT PRIMARY KEY, event_id TEXT NOT NULL, channel TEXT NOT NULL, created INTEGER NOT NULL, next_at INTEGER NOT NULL, body BLOB NOT NULL, UNIQUE(event_id, channel));
 		CREATE INDEX IF NOT EXISTS notification_outbox_due ON notification_outbox(next_at);
+		CREATE TABLE IF NOT EXISTS uptime_beats (monitor_id TEXT NOT NULL, ts INTEGER NOT NULL, status INTEGER NOT NULL, latency_ms INTEGER NOT NULL, code INTEGER NOT NULL, msg TEXT NOT NULL DEFAULT '', PRIMARY KEY(monitor_id,ts)) WITHOUT ROWID;
+		CREATE TABLE IF NOT EXISTS uptime_incidents (id TEXT PRIMARY KEY, monitor_id TEXT NOT NULL, started_at INTEGER NOT NULL, resolved_at INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '');
+		CREATE INDEX IF NOT EXISTS uptime_incidents_monitor ON uptime_incidents(monitor_id,started_at DESC);
 	`)
 	if err != nil {
 		db.Close()
