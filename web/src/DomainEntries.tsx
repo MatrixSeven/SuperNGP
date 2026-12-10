@@ -149,7 +149,7 @@ export function DomainStateDialog({ site, domain, enabled, machines, close, save
   saved: (revisions: Record<string, number>) => void
 }) {
   const action = enabled ? '开启' : '关闭'
-  return <FormDialog title={action + '域名入口'} ok="确认并下发" close={close} submit={async () => {
+  return <FormDialog title={action + '域名入口'} ok="确认并下发" danger={!enabled} close={close} submit={async () => {
     const endpoint = '/services/' + ident(site.id)
     const result = await request<{ revisions: Record<string, number> }>(endpoint + '/domain-state', 'PUT', { domain, enabled })
     const entries = Object.entries(result.revisions)

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button, Message } from '@arco-design/web-react'
 import { IconDownload, IconNotification, IconPlus, IconRefresh } from '@arco-design/web-react/icon'
 import { ident, message, request, useResource } from './api'
-import { Chip, ErrorBox, FilterBar, FormDialog, Grid, Heading, Panel, Segments } from './ui'
+import { Chip, Collapsible, ErrorBox, FilterBar, FilterPills, FormDialog, Grid, Heading, PageTabs, Panel } from './ui'
 import { routeURL, useHashRoute } from './router'
 import type { NodeRow, Site } from './models'
 import { channelNames } from './NotificationChannels'
@@ -110,7 +110,7 @@ function MonitorDetail({ monitor, site, channels, edit, clone, remove, refresh }
           </>}
         </div>
         <div className="actions uptime-detail-actions">
-          <Button icon={<IconRefresh />} type="primary" loading={busy === 'check'} disabled={monitor.paused || !!busy && busy !== 'check'}
+          <Button icon={<IconRefresh />} loading={busy === 'check'} disabled={monitor.paused || !!busy && busy !== 'check'}
             onClick={() => void act('check')}>立即探测</Button>
           <Button loading={busy === 'pause'} disabled={!!busy && busy !== 'pause'} onClick={() => void act('pause')}>{monitor.paused ? '恢复监控' : '暂停'}</Button>
           <Button onClick={edit} disabled={!!busy}>编辑</Button><Button onClick={clone} disabled={!!busy}>复制</Button>
@@ -139,8 +139,8 @@ function MonitorDetail({ monitor, site, channels, edit, clone, remove, refresh }
       </Panel>
       <Panel flush>
         <div className="panel-toolbar">
-          <Segments tabs value={tab} onChange={setTab} items={[
-            ['incidents', '故障记录' + (historyData?.incidents.length ? ' (' + historyData.incidents.length + ')' : '')],
+          <PageTabs label="监控详情" value={tab} onChange={setTab} items={[
+            ['incidents', '故障记录', historyData?.incidents.length ? { count: historyData.incidents.length, danger: true } : undefined],
             ['recent', '最近探测明细'], ['channels', '通知渠道'],
           ]} />
         </div>
@@ -231,14 +231,14 @@ export default function UptimeMonitors() {
       <aside className="uptime-list" aria-label="监控列表">
         <FilterBar className="uptime-search"><input type="search" className="compact-select" placeholder="搜索名称 / URL" aria-label="搜索名称或 URL"
           value={search} onChange={(e) => setSearch(e.target.value)} /></FilterBar>
-        <Segments value={filter} onChange={setFilter} items={[
-          ['all', '全部 ' + items.length], ['down', '故障 ' + failed], ['up', '正常'], ['paused', '暂停'],
+        <FilterPills label="监控状态" value={filter} onChange={setFilter} items={[
+          ['all', '全部 ' + items.length], ['down', '故障 ' + failed, { danger: failed > 0 }], ['up', '正常'], ['paused', '暂停'],
         ]} />
         <div className="uptime-groups" role="region" aria-label="监控列表结果" tabIndex={0}>
           {!visible.length && <p className="hint">{monitors.loading ? '正在读取监控…' : '暂无匹配的监控'}</p>}
           {[...listed].map(([name, members]) => {
             const cards = members.map((row) => <MonitorCard key={row.id} monitor={row} active={active?.id === row.id} open={() => open(row.id)} />)
-            return name ? <details key={name} open><summary>{name} <small>({members.length})</small></summary>{cards}</details>
+            return name ? <Collapsible key={name} title={name} summary={members.length} open>{cards}</Collapsible>
               : <div key="failures" className="uptime-failing">{cards}</div>
           })}
         </div>

@@ -2,7 +2,7 @@ import { JoinCommands } from './JoinCommands'
 import { useEffect, useState } from 'react'
 import { Button } from '@arco-design/web-react'
 import { fmt, ident, message, request, time, useResource } from './api'
-import { Chip, Copy, Details, DiffView, ErrorBox, FormDialog, Grid, LinkButton, Panel, Refresh, Segments, TaskProgress } from './ui'
+import { Chip, Copy, Details, DiffView, ErrorBox, FormDialog, Grid, LinkButton, PageTabs, Panel, Refresh, Segments, TaskProgress } from './ui'
 import type { Join, Site } from './models'
 import type { RecoveryNode } from './node-recovery'
 import { hasUpgradePlatform, upgradeActive, WorkerUpgradeDialog } from './worker-upgrade'
@@ -121,10 +121,6 @@ export function NodeDetail({
     }
   }
   const content = <>
-      <div className="tabs-line">
-        <Segments tabs value={tab} onChange={open} items={tabs} />
-      </div>
-
       {target !== undefined && (
         <Panel title={'配置发布 · ' + rev(target)}>
           <TaskProgress steps={['已下发', '校验与重载', '已生效']} current={applied ? 3 : 1}
@@ -453,6 +449,7 @@ export function NodeDetail({
         setJoin(await request('/nodes/' + ident(node.id) + '/rejoin', 'POST', {}))} />}
     </>
   return <DetailLayout title={node.name} section="机器管理" from={router.params.get('from')} fallback="#nodes"
+    tabs={<PageTabs label="机器详情" value={tab} onChange={open} items={tabs} />}
     description={[node.hostname, node.address, [node.os, node.arch].filter(Boolean).join('/')].filter(Boolean).join(' · ')}
     actions={<><NodeStatus node={node} />{!unavailable && tab !== 'publish' && node.desiredRevision !== node.appliedRevision &&
       <Button type="primary" onClick={() => open('publish')}>查看待生效</Button>}</>}>{content}</DetailLayout>

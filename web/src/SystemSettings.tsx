@@ -5,7 +5,7 @@ import { Button, Message } from '@arco-design/web-react'
 import { request, time, useResource } from './api'
 import { bytes } from './models'
 import type { NodeRow, Policy } from './models'
-import { Chip, Details, ErrorBox, Field, FormDialog, Heading, LinkButton, Panel, Refresh, Sheet } from './ui'
+import { Chip, Details, ErrorBox, Field, FormDialog, Heading, LinkButton, Panel, Refresh, Sheet, SideNavList } from './ui'
 import { useHashRoute } from './router'
 import GeoIP from './GeoIP'
 import Settings from './Settings'
@@ -21,30 +21,42 @@ export function NginxPolicyDialog({
   close,
   saved,
   section = 'all',
+  review,
 }: {
   initial: Policy
   close: () => void
   saved: () => void
   section?: 'all' | 'runtime' | 'logs'
+  review: () => void
 }) {
-  const [draft, set] = useState(() => ({
+  const original = {
     ...initial,
     workerProcesses: initial.workerProcesses || '',
     workerConnections: initial.workerConnections || 1024,
-  }))
+  }
+  const [draft, set] = useState(original)
+  const changed = JSON.stringify(draft) !== JSON.stringify(original)
+  async function save(publish: boolean) {
+    if (draft.workerProcesses !== 'auto' && Number(draft.workerProcesses) > 256)
+      throw Error('工作进程数应为 auto 或 1–256。')
+    await request('/log-policy', 'PUT', draft)
+    saved()
+    close()
+    if (publish) review()
+    else Message.success({ content: <>策略草稿已保存 <a href="#nodes?tab=publish">去发布</a></> })
+  }
   return (
     <FormDialog
+      embedded
       title={section === 'runtime' ? 'Nginx 运行策略' : section === 'logs' ? '日志策略' : 'Nginx 运行与日志策略'}
       close={close}
-      ok="保存策略"
-      submit={async () => {
-        if (draft.workerProcesses !== 'auto' && Number(draft.workerProcesses) > 256)
-          throw Error('工作进程数应为 auto 或 1–256。')
-        await request('/log-policy', 'PUT', draft)
-        saved()
-        close()
-        Message.success({ content: <>策略已保存，下次发布生效 <a href="#nodes?tab=publish">去发布</a></> })
-      }}
+      changed={changed}
+      reset={() => set(original)}
+      disabled={!changed}
+      ok="保存并立即发布"
+      secondaryOK="保存草稿"
+      secondarySubmit={() => save(false)}
+      submit={() => save(true)}
     >
       <p className="note">这是全局草稿。保存后，在下一次配置发布时下发到选中的机器。</p>
       {section !== 'logs' && <><div className="form-grid">
@@ -215,7 +227,7 @@ function LogRotationPublish({ close }: { close: () => void }) {
 }
 
 export default function SystemSettings() {
-  const { params, setParams } = useHashRoute()
+  const { params, setParams, navigate } = useHashRoute()
   const section = settingsSections.find(([key]) => key === params.get('section'))?.[0] || 'runtime'
   const [editPolicy, setEditPolicy] = useState<'runtime' | 'logs'>()
   const [editMetricDays, setEditMetricDays] = useState<number>()
@@ -235,18 +247,18 @@ export default function SystemSettings() {
   }, [section === 'retention'])
   const data = historyState.data
   const saved = () => { policy.reload(); historyState.reload() }
+  const editingPolicy = editPolicy === section && policy.data ? <NginxPolicyDialog key={editPolicy} section={editPolicy} initial={policy.data}
+    close={() => setEditPolicy(undefined)} saved={saved} review={() => navigate('nodes', { tab: 'publish', publishCenter: 1 })} /> : null
   return <>
     <Heading title="系统设置" />
     <div className="ngp-settings-layout">
-      <nav className="ngp-settings-nav" aria-label="系统设置分区">
-        {settingsSections.map(([id, label]) => <button type="button" className={id === section ? 'active' : ''}
-          key={id} aria-current={id === section ? 'page' : undefined} onClick={() => setParams({ section: id })}>{label}</button>)}
-      </nav>
+      <SideNavList label="系统设置分区" value={section} items={settingsSections} onChange={(section) => { setEditPolicy(undefined); setParams({ section }) }} />
       <div className="stack">
         <ErrorBox error={policy.error || historyState.error} />
-        {section === 'runtime' && <Panel title="Nginx 运行策略" tools={
+        {section === 'runtime' && <Panel title="Nginx 运行策略" tools={!editingPolicy &&
           <Button type="primary" disabled={!policy.data} onClick={() => setEditPolicy('runtime')}>编辑运行策略</Button>
         }>
+          {editingPolicy || <>
           <Details items={[
             ['工作进程数', policy.data?.workerProcesses || 'auto（Linux 默认）'],
             ['每进程连接数', policy.data?.workerConnections || 1024],
@@ -254,18 +266,19 @@ export default function SystemSettings() {
             ['全局 http 片段', policy.data?.httpExtra ? <pre>{policy.data.httpExtra}</pre> : '—'],
           ]} />
           <p className="hint">保存后在 <a href="#nodes?tab=publish">配置发布</a> 下发生效。</p>
+          </>}
         </Panel>}
         {section === 'logs' && <>
-          <Panel title="日志策略" tools={<>
+          <Panel title="日志策略" tools={!editingPolicy && <>
             <Button disabled={!policy.data} onClick={() => setRotation(true)}>发布轮转策略</Button>
             <Button type="primary" disabled={!policy.data} onClick={() => setEditPolicy('logs')}>编辑日志策略</Button>
           </>}>
-            <Details items={[
+            {editingPolicy || <Details items={[
               ['访问日志', policy.data && <Chip tone={policy.data.enabled ? 'good' : 'neutral'}>{policy.data.enabled ? '已启用' : '已关闭'}</Chip>],
               ['错误日志等级', policy.data?.errorLevel || 'warn'],
               ['单文件轮转上限', policy.data && policy.data.maxMegabytes + ' MiB'],
               ['保留份数', policy.data && policy.data.keepFiles + ' 份'],
-            ]} />
+            ]} />}
           </Panel>
           <GeoIP embedded />
         </>}
@@ -286,8 +299,6 @@ export default function SystemSettings() {
         {section === 'about' && <About />}
       </div>
     </div>
-    {editPolicy && policy.data && <NginxPolicyDialog section={editPolicy} initial={policy.data}
-      close={() => setEditPolicy(undefined)} saved={saved} />}
     {rotation && <LogRotationPublish close={() => setRotation(false)} />}
     {prune && <FormDialog title="清理历史修订" close={() => setPrune(false)} ok="确认清理" danger submit={async () => {
       const result = await request<{ removed: number }>('/history-retention/prune', 'POST', {})

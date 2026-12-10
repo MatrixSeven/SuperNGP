@@ -49,9 +49,11 @@ export default function SiteForm({
     setSite((p) => ({ ...p, [key]: v }))
   }
   const targets = site.nodeIds || []
-  const configChanged = !site.id || domains !== initial.domains.join('\n') ||
+  const settingsChanged = domains !== initial.domains.join('\n') ||
     domainPatterns !== (initial.serverNamePatterns || []).join('\n') ||
     JSON.stringify({ ...site, name: '' }) !== JSON.stringify({ ...original, name: '' })
+  const configChanged = !site.id || settingsChanged
+  const changed = settingsChanged || site.name !== original.name
   const canReview = configChanged && !!(targets.length || initial.nodeIds?.length)
   const options = bindingNodes(nodes, [...targets, ...site.routes.flatMap((route) => Object.keys(route.staticPaths || {}))])
   const custom = !!(site.localIngress || site.managedIngress)
@@ -125,9 +127,17 @@ export default function SiteForm({
       embedded={embedded}
       title={site.id ? '编辑服务' : '新建服务'}
       close={close}
-      ok={canReview ? '保存并发布…' : configChanged ? '保存草稿' : '保存'}
+      ok={canReview ? '保存并立即发布' : configChanged ? '保存草稿' : '保存'}
+      changed={changed}
+      reset={() => {
+        setSite(original)
+        setDomains(initial.domains.join('\n'))
+        setDomainPatterns((initial.serverNamePatterns || []).join('\n'))
+        setListener(initial.httpsPort ? 'https' : 'http')
+      }}
       submit={() => save(canReview)}
       secondarySubmit={canReview ? () => save(false) : undefined}
+      secondaryOK="保存草稿"
     >
       <section className="form-section">
         <div className="form-section-head">
@@ -357,7 +367,7 @@ export default function SiteForm({
       </section>
 
       {!custom && <details className="form-section-collapse" open={hasAdvanced || undefined}>
-        <summary>5. 高级 HTTP 与安全策略（请求体上限、HSTS、HTTP/2）</summary>
+        <summary>高级 HTTP 与安全策略 <small className="hint">{[site.http2 && 'H2', site.hsts && 'HSTS', site.ipv6 && '双栈'].filter(Boolean).join(' · ')}</small></summary>
         <div className="stack">
           <div className="form-grid">
             <div className="stack">

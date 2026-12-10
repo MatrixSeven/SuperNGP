@@ -3,6 +3,7 @@ import { Button, Message } from '@arco-design/web-react'
 import { IconPlus } from '@arco-design/web-react/icon'
 import { ident, message, request, time, useResource } from './api'
 import {
+  Collapsible,
   Chip,
   Details,
   ErrorBox,
@@ -11,6 +12,7 @@ import {
   Grid,
   Heading,
   LinkButton,
+  PageTabs,
   Panel,
   Refresh,
   RowMenu,
@@ -197,7 +199,7 @@ function TLSResults({
         <p className="hint">暂无探测记录</p>
       ) : (
         rows.map((c) => (
-          <details key={c.id} className="cert-probe-result">
+          <details key={c.id} className="cert-probe-result collapsible-card">
             <summary>
               <span className="cert-probe-name">
                 <b>{c.domain}</b>
@@ -321,8 +323,7 @@ export function CertSheet({
           {tlsServices.length > 0 && <Button onClick={() => setSwitchBinding(true)}>切换已有证书</Button>}
           {cert.challenge === 'import' && <Button onClick={() => setReplace(true)}>替换 PEM</Button>}
         </div>
-        <details className="cert-options">
-          <summary>签发详情与设置</summary>
+        <Collapsible className="cert-options" title="签发详情与设置">
           <Details
             items={[
               ['签发环境', cert.challenge === 'import' ? '—' : cert.staging ? 'Staging' : 'Production'],
@@ -333,7 +334,7 @@ export function CertSheet({
             ]}
           />
           <LinkButton onClick={() => setMonitor(true)}>公网探测设置</LinkButton>
-        </details>
+        </Collapsible>
       </Panel>
       <CertificateDeployments id={cert.id} />
       <Panel
@@ -477,12 +478,13 @@ export default function Certificates() {
       </Heading>
       <ErrorBox error={error || siteCatalog.error} />
       <div className="tabs-line">
-        <Segments
+        <PageTabs
+          label="证书与域名"
           value={tab}
           onChange={(tab) => setParams({ tab, id: undefined, q: undefined })}
           items={[
-            ['cert', '托管证书'],
-            ['dns', 'DNS 托管'],
+            ['cert', '托管证书', { count: data?.certs.length }],
+            ['dns', 'DNS 托管', { count: data?.domains.length }],
             ['monitors', 'SSL 到期监控'],
           ]}
         />
@@ -490,20 +492,15 @@ export default function Certificates() {
       {tab === 'monitors' ? (
         <SSLMonitors embedded />
       ) : tab === 'cert' ? (
-        <Panel
-          title="证书清单"
-          tools={
-            <input
+        <Panel flush>
+          <div className="panel-toolbar"><input
               className="compact-select"
               type="search"
               aria-label="搜索证书"
               placeholder="搜索名称或域名"
               value={search}
               onChange={(e) => setParams({ q: e.target.value }, { replace: true })}
-            />
-          }
-          flush
-        >
+            /></div>
           <Grid
             className="certificate-inventory"
             loading={loading}
@@ -568,7 +565,7 @@ export default function Certificates() {
               },
               {
                 title: '操作',
-                width: 140,
+                width: 146,
                 cell: (c) => (
                   <div className="actions">
                     {canReissue(c) && !certificateBusy(c) && (
@@ -576,9 +573,8 @@ export default function Certificates() {
                         {c.status === 'failed' ? '重试签发' : '重新签发'}
                       </LinkButton>
                     )}
-                    {!certificateBusy(c) && siteCatalog.data && !siteCatalog.data.some((site) => site.certificateId === c.id) && (
-                      <LinkButton onClick={() => setDeleteCert(c)}>删除</LinkButton>
-                    )}
+                    {!certificateBusy(c) && siteCatalog.data && !siteCatalog.data.some((site) => site.certificateId === c.id) &&
+                      <RowMenu items={[{ label: '删除', danger: true, run: () => setDeleteCert(c) }]} />}
                   </div>
                 ),
               },
@@ -651,6 +647,7 @@ export default function Certificates() {
           title="删除托管证书"
           close={() => setDeleteCert(undefined)}
           ok="确认删除"
+          danger
           submit={async () => {
             await request('/certificates/' + ident(deleteCert.id), 'DELETE')
             if (focus === deleteCert.id) setFocus('')

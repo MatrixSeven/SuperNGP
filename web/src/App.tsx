@@ -19,7 +19,7 @@ import {
   IconStorage,
 } from '@arco-design/web-react/icon'
 import { ApiError, message, request, useResource } from './api'
-import { ErrorBox, Segments } from './ui'
+import { ErrorBox, PageTabs } from './ui'
 import Overview from './Overview'
 import { normalizeRoute, routeURL, useHashRoute } from './router'
 import Nodes from './Nodes'
@@ -59,7 +59,7 @@ function Security() {
   const { params, setParams } = useHashRoute()
   const tab = params.get('tab') === 'policies' ? 'policies' : 'blacklist'
   return <>
-    <Segments tabs value={tab} onChange={(tab) => setParams({ tab, q: undefined })}
+    <PageTabs label="安全与拦截" value={tab} onChange={(tab) => setParams({ tab, q: undefined })}
       items={[[ 'blacklist', 'IP 黑名单' ], [ 'policies', '访问策略组' ]]} />
     {tab === 'policies' ? <Policies /> : <Blocklist />}
   </>
@@ -69,12 +69,8 @@ function Alerts() {
   const { params, setParams } = useHashRoute()
   const tab = params.get('tab') === 'settings' ? 'settings' : 'alerts'
   return <>
-    <nav className="alert-section-tabs" aria-label="告警与系统设置">
-      <button type="button" aria-current={tab === 'alerts' ? 'page' : undefined}
-        onClick={() => setParams({ tab: 'alerts', section: undefined })}><IconNotification /> 告警</button>
-      <button type="button" aria-current={tab === 'settings' ? 'page' : undefined}
-        onClick={() => setParams({ tab: 'settings', section: undefined })}><IconSettings /> 系统设置</button>
-    </nav>
+    <PageTabs label="告警与系统设置" value={tab} onChange={(tab) => setParams({ tab, section: undefined })}
+      items={[[ 'alerts', '告警', { icon: <IconNotification /> } ], [ 'settings', '系统设置', { icon: <IconSettings /> } ]]} />
     {tab === 'settings' ? <SystemSettings /> : <Settings />}
   </>
 }
@@ -174,14 +170,15 @@ function GlobalPublishPill() {
       onClick={() => setParams({ publishCenter: 1 })}
       title={data?.offline ? data.offline + ' 台离线待生效' : '查看待发布变更'}
     >
-      <i className="pulse-dot" />
-      {error || !data ? '状态未知' : failed ? `${failed} 台失败` : syncing ? `${syncing} 台待生效` : '全部已同步'}
+      <span className="pulse-dot" aria-hidden="true">{!error && data && !failed && !syncing ? '✓' : ''}</span>
+      {error || !data ? '状态未知' : failed ? `${failed} 台失败` : syncing ? `${syncing} 台待发布或同步` : '全部已同步'}
     </button>
     {open && <GlobalPublishCenter close={() => setParams({ publishCenter: undefined }, { replace: true })} updated={reload} />}
   </>
 }
 
 export default function App() {
+  const [scrolledWorkspace, setScrolledWorkspace] = useState('')
   const [session, setSession] = useState<Session | null>(),
     [error, setError] = useState(''),
     [mobile, setMobile] = useState(false),
@@ -293,7 +290,7 @@ export default function App() {
         </footer>
       </aside>
       <main className="main">
-        <div className="topbar">
+        <div className={'topbar' + (scrolledWorkspace === contentKey ? ' scrolled' : '')}>
           <div className="crumb">
             <button aria-label="展开导航" className="mobile-menu" onClick={() => setMobile(true)}>
               <IconMenu />
@@ -334,7 +331,8 @@ export default function App() {
             </div>
           </div>
         </div>
-        <div className={page.id === 'monitors' ? 'workspace workspace-monitors' : 'workspace'} key={contentKey}>
+        <div className={page.id === 'monitors' ? 'workspace workspace-monitors' : 'workspace'} key={contentKey}
+          onScroll={(event) => setScrolledWorkspace(event.currentTarget.scrollTop > 0 ? contentKey : '')}>
           <div className={'workspace-inner' + (page.id === 'topology' ? ' workspace-full' : '')}>
             <ErrorBox error={error} />
             <Suspense fallback={<p className="hint">正在加载页面…</p>}><Page key={contentKey} /></Suspense>

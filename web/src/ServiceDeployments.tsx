@@ -296,7 +296,7 @@ export default function ServiceDeployments({
             </div>
           )}
           <div className="actions">
-            <Button disabled={!unpublishAvailable || !!error} onClick={() => setAction('unpublish')}>
+            <Button status="danger" disabled={!unpublishAvailable || !!error} onClick={() => setAction('unpublish')}>
               {data?.enabled ? '下线服务' : '下发移除配置'}
             </Button>
             <Button
@@ -313,6 +313,7 @@ export default function ServiceDeployments({
         <FormDialog
           title={'下线 ' + site.name}
           ok="停用并下发移除"
+          danger
           close={() => setAction(undefined)}
           submit={async () => {
             const result = await request<{ revisions: Record<string, number> }>(
@@ -336,6 +337,7 @@ export default function ServiceDeployments({
         <FormDialog
           title="删除服务草稿"
           ok="确认删除"
+          danger
           close={() => setAction(undefined)}
           submit={async () => {
             await request(path, 'DELETE')

@@ -3,7 +3,7 @@ import { IconBranch, IconDesktop, IconLink, IconStorage } from '@arco-design/web
 import { fmt, ident } from './api'
 import { domainEntries, hostReportKey } from './domains'
 import type { Cert, HostReport, NodeRow, Site, Upstream } from './models'
-import { Chip, MeterBar, Panel, Segments } from './ui'
+import { Chip, FilterPills, MeterBar, Panel, Segments } from './ui'
 import { rev } from './node-ui'
 import { certificateHealth, freshMetrics } from './service-health'
 import { flowRank, topologyGraph } from './topology-graph'
@@ -259,7 +259,7 @@ export default function Topology({ sites, nodes, upstreams, certs, reports, read
         <div className="actions">
           <Segments value={view} onChange={(next) => { setParams({ mode: next }); setReveal(false); clearFocus() }}
             items={(['focus', 'root', 'all'] as View[]).map((key) => [key, labels[key]] as const)} />
-          <Segments value={filter} onChange={(next) => { setParams({ filter: next }); clearFocus() }} items={[['all','全部链路'], ['issues','仅看异常']]} />
+          <FilterPills label="链路状态" value={filter} onChange={(next) => { setParams({ filter: next }); clearFocus() }} items={[['all','全部链路'], ['issues','仅看异常']]} />
         </div>
         <div className="actions">
           <input className="compact-select topology-search" type="search" aria-label="搜索拓扑域名" placeholder="搜索域名"

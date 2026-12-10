@@ -4,6 +4,7 @@ import { IconPlus } from '@arco-design/web-react/icon'
 import { ident, request, time, useResource } from './api'
 import type { NodeRow, Site } from './models'
 import {
+  Collapsible,
   Chip,
   Details,
   ErrorBox,
@@ -134,10 +135,9 @@ function Create({
         </div>
       )}
       {assigned.some((s) => s.enabled) && (
-        <details className="form-block">
-          <summary>健康检查设置</summary>
+        <Collapsible className="form-block" title="健康检查设置">
           <CheckFields sites={assigned.filter((s) => s.enabled)} checks={checks} change={setChecks} />
-        </details>
+        </Collapsible>
       )}
       <p className="hint">
         请在服务路由中预设目标机器的静态目录，确认该节点在上游组的适用范围内，并核对其专用后端。

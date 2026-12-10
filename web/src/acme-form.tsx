@@ -4,7 +4,7 @@ import { ident, request, useResource } from './api'
 import { providers } from './Dns'
 import type { Domain } from './Dns'
 import type { Cert, NodeRow, Site } from './models'
-import { ErrorBox, Field, FormDialog } from './ui'
+import { Collapsible, ErrorBox, Field, FormDialog } from './ui'
 
 interface AcmeOptions {
   email: string
@@ -239,8 +239,7 @@ export function ServiceCertificate({
           ? '当前使用导入的 PEM。新证书签发成功后才会替换此服务的证书绑定。'
           : '签发正式证书后自动绑定服务，机器校验、热重载并回报生效结果。'}
       </p>
-      <details className="cert-options">
-        <summary>HTTPS 设置 · 端口 {port}</summary>
+      <Collapsible className="cert-options" title={"HTTPS 设置 · 端口 " + port}>
         <div className="stack">
           <Field label="HTTPS 监听端口">
             <input
@@ -268,7 +267,7 @@ export function ServiceCertificate({
             </label>
           </div>
         </div>
-      </details>
+      </Collapsible>
     </FormDialog>
   )
 }

@@ -147,6 +147,7 @@ export function JoinCommands({
     <Modal
       title={(info.rejoinOnly ? '重新接入 ' : '接入 ') + info.name}
       visible
+      maskClosable={false}
       onCancel={close}
       footer={
         <Button type="primary" onClick={close}>

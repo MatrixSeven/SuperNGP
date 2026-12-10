@@ -10,6 +10,8 @@ import type { LogQuery } from './log-page'
 import type { LogRow, NodeRow, Site, Upstream } from './models'
 import {
   Chip,
+  Collapsible,
+  FilterPills,
   Details,
   ErrorBox,
   Field,
@@ -692,14 +694,14 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
               <option value="">已保存视图</option>
               {Object.keys(savedViews).map((name) => <option key={name}>{name}</option>)}
             </select>}</>}
-          {viewMode === 'table' && <details className="log-options"><summary>显示列</summary>
+          {viewMode === 'table' && <Collapsible className="log-options" title="显示列">
             <div className="actions gap-top">{columnOptions.map((column) =>
               <label key={column} className="check"><input type="checkbox" checked={!hiddenColumns.includes(column)}
                 onChange={(e) => {
                   const next = e.target.checked ? hiddenColumns.filter((name) => name !== column) : [...hiddenColumns, column]
                   setHiddenColumns(next); localStorage.setItem('ngp-log-columns', JSON.stringify(next))
                 }} /> {column}</label>)}</div>
-          </details>}
+          </Collapsible>}
         </div>
         {!!pages.missing?.length && <p className="note log-follow-note">部分机器未返回日志 · {pages.missing.map((item) =>
           (nodes.find((n) => n.id === item.nodeId)?.name || item.nodeId) + '（' + item.error + '）').join('、')}</p>}
@@ -712,28 +714,11 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
         {kind === 'access' && (
           <div className="log-summary-bar">
             <div className="actions">
-              <div className="filter-pills" role="group" aria-label="快捷状态筛选">
-                {(
-                  [
-                    ['all', '全部'],
-                    ['errors', '异常 4xx+5xx'],
-                    ['5xx', '仅 5xx'],
-                    ['slow', '慢请求 ≥1s'],
-                  ] as const
-                ).map(([k, label]) => (
-                  <button
-                    key={k}
-                    type="button"
-                    className={
-                      'pill' +
-                      (preset === k && !exactStatus && !classes.length ? ' active' : '')
-                    }
-                    onClick={() => setPreset(k)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+              <FilterPills label="快捷状态筛选" value={exactStatus || classes.length ? '' : preset}
+                onChange={(value) => { if (value) setPreset(value) }} items={[
+                  ['all', '全部'], ['errors', '异常 4xx+5xx', { danger: summary.s4 + summary.s5 > 0 }],
+                  ['5xx', '仅 5xx', { danger: summary.s5 > 0 }], ['slow', '慢请求 ≥1s'],
+                ]} />
               {preset === '5xx' && !usingMerged && <span className="hint">按机器最近返回的日志筛选</span>}
               {summary.total > 0 && (
                 <span className="hint push-right num-cell">

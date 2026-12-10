@@ -4,7 +4,7 @@ import { IconPlus } from '@arco-design/web-react/icon'
 import { ident, request, useResource } from './api'
 import type { Backend, NodeRow, Upstream } from './models'
 import { NodeChecks } from './node-ui'
-import { ErrorBox, Field, FormDialog, KVCode, LinkButton, Segments } from './ui'
+import { Collapsible, ErrorBox, Field, FormDialog, KVCode, LinkButton, Segments } from './ui'
 
 export const algorithms: Record<string, string> = {
   round_robin: '加权轮询',
@@ -340,8 +340,7 @@ export default function UpstreamForm({
                 </LinkButton>
               </div>
             ))}
-          <details className="form-block upstream-advanced" open={group.keepalive ? true : undefined}>
-            <summary>连接复用（Keepalive）</summary>
+          <Collapsible className="form-block upstream-advanced" open={group.keepalive ? true : undefined} title="连接复用（Keepalive）">
             <div className="form-grid upstream-keepalive">
               <Field label="空闲连接数" hint="每个 Nginx 工作进程的缓存上限，留空使用 Nginx 默认行为。">
                 <input
@@ -382,7 +381,7 @@ export default function UpstreamForm({
             >
               查看 Nginx 指令文档
             </a>
-          </details>
+          </Collapsible>
         </>
       )}
       <small className="hint">保存草稿后，引用此上游的服务需要重新发布才能生效。</small>

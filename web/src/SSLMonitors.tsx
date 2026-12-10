@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Button, Message } from '@arco-design/web-react'
 import { IconPlus } from '@arco-design/web-react/icon'
 import { ident, message, request, time, useResource } from './api'
-import { Chip, ErrorBox, Field, FormDialog, Grid, Heading, LinkButton, Panel, Refresh } from './ui'
+import { Chip, ErrorBox, Field, FloatingBulkBar, FormDialog, Grid, Heading, LinkButton, Panel, Refresh } from './ui'
 
 interface Monitor {
   id: string
@@ -157,9 +157,6 @@ export default function SSLMonitors({ embedded = false }: { embedded?: boolean }
         title="独立 SSL 监控目标"
         tools={
           <>
-            <Button status="danger" disabled={!selected.length} onClick={() => setDel(selected)}>
-              批量删除{selected.length ? ' (' + selected.length + ')' : ''}
-            </Button>
             <Button size="small" onClick={importServices} loading={importing}>
               导入服务域名
             </Button>
@@ -257,18 +254,22 @@ export default function SSLMonitors({ embedded = false }: { embedded?: boolean }
                     立即检查
                   </Button>
                   <LinkButton onClick={() => setEdit(m)}>编辑</LinkButton>
-                  <LinkButton onClick={() => setDel([m])}>删除</LinkButton>
+                  <LinkButton danger onClick={() => setDel([m])}>删除</LinkButton>
                 </div>
               ),
             },
           ]}
         />
       </Panel>
+      <FloatingBulkBar count={selected.length} clear={() => setSelection([])}>
+        <Button status="danger" onClick={() => setDel(selected)}>批量删除</Button>
+      </FloatingBulkBar>
       {edit && <Editor initial={edit} saved={reload} close={() => setEdit(undefined)} />}
       {del && (
         <FormDialog
           title={del.length > 1 ? `删除 ${del.length} 个 SSL 监控目标` : `删除 SSL 监控 · ${del[0].name}`}
           ok="删除"
+          danger
           close={() => setDel(undefined)}
           submit={async () => {
             const ids = del.map((item) => item.id)

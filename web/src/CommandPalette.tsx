@@ -110,6 +110,7 @@ export default function CommandPalette({ open, close }: { open: boolean; close: 
     <Modal
       visible={open}
       onCancel={close}
+      maskClosable={false}
       footer={null}
       closable={false}
       className="cmd-modal"

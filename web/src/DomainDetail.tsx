@@ -16,7 +16,7 @@ import { relevantDeployments, useServiceDeployments } from './ServiceDeployments
 import ReportTotals from './ReportTotals'
 import { certificateHealth, deploymentState } from './service-health'
 import { siteListeners } from './ServiceWorkspace'
-import { Chip, Details, DomainActions, ErrorBox, Grid, Panel, Segments } from './ui'
+import { Chip, Details, DomainActions, ErrorBox, Grid, PageTabs, Panel, Segments } from './ui'
 import './service-traffic.css'
 
 function DomainCertificate({ cert, host }: { cert: Cert; host: string }) {
@@ -76,7 +76,8 @@ export default function DomainDetail({ site, cert, groups, publication, publish,
     <ErrorBox error="此域名已不在服务配置中。" /><a href={service} className="link-button">{site.name}</a>
   </DetailLayout>
 
-  return <DetailLayout title={host} section="域名入口" from={params.get('from')} fallback="#domains" actions={<>
+  return <DetailLayout title={host} section="域名入口" from={params.get('from')} fallback="#domains"
+    tabs={<PageTabs label="域名详情" value={tab} items={[['overview', '概览'], ['logs', '访问日志']]} onChange={(tab) => setParams({ tab, status: undefined })} />} actions={<>
     {!!publishable.length && <Button type="primary" onClick={() => publish(site, publishable.map((plan) => plan.nodeId))}>发布配置</Button>}
     <Switch aria-label={host + ' 入口'} checked={enabled} disabled={!site.enabled} onChange={setToggle} />
   </>}>
@@ -104,7 +105,6 @@ export default function DomainDetail({ site, cert, groups, publication, publish,
         : <span>③ {pending.length ? '等待机器回报' : active.length ? '已生效' : '待分配机器'}</span>}
       <Button type="text" onClick={() => { setAdded(false); setParams({ added: undefined }, { replace: true }) }}>关闭</Button>
     </div>}
-    <div className="tabs-line"><Segments tabs value={tab} items={[['overview', '概览'], ['logs', '访问日志']]} onChange={(tab) => setParams({ tab, status: undefined })} /></div>
     {tab === 'logs' ? <Logs key={host} scope={{ kind: 'domain', id: site.id, host }} /> : <>
       <Panel title="入口与证书">
         <div className="actions"><span>{siteListeners(site) || '未设置监听'}</span><Chip tone={health.tone}>{health.label}</Chip></div>

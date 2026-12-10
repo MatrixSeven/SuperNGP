@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Button } from '@arco-design/web-react'
 import { IconPlus, IconTag } from '@arco-design/web-react/icon'
 import { request, useResource } from './api'
-import { ErrorBox, FilterBar, Heading, LinkButton, Panel, Refresh, Segments } from './ui'
+import { ErrorBox, FilterBar, FilterPills, Heading, LinkButton, Panel, Refresh, Segments } from './ui'
 import { blankSite } from './models'
 import type { AccessPolicy, Cert, HostReport, NodeRow, Report, Site, Upstream } from './models'
 import { canPublish, PublishDialog, sitePublication, usePublication } from './Publishing'
@@ -202,34 +202,29 @@ export default function Services() {
                 state: undefined, kind: undefined, range: undefined, from: undefined, tag: undefined }) : undefined}>
             <input type="search" className="compact-select" aria-label="搜索服务名或域名" placeholder="搜索服务名或域名"
               value={search} onChange={(e) => setParams({ q: e.target.value }, { replace: true })} />
-            <select className="compact-select" aria-label="状态 / 异常" value={siteFilter} onChange={(e) => setParams({ state: e.target.value })}>
-              <option value="all">全部状态</option>
-              <option value="issues">异常或待同步</option>
-              <option value="expiring">证书即将到期</option>
-              <option value="http">仅 HTTP</option>
-              <option value="enabled">已启用</option>
-              <option value="disabled">已停用</option>
-              <option value="unassigned">未分配</option>
-            </select>
             <select className="compact-select" aria-label="筛选机器" value={workerFilter} onChange={(e) => setParams({ worker: e.target.value })}>
               <option value="">全部机器</option>
               {nodes.map((node) => <option key={node.id} value={node.id}>{node.name}</option>)}
             </select>
-            <div className="entry-list-kind" role="group" aria-label="路由类型">
-              <Segments value={kindFilter} onChange={(kind) => setParams({ kind: kind === 'all' ? undefined : kind })} items={[
-                ['all', '全部'], ['static', '静态资源'], ['proxy', '反向代理'],
-              ]} />
-            </div>
+            <FilterPills label="路由类型" value={kindFilter} onChange={(kind) => setParams({ kind: kind === 'all' ? undefined : kind })} items={[
+              ['all', '全部'], ['static', '静态资源'], ['proxy', '反向代理'],
+            ]} />
             <select className="compact-select" aria-label="流量时间窗" value={range} onChange={(e) => setParams({ range: e.target.value })}>
               <option value="1h">近 1 小时</option>
               <option value="24h">近 24 小时</option>
               <option value="7d">近 7 天</option>
             </select>
-            {tab === 'domains' && <select className="compact-select" aria-label="根域名" value={root} onChange={(e) => setParams({ root: e.target.value })}>
-              <option value="">全部根域名 ({allDomains.length})</option>
-              {roots.map(([zone, count]) => <option key={zone} value={zone}>{zone} ({count})</option>)}
-            </select>}
           </FilterBar>
+          <div className="panel-toolbar entry-status-filters">
+            <FilterPills label="状态 / 异常" value={siteFilter} onChange={(state) => setParams({ state: state === 'all' ? undefined : state })} items={[
+              ['all', '全部状态'], ['issues', '异常或待同步'], ['expiring', '证书即将到期'], ['http', '仅 HTTP'],
+              ['enabled', '已启用'], ['disabled', '已停用'], ['unassigned', '未分配'],
+            ]} />
+          </div>
+          {tab === 'domains' && <div className="panel-toolbar domain-root-filters">
+            <FilterPills label="根域名" value={root} onChange={(root) => setParams({ root: root || undefined })}
+              items={[[ '', '全部根域名 (' + allDomains.length + ')' ], ...roots.map(([zone, count]) => [zone, zone + ' (' + count + ')'] as const)]} />
+          </div>}
           <TagFilter catalog={tags} value={tag} onChange={filterTag} />
           {(workerFilter || policyFilter || upstreamFilter) && <div className="panel-toolbar filter-context">
             <span>当前筛选：{[

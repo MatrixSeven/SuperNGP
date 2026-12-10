@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Button } from '@arco-design/web-react'
 import { ident, request, time, useResource } from './api'
-import { Chip, ErrorBox, FilterBar, FormDialog, Grid, Heading, LinkButton, Panel, Refresh, Segments } from './ui'
+import { Chip, ErrorBox, FilterBar, FormDialog, Grid, Heading, LinkButton, Panel, Refresh, PageTabs } from './ui'
 import { routeURL, useHashRoute } from './router'
 import NotificationChannels, { channelNames } from './NotificationChannels'
 import type { NotificationChannel, NotificationReceipt } from './NotificationChannels'
@@ -54,8 +54,9 @@ export default function Settings({ embedded = false }: { embedded?: boolean }) {
   return <>
     {!embedded && <Heading title="告警与通知"><Refresh click={refresh} loading={channels.refreshing || events.refreshing || deliveries.refreshing} /></Heading>}
     <div className="notification-tabs">
-      <Segments tabs value={tab} onChange={changedTab} items={[
-        ['channels', '通知渠道'], ['events', '告警事件'], ['deliveries', '投递回执'],
+      <PageTabs label="告警中心" value={tab} onChange={changedTab} items={[
+        ['channels', '通知渠道', { count: channels.data?.length }], ['events', '告警事件', { count: events.data?.length }],
+        ['deliveries', '投递回执', retryable.length ? { count: retryable.length, danger: true } : undefined],
       ]} />
     </div>
     <ErrorBox error={channels.error || events.error || deliveries.error} retry={refresh} updatedAt={channels.updatedAt} />

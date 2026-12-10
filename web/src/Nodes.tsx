@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Button, Message, Modal } from '@arco-design/web-react'
 import { IconPlus } from '@arco-design/web-react/icon'
 import { ago, fmt, ident, message, request, time, useResource } from './api'
-import { Chip, ErrorBox, FilterBar, FormDialog, Grid, Heading, LinkButton, MeterBar, Panel, Refresh, RowMenu, Segments } from './ui'
+import { Chip, ErrorBox, FilterBar, FilterPills, FloatingBulkBar, FormDialog, Grid, Heading, LinkButton, MeterBar, PageTabs, Panel, Refresh, RowMenu } from './ui'
 import { JoinCommands } from './JoinCommands'
 import { NodeDetail, type NodeTab as DetailTab } from './NodeSheet'
 import { NodeForm, rejoinNode, RetirementDialog, type ExitMode } from './node-dialogs'
@@ -58,6 +58,7 @@ export default function Nodes() {
       title: '重新生成接入命令',
       content: '将使「' + node.name + '」尚未使用的接入令牌失效。使用新命令接入后会继续使用该机器身份。',
       okText: '生成命令',
+      okButtonProps: { status: 'danger' },
       cancelText: '取消',
       onOk: async () => {
         setJoining(node.id)
@@ -116,12 +117,15 @@ export default function Nodes() {
       : <p className="note">{loading ? '正在读取机器…' : '未找到该机器。'}</p>}
   </>
 
+  const tabs = <PageTabs label="机器管理" value={tab}
+    onChange={(tab) => setParams({ tab, focus: undefined, nodeTab: undefined, nodeAction: undefined, q: undefined })}
+    items={[
+      ['list', '机器清单', { count: data?.length }], ['migrations', '机器迁移'],
+      ['releases', '版本与升级'], ['publish', '配置发布', { count: publishable.length || undefined }],
+    ]} />
   return (
     <>
-      <Heading
-        title="机器管理"
-
-      >
+      {tab !== 'publish' && <Heading title="机器管理">
         {tab === 'list' && <Refresh click={reload} loading={loading} />}
         {tab === 'list' && upgradeTargets.length > 0 && (
           <Button onClick={() => setBulkUpgrade('all')}>一键升级落后机器 ({upgradeTargets.length})</Button>
@@ -131,57 +135,29 @@ export default function Nodes() {
             接入机器
           </Button>
         )}
-      </Heading>
+      </Heading>}
       <ErrorBox error={error || siteCatalog.error || catalog.error} />
-      <div className="tabs-line">
-        <Segments
-          tabs
-          value={tab}
-          onChange={(tab) => setParams({ tab, focus: undefined, nodeTab: undefined, nodeAction: undefined, q: undefined })}
-          items={[
-            ['list', '机器清单'],
-            ['migrations', '机器迁移'],
-            ['releases', '版本与升级'],
-            ['publish', '配置发布'],
-          ]}
-        />
-      </div>
+      {tab !== 'publish' && tabs}
 
       {tab === 'migrations' ? (
         <Migrations embedded />
       ) : tab === 'releases' ? (
         <Releases embedded />
       ) : tab === 'publish' ? (
-        <PublishCenter nodes={data || []} publication={publication}
+        <PublishCenter nodes={data || []} publication={publication} tabs={tabs}
           inspect={(id) => navigate('nodes/detail', { id, tab: 'publish', from: location.hash })}
           publish={(nodeIds, title) => setPublish({ title, nodeIds })}
           batch={() => setPublish({ title: '发布全部机器配置', nodeIds: publishable.map((plan) => plan.nodeId) })} />
       ) : (
-        <Panel title="机器清单" flush>
+        <Panel flush>
           <FilterBar className="panel-toolbar" reset={statusFilter !== 'all' || search || scope !== 'active'
             ? () => setParams({ status: undefined, q: undefined, scope: undefined }) : undefined}>
             {scope === 'active' && (
-              <div className="filter-pills" role="group" aria-label="状态筛选">
-                {(
-                  [
-                    ['all', `全部 ${counts.all}`],
-                    ['online', `在线 ${counts.online}`],
-                    ['offline', `离线 ${counts.offline}`],
-                    ['pending', `待接入 ${counts.pending}`],
-                    ['waiting', `待生效 ${counts.waiting}`],
-                    ['error', `失败 ${counts.error}`],
-                  ] as const
-                ).map(([k, label]) => (
-                  <button
-                    key={k}
-                    type="button"
-                    className={'pill' + (statusFilter === k ? ' active' : '') + (k === 'error' && counts.error > 0 ? ' warn' : '')}
-                    onClick={() => setParams({ status: k })}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+              <FilterPills label="状态筛选" value={statusFilter} onChange={(status) => setParams({ status })} items={[
+                ['all', `全部 ${counts.all}`], ['online', `在线 ${counts.online}`], ['offline', `离线 ${counts.offline}`],
+                ['pending', `待接入 ${counts.pending}`], ['waiting', `待生效 ${counts.waiting}`],
+                ['error', `失败 ${counts.error}`, { danger: counts.error > 0 }],
+              ]} />
             )}
             <div className="actions push-right">
               <select
@@ -203,15 +179,13 @@ export default function Nodes() {
               />
             </div>
           </FilterBar>
-            {chosen.length > 0 && scope === 'active' && <div className="panel-toolbar" role="group" aria-label="批量机器操作">
-              <span>已选 {chosen.length} 台机器</span>
+            <FloatingBulkBar count={scope === 'active' ? chosen.length : 0} clear={() => setSelected([])}>
               <Button disabled={!chosenPublish.length} onClick={() => setPublish({
                 title: '发布所选机器配置', nodeIds: chosenPublish.map((plan) => plan.nodeId),
               })}>批量发布</Button>
               <Button disabled={!chosenUpgrade.length} onClick={() => setBulkUpgrade('selected')}>批量升级</Button>
               <Button status="danger" disabled={!canDetach} onClick={() => setBatchDetach(true)}>批量解除管理</Button>
-              <LinkButton onClick={() => setSelected([])}>取消选择</LinkButton>
-            </div>}
+            </FloatingBulkBar>
             <Grid
               rows={nodes}
               loading={loading}

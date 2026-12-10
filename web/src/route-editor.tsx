@@ -248,7 +248,7 @@ export function RouteEditor({
           )}
         </>
       )}
-      {remove && <LinkButton onClick={remove}>移除此路由</LinkButton>}
+      {remove && <LinkButton danger onClick={remove}>移除此路由</LinkButton>}
     </div>
   )
 }

@@ -30,16 +30,21 @@ function PolicyEditor({ initial, close, reload }: {
 }) {
   const [policy, setPolicy] = useState(initial)
   const [bulk, setBulk] = useState('')
+  const changed = !!bulk.trim() || JSON.stringify(policy) !== JSON.stringify(initial)
   const command = policy.mode === 'allow_only' ? 'allow' : 'deny'
   const preview = [...policy.entries.filter((entry) => entry.cidr.trim()).map((entry) =>
     command + ' ' + entry.cidr.trim() + ';'), (command === 'allow' ? 'deny' : 'allow') + ' all;'].join('\n')
-  return <FormDialog drawer title={initial.id ? '编辑访问策略' : '新建访问策略'} close={close} ok="保存策略草稿"
-    submit={async () => {
-      await request('/access-policies' + (policy.id ? '/' + ident(policy.id) : ''), policy.id ? 'PUT' : 'POST', policy)
-      Message.success('已保存，发布关联机器后生效')
-      reload()
-      close()
-    }}>
+  async function save(publish: boolean) {
+    await request('/access-policies' + (policy.id ? '/' + ident(policy.id) : ''), policy.id ? 'PUT' : 'POST', policy)
+    Message.success('已保存，发布关联机器后生效')
+    reload()
+    close()
+    if (publish) location.hash = '#nodes?tab=publish&publishCenter=1'
+  }
+  return <FormDialog embedded title={initial.id ? '编辑访问策略' : '新建访问策略'} close={close}
+    changed={changed} reset={() => { setPolicy(initial); setBulk('') }}
+    ok={initial.id ? '保存并立即发布' : '保存草稿'} submit={() => save(!!initial.id)}
+    secondaryOK="保存草稿" secondarySubmit={initial.id ? () => save(false) : undefined}>
     <div className="form-grid">
       <Field label="策略名称">
         <input required value={policy.name} onChange={(e) => setPolicy({ ...policy, name: e.target.value })} />
@@ -65,7 +70,7 @@ function PolicyEditor({ initial, close, reload }: {
           setPolicy({ ...policy, entries })
         }} />
       </Field>
-      <LinkButton onClick={() => setPolicy({ ...policy, entries: policy.entries.filter((_, j) => i !== j) })}>删除</LinkButton>
+      <LinkButton danger onClick={() => setPolicy({ ...policy, entries: policy.entries.filter((_, j) => i !== j) })}>删除</LinkButton>
     </div>)}
     <div className="actions"><Button onClick={() => setPolicy({ ...policy, entries: [...policy.entries, { cidr: '' }] })}>添加一条</Button></div>
     <Field label="批量粘贴 IP / CIDR" hint="每行一个地址，# 后面可以填写备注">
@@ -91,6 +96,9 @@ export default function AccessPolicies({ policies, services, reload, loading }: 
 }) {
   const [editing, setEdit] = useState<AccessPolicy>()
   const [deleting, setDelete] = useState<AccessPolicy>()
+  if (editing) return <Panel title={editing.id ? '编辑访问策略' : '新建访问策略'}>
+    <PolicyEditor initial={editing} close={() => setEdit(undefined)} reload={reload} />
+  </Panel>
   return <>
     <Panel title="访问策略组" flush tools={
       <Button type="primary" onClick={() => setEdit({ id: '', name: '', mode: 'allow_only', entries: [] })}>新建策略组</Button>
@@ -102,12 +110,11 @@ export default function AccessPolicies({ policies, services, reload, loading }: 
         { title: '引用服务', cell: (item) => <a href={'#services?tab=sites&policy=' + ident(item.id)} className="link-button">
           {services.filter((site) => referencesPolicy(site, item.id)).length} 个服务</a> },
         { title: '操作', cell: (item) => <div className="actions">
-          <LinkButton onClick={() => setEdit(item)}>编辑</LinkButton><LinkButton onClick={() => setDelete(item)}>删除</LinkButton>
+          <LinkButton onClick={() => setEdit(item)}>编辑</LinkButton><LinkButton danger onClick={() => setDelete(item)}>删除</LinkButton>
         </div> },
       ]} />
     </Panel>
-    {editing && <PolicyEditor initial={editing} reload={reload} close={() => setEdit(undefined)} />}
-    {deleting && <FormDialog title={'删除策略组 ' + deleting.name} close={() => setDelete(undefined)} ok="删除"
+    {deleting && <FormDialog danger title={'删除策略组 ' + deleting.name} close={() => setDelete(undefined)} ok="删除"
       submit={async () => {
         await request('/access-policies/' + ident(deleting.id), 'DELETE')
         reload()

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Button, Modal, Select } from '@arco-design/web-react'
 import { IconPlus, IconTag } from '@arco-design/web-react/icon'
 import { ident, request, useResource } from './api'
-import { ErrorBox, Field, FormDialog, LinkButton } from './ui'
+import { ErrorBox, Field, FilterPill, FormDialog, LinkButton } from './ui'
 import './tags.css'
 
 export type TagKind = 'site' | 'upstream'
@@ -56,11 +56,10 @@ export function TagFilter({ catalog, value, onChange }: { catalog: TagControls; 
   if (selected && !visible.includes(selected)) visible[visible.length - 1] = selected
   return <div className="tag-filters" role="group" aria-label="标签筛选">
     <IconTag aria-hidden="true" className="tag-filter-icon" />
-    <button type="button" className="tag-filter" aria-pressed={!value} onClick={() => onChange('')}>全部标签</button>
-    {visible.map((tag) => <button key={tag.id} type="button" className={`tag-filter tag-${tag.color}`}
-      aria-pressed={value === tag.id} onClick={() => onChange(value === tag.id ? '' : tag.id)}>
-      <span>{tag.name}</span><small>{catalog.counts.get(tag.id) || 0}</small>
-    </button>)}
+    <FilterPill active={!value} onClick={() => onChange('')}>全部标签</FilterPill>
+    {visible.map((tag) => <FilterPill key={tag.id} active={value === tag.id} onClick={() => onChange(value === tag.id ? '' : tag.id)}>
+      <span className={'tag-filter-name tag-' + tag.color}>{tag.name}</span><small>{catalog.counts.get(tag.id) || 0}</small>
+    </FilterPill>)}
     {sorted.length > 5 && <Select aria-label="搜索全部标签" showSearch placeholder="搜索全部标签" value={value || undefined}
       allowClear options={catalog.tags.map((tag) => ({ value: tag.id, label: tag.name }))}
       onChange={(id) => onChange(id || '')} className="tag-filter-select" />}
@@ -128,7 +127,7 @@ function TagManager({ catalog, removed }: { catalog: TagControls; removed: (id: 
   const visible = catalog.tags.filter((tag) => tag.name.toLowerCase().includes(search.trim().toLowerCase()))
   const usage = (tag: Tag, kind: TagKind) => Object.values(catalog.data?.assignments[kind] || {}).filter((ids) => ids.includes(tag.id)).length
   return <>
-    <Modal visible={!editing && !deleting} title="管理标签" onCancel={() => catalog.setManaging(false)} footer={null}
+    <Modal visible={!editing && !deleting} title="管理标签" maskClosable={false} onCancel={() => catalog.setManaging(false)} footer={null}
       style={{ width: 540, maxWidth: 'calc(100vw - 24px)' }}>
       <div className="tag-manager-tools">
         <input type="search" aria-label="搜索标签" placeholder="搜索标签" value={search} onChange={(e) => setSearch(e.target.value)} />

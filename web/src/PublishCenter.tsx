@@ -1,28 +1,39 @@
 import { useEffect, useState } from 'react'
+import type { ReactNode } from 'react'
 import { Button } from '@arco-design/web-react'
 import { ident, request, useResource } from './api'
 import type { NodeRow } from './models'
 import { NodeStatus, rev } from './node-ui'
-import { DiffView, ErrorBox, Grid, LinkButton, Panel, Refresh, Sheet, TaskProgress } from './ui'
+import { DiffView, ErrorBox, FloatingBulkBar, Grid, Heading, LinkButton, Panel, Refresh, Sheet, StickyHeader, TaskProgress } from './ui'
 import { canPublish, PublicationChanges, PublicationState, publicationAction, PublishDialog, usePublication } from './Publishing'
 
-export default function PublishCenter({ nodes, publication, inspect, publish, batch }: {
+export default function PublishCenter({ nodes, publication, inspect, publish, batch, tabs }: {
   nodes: NodeRow[]
   publication: ReturnType<typeof usePublication>
   inspect: (id: string) => void
   publish: (ids: string[], title: string) => void
   batch: () => void
+  tabs: ReactNode
 }) {
+  const [selected, setSelected] = useState<string[]>([])
   const { data, error, loading, reload } = publication
   const plans = data || []
-  const count = error ? 0 : plans.filter(canPublish).length
-  return <Panel title="配置发布" flush tools={<>
-    <Refresh click={reload} loading={loading} />
-    {count > 0 && <Button type="primary" size="small" onClick={batch}>批量发布（{count}）</Button>}
-  </>}>
+  const publishable = error ? [] : plans.filter(canPublish)
+  const checked = publishable.filter((plan) => selected.includes(plan.nodeId)).map((plan) => plan.nodeId)
+  return <section className="publish-overview">
+    <StickyHeader>
+      <Heading title="配置发布">
+        <Refresh click={reload} loading={loading} />
+        {publishable.length > 0 && <Button type="primary" onClick={batch}>发布全部变更（{publishable.length}）</Button>}
+      </Heading>
+      {tabs}
+    </StickyHeader>
+    <Panel flush>
     <ErrorBox error={error} updatedAt={publication.updatedAt} retry={reload} />
     <div className="panel-toolbar"><span className="hint">按机器处理配置。草稿有变更时生成新的目标版本，机器随后校验并回报生效状态。</span></div>
-    <Grid rows={plans} loading={loading} rowKey={(plan) => plan.nodeId} empty="尚无机器发布状态" columns={[
+    <Grid rows={plans} loading={loading} rowKey={(plan) => plan.nodeId} empty="尚无机器发布状态"
+      rowSelection={publishable.length ? { selectedRowKeys: checked, onChange: (keys) => setSelected(keys.map(String)),
+        checkboxProps: (plan) => ({ disabled: !canPublish(plan), 'aria-label': '选择 ' + plan.nodeName }) } : undefined} columns={[
       { title: '机器', cell: (plan) => {
         const node = nodes.find((item) => item.id === plan.nodeId)
         return <>
@@ -37,7 +48,11 @@ export default function PublishCenter({ nodes, publication, inspect, publish, ba
         {!error && canPublish(plan) && <Button size="mini" onClick={() => publish([plan.nodeId], plan.nodeName + ' · 机器配置')}>{publicationAction(plan)}</Button>}
       </div> },
     ]} />
-  </Panel>
+    </Panel>
+    <FloatingBulkBar count={checked.length} clear={() => setSelected([])}>
+      <Button onClick={() => publish(checked, '发布所选机器配置')}>批量发布</Button>
+    </FloatingBulkBar>
+  </section>
 }
 
 function PublicationDiff({ node, token }: { node: string; token?: string }) {
@@ -80,12 +95,12 @@ export function GlobalPublishCenter({ close, updated }: { close: () => void; upd
   }
   return <Sheet title="待发布变更中心" close={close}>
     <div className="stack">
-      <div className="actions">
+      <StickyHeader><div className="actions publish-drawer-actions">
         <a className="link-button" href="#nodes?tab=publish">打开配置发布</a>
         <Refresh click={check} loading={publication.loading} />
         {ids.length > 0 && <Button type="primary" disabled={!!publication.error}
           onClick={() => setConfirm({ title: '发布全部机器配置', ids })}>全部发布（{ids.length}）</Button>}
-      </div>
+      </div></StickyHeader>
       <ErrorBox error={publication.error} updatedAt={publication.updatedAt} retry={check} />
       {!changed.length && !publication.error && <p className="hint">{publication.loading ? '正在核对机器配置…' : '全部已同步'}</p>}
       {changed.map((plan) => <Panel key={plan.nodeId} title={plan.nodeName} tools={<PublicationState plan={plan} />}>

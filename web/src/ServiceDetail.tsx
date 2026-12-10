@@ -16,7 +16,7 @@ import { ServiceIPAccess } from './service-ip-access'
 import { ServiceOverview } from './ServiceOverview'
 import ServiceWorkspace from './ServiceWorkspace'
 import SiteForm from './SiteForm'
-import { Chip, DomainActions, ErrorBox, Field, FormDialog, Grid, Panel, RowMenu, Segments, TaskProgress } from './ui'
+import { Chip, DomainActions, ErrorBox, Field, FormDialog, Grid, Panel, RowMenu, PageTabs, TaskProgress } from './ui'
 import { routeURL, useHashRoute } from './router'
 import './service-traffic.css'
 
@@ -32,7 +32,7 @@ export default function ServiceDetail({ site, nodes, allNodes = nodes, groups, c
   const { params, setParams, navigate } = useHashRoute()
   const key = params.get('tab')
   const tab: WorkspaceTab = key === 'routing' || key === 'security' || key === 'logs' || key === 'deploy' ? key : 'overview'
-  const open = (tab: WorkspaceTab) => setParams({ tab })
+  const open = (tab: WorkspaceTab) => setParams({ tab, edit: undefined })
   const edit = params.get('edit') === '1'
   const [issue, setIssue] = useState(params.get('certificateAction') === 'issue')
   const [access, setAccess] = useState(params.get('serviceAction') === 'access')
@@ -106,10 +106,19 @@ export default function ServiceDetail({ site, nodes, allNodes = nodes, groups, c
     else if (attached && canReissue(attached)) setRenewId(attached.id)
     else setIssue(true)
   }
+  const editorForm = editor.data?.id === site.id && <SiteForm key={clone ? 'clone' : site.id} embedded={edit && !clone} initial={clone
+    ? { ...editor.data, id: '', name: editor.data.name + ' 副本', domains: [], nodeIds: [], enabled: false, defaultHttp: false, defaultHttps: false }
+    : editor.data} nodes={allNodes} upstreams={groups} certs={certificates} policies={policies}
+    close={clone ? () => setClone(false) : closeEditor} saved={(record, mode) => {
+      refresh()
+      if (clone) { setClone(false); navigate('services/detail', { id: record.id, from: location.hash }); return }
+      closeEditor()
+      setDraftSaved(mode !== 'details')
+      if (mode === 'review') {
+        publish(record, [...new Set([...(site.nodeIds || []), ...(record.nodeIds || []), ...(observed || []).map((row) => row.nodeId)])])
+      }
+    }} />
   const content = <>
-    <div className="tabs-line"><Segments tabs value={tab} onChange={open} items={[
-      ['overview', '概览与流量'], ['routing', '域名与路由'], ['security', '证书与安全'], ['logs', '访问日志'], ['deploy', '发布与历史'],
-    ]} /></div>
     {tab === 'overview' && <ServiceOverview site={site} nodes={nodes} />}
     {tab === 'routing' && <>
       <Panel title="绑定域名" tools={<Button onClick={() => { setNewDomain(''); setAdding(true) }}>快速添加域名</Button>} flush>
@@ -158,12 +167,16 @@ export default function ServiceDetail({ site, nodes, allNodes = nodes, groups, c
   </>
   return <>
     <DetailLayout title={site.name} section="代理服务" description={site.domains.join(' · ')}
-      from={params.get('from')} fallback="#services" actions={<>
+      from={params.get('from')} fallback="#services" tabs={<PageTabs<WorkspaceTab | 'edit'> label="服务详情" value={edit ? 'edit' : tab}
+        onChange={(next) => { if (next !== 'edit') open(next) }} items={[
+        ['overview', '概览与流量'], ['routing', '域名与路由'], ['security', '证书与安全'], ['logs', '访问日志'], ['deploy', '发布与历史'],
+        ...(edit ? [['edit', '编辑配置']] as const : []),
+      ]} />} actions={<>
         <Switch aria-label="启用服务" checked={site.enabled} onChange={setEnabled} />
         <Chip tone={site.enabled ? 'good' : 'neutral'}>{site.enabled ? '已启用' : '已停用'}</Chip>
-        <Button onClick={openEditor}>编辑配置</Button>
+        {!edit && <Button onClick={openEditor}>编辑配置</Button>}
         {sending ? <span className="actions" role="status"><Spin size={14} /> 发布中</span>
-          : !!publishable.length && <Button type="primary" onClick={() => publishNodes()}>发布配置 · {publishable.length} 台</Button>}
+          : !edit && !!publishable.length && <Button type="primary" onClick={() => publishNodes()}>发布配置 · {publishable.length} 台</Button>}
         <RowMenu items={[
           { label: '克隆服务', run: () => setClone(true) },
           { label: '下线或删除…', danger: true, run: () => open('deploy') },
@@ -185,22 +198,12 @@ export default function ServiceDetail({ site, nodes, allNodes = nodes, groups, c
             retry={item.state === 'pending' && !checking ? () => { deployment.reload(); setChecking(true) } : undefined} />
         </Panel>)}
       </div>}
-      {content}
+      {edit && !clone ? <><ErrorBox error={editor.error} retry={editor.reload} />
+        {editorForm || (editor.loading && <p className="hint">正在读取服务配置…</p>)}
+      </> : content}
     </DetailLayout>
-    {(edit || clone) && <ErrorBox error={editor.error} />}
-    {(edit || clone) && editor.data?.id === site.id && <SiteForm initial={clone
-      ? { ...editor.data, id: '', name: editor.data.name + ' 副本', domains: [], nodeIds: [], enabled: false, defaultHttp: false, defaultHttps: false }
-      : editor.data} nodes={allNodes} upstreams={groups} certs={certificates} policies={policies}
-      close={clone ? () => setClone(false) : closeEditor} saved={(record, mode) => {
-        refresh()
-        if (clone) { setClone(false); navigate('services/detail', { id: record.id, from: location.hash }); return }
-        closeEditor()
-        setDraftSaved(mode !== 'details')
-        if (mode === 'review') {
-          publish(record, [...new Set([...(site.nodeIds || []), ...(record.nodeIds || []), ...(observed || []).map((row) => row.nodeId)])])
-        }
-      }} />}
-    {enabled !== undefined && <FormDialog title={(enabled ? '启用 ' : '停用 ') + site.name} ok="确认并下发" close={() => setEnabled(undefined)}
+    {clone && <><ErrorBox error={editor.error} />{editorForm}</>}
+    {enabled !== undefined && <FormDialog danger={!enabled} title={(enabled ? '启用 ' : '停用 ') + site.name} ok="确认并下发" close={() => setEnabled(undefined)}
       submit={async () => {
         if (enabled) {
           const current = await request<Site>('/services/' + ident(site.id))

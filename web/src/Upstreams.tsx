@@ -6,7 +6,7 @@ import { blankUpstream } from './models'
 import type { Backend, NodeRow, Site, Upstream } from './models'
 import UpstreamForm, { algorithms, backendsFor, scopeLabel, usable } from './upstream-editor'
 import { bindingNodes } from './node-ui'
-import { Chip, ErrorBox, FilterBar, FormDialog, Grid, Heading, LinkButton, Panel, Refresh } from './ui'
+import { Chip, ErrorBox, FilterBar, FloatingBulkBar, FormDialog, Grid, Heading, LinkButton, Panel, Refresh } from './ui'
 import { TagChips, TagDialogs, TagFilter, useTagCatalog } from './Tags'
 
 function BackendSummary({ rows }: { rows: Backend[] }) {
@@ -153,17 +153,12 @@ export default function Upstreams({ embedded = false, saved }: { embedded?: bool
             <small className="hint">
               {filtersActive ? `匹配 ${rows.length} / ${upstreams.length} 组` : `共 ${upstreams.length} 组`}
             </small>
-            <Button
-              status="danger"
-              icon={<IconDelete />}
-              disabled={!checked.length || checked.length > 100}
-              onClick={() => setDeletion(checked)}
-            >
-              {checked.length ? `删除所选（${checked.length}）` : '删除所选'}
-            </Button>
-            {checked.length > 100 && <small className="hint">单次最多删除 100 组</small>}
           </div>
         </FilterBar>
+        <FloatingBulkBar count={checked.length} clear={() => setSelected([])}>
+          <Button status="danger" icon={<IconDelete />} disabled={checked.length > 100} onClick={() => setDeletion(checked)}>批量删除</Button>
+          {checked.length > 100 && <span>单次最多删除 100 组</span>}
+        </FloatingBulkBar>
         <TagFilter catalog={tags} value={tag} onChange={filterTag} />
         <Grid
           rows={rows}
@@ -243,7 +238,7 @@ export default function Upstreams({ embedded = false, saved }: { embedded?: bool
                 <div className="actions">
                   <LinkButton onClick={() => setEditor(group)}>配置</LinkButton>
                   <LinkButton onClick={() => tags.setTarget(group)}>设置标签</LinkButton>
-                  {!refs.has(group.id) && <LinkButton onClick={() => setDeletion([group])}>删除</LinkButton>}
+                  {!refs.has(group.id) && <LinkButton danger onClick={() => setDeletion([group])}>删除</LinkButton>}
                 </div>
               ),
             },
@@ -260,6 +255,7 @@ export default function Upstreams({ embedded = false, saved }: { embedded?: bool
           title="删除上游组"
           close={() => setDeletion([])}
           ok="确认删除"
+          danger
           submit={async () => {
             await request('/upstreams/batch-delete', 'POST', { ids: deletion.map((group) => group.id) })
             Message.success(`已删除 ${deletion.length} 个上游组`)

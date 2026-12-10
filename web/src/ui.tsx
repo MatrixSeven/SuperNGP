@@ -1,8 +1,8 @@
-import { Alert, Button, Drawer, Dropdown, Empty, Menu, Message, Modal, Skeleton, Table } from '@arco-design/web-react'
+import { Alert, Button, Drawer, Dropdown, Empty, Menu, Modal, Skeleton, Table } from '@arco-design/web-react'
 import type { TableProps } from '@arco-design/web-react'
-import { IconCopy, IconLaunch, IconMore, IconRefresh } from '@arco-design/web-react/icon'
-import { cloneElement, isValidElement, useEffect, useId, useRef, useState } from 'react'
-import type { FormEvent, ReactNode } from 'react'
+import { IconCheck, IconCopy, IconLaunch, IconMore, IconRefresh } from '@arco-design/web-react/icon'
+import { cloneElement, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import type { ComponentProps, FormEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { message, time } from './api'
 
 export function ErrorBox({ error, updatedAt, retry }: { error?: string; updatedAt?: number; retry?: () => void }) {
@@ -46,8 +46,8 @@ export function Panel({
     <section className="panel">
       {(title || tools) && (
         <header className="panel-head">
-          <h2>{title}</h2>
-          <div className="actions">{tools}</div>
+          {title && <h2>{title}</h2>}
+          {tools && <div className="actions">{tools}</div>}
         </header>
       )}
       <div className={flush ? '' : 'panel-body'}>{children}</div>
@@ -61,43 +61,101 @@ export function Refresh({ click, loading }: { click: () => void; loading?: boole
     </Button>
   )
 }
-export function Segments<T extends string>({
-  value,
-  items,
-  onChange,
-  tabs = false,
-}: {
+type ChoiceProps<T extends string> = {
   value: T
-  items: readonly (readonly [T, string])[]
+  items: readonly (readonly [T, ReactNode, { icon?: ReactNode; count?: number; danger?: boolean }?])[]
   onChange: (key: T) => void
-  tabs?: boolean
+}
+
+export function PageTabs<T extends string>({ value, items, onChange, label }: ChoiceProps<T> & { label: string }) {
+  const list = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const scroller = list.current
+    const active = scroller?.querySelector('[aria-selected="true"]')
+    if (!scroller || !active || scroller.scrollWidth <= scroller.clientWidth) return
+    const visible = scroller.getBoundingClientRect()
+    const bounds = active.getBoundingClientRect()
+    const left = bounds.left < visible.left ? bounds.left - visible.left : Math.max(0, bounds.right - visible.right)
+    if (left) scroller.scrollBy({ left, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
+  }, [value])
+  return <div className="page-tabs" aria-label={label} role="tablist" ref={list}>
+    {items.map(([key, text, meta], index) => <button key={key} type="button" role="tab"
+      aria-selected={key === value} tabIndex={key === value ? 0 : -1} onClick={() => onChange(key)}
+      onKeyDown={(event) => {
+        const last = items.length - 1
+        const next = event.key === 'ArrowLeft' ? (index || items.length) - 1
+          : event.key === 'ArrowRight' ? (index + 1) % items.length : event.key === 'Home' ? 0 : event.key === 'End' ? last : -1
+        if (next < 0) return
+        event.preventDefault()
+        onChange(items[next][0])
+        list.current?.querySelectorAll('button')[next]?.focus({ preventScroll: true })
+      }}>
+      <span className="page-tab-label">{meta?.icon}{text}{meta?.count !== undefined &&
+        <span className={'page-tab-count' + (meta.danger ? ' bad' : '')}>{meta.count}</span>}</span>
+    </button>)}
+  </div>
+}
+
+export function Segments<T extends string>({ value, items, onChange }: ChoiceProps<T>) {
+  return <div className="segments">{items.map(([key, text]) => <button key={key} type="button"
+    aria-pressed={key === value} className={key === value ? 'selected' : ''} onClick={() => onChange(key)}>{text}</button>)}</div>
+}
+
+export function FilterPill({ active, danger, children, onClick }: {
+  active: boolean; danger?: boolean; children: ReactNode; onClick: () => void
 }) {
-  return (
-    <div className="segments" role={tabs ? 'tablist' : undefined}>
-      {items.map(([key, text], index) => (
-        <button
-          key={key}
-          type="button"
-          role={tabs ? 'tab' : undefined}
-          aria-selected={tabs ? key === value : undefined}
-          aria-pressed={tabs ? undefined : key === value}
-          tabIndex={tabs && key !== value ? -1 : undefined}
-          className={key === value ? 'selected' : ''}
-          onClick={() => onChange(key)}
-          onKeyDown={tabs ? (event) => {
-            const offset = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0
-            if (!offset) return
-            event.preventDefault()
-            const next = (index + offset + items.length) % items.length
-            onChange(items[next][0])
-            event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus()
-          } : undefined}
-        >
-          {text}
-        </button>
-      ))}
-    </div>
-  )
+  return <button type="button" className={'filter-pill' + (danger ? ' bad' : '')} aria-pressed={active} onClick={onClick}>{children}</button>
+}
+
+export function FilterPills<T extends string>({ value, items, onChange, label }: ChoiceProps<T> & { label: string }) {
+  return <div className="filter-pills" role="group" aria-label={label}>
+    {items.map(([key, text, meta]) => <FilterPill key={key} active={value === key} danger={meta?.danger}
+      onClick={() => onChange(key)}>{text}</FilterPill>)}
+  </div>
+}
+
+export function SideNavList<T extends string>({ value, items, onChange, label }: ChoiceProps<T> & { label: string }) {
+  return <nav className="side-nav-list" aria-label={label}>{items.map(([key, text]) => <button key={key} type="button"
+    aria-current={value === key ? 'page' : undefined} onClick={() => onChange(key)}>{text}</button>)}</nav>
+}
+
+export function StickyHeader({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const header = ref.current
+    const section = header?.parentElement
+    if (!header || !section) return
+    const measure = () => section.style.setProperty('--sticky-header-height', header.offsetHeight + 'px')
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(header)
+    return () => { observer.disconnect(); section.style.removeProperty('--sticky-header-height') }
+  }, [])
+  return <div className="sticky-detail-header" ref={ref}>{children}</div>
+}
+
+export function StickyFormFooter({ dirty, children }: { dirty: boolean; children: ReactNode }) {
+  return <div className="sticky-form-footer">
+    <span className="form-dirty" role="status">{dirty && '有未保存的修改'}</span>
+    {children}
+  </div>
+}
+
+export function FloatingBulkBar({ count, clear, children }: { count: number; clear: () => void; children: ReactNode }) {
+  if (!count) return null
+  return <div className="floating-bulk-bar" role="group" aria-label="批量操作">
+    <strong role="status">已选择 {count} 项</strong>
+    <div className="actions">{children}<Button onClick={clear}>取消选择</Button></div>
+  </div>
+}
+
+export function Collapsible({ title, summary, children, className = '', ...props }: Omit<ComponentProps<'details'>, 'title'> & {
+  title: ReactNode; summary?: ReactNode
+}) {
+  return <details className={'collapsible-card ' + className} {...props}>
+    <summary><span>{title}</span>{summary && <small>{summary}</small>}</summary>
+    {children}
+  </details>
 }
 
 export function FilterBar({ children, reset, className = '' }: {
@@ -148,7 +206,7 @@ export function RowMenu({ items, triggerLabel }: {
       </Menu.Item>
     ))}
   </Menu>}>
-    <Button type="text" size="mini" icon={triggerLabel ? undefined : <IconMore />} aria-label={triggerLabel ? '更多机器' : '更多操作'}>{triggerLabel}</Button>
+    <Button className="row-menu-trigger" size="mini" icon={triggerLabel ? undefined : <IconMore />} aria-label={triggerLabel ? '更多机器' : '更多操作'}>{triggerLabel}</Button>
   </Dropdown>
 }
 
@@ -233,14 +291,7 @@ export function DomainActions({ domain, href, detailHref, suffix }: {
     <span className="domain-actions">
       {detailHref ? <a className="link-button domain-report-link" href={detailHref}>{domain}</a> : <span>{domain}</span>}
       {suffix}
-      <button type="button" className="domain-action-icon" title="复制域名" aria-label="复制域名" onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(domain)
-          Message.success('已复制域名')
-        } catch (error) {
-          Message.error(message(error))
-        }
-      }}><IconCopy /></button>
+      <Copy value={domain} iconOnly label="复制域名" />
       {href && <a className="domain-action-icon" href={href} target="_blank" rel="noopener noreferrer" aria-label="在新标签页访问" title="在新标签页访问"><IconLaunch /></a>}
     </span>
   )
@@ -278,6 +329,7 @@ export function FormDialog({
   reset,
   secondarySubmit,
   secondaryOK = '仅保存草稿',
+  changed,
 }: {
   title: string
   close: () => void
@@ -292,19 +344,28 @@ export function FormDialog({
   reset?: () => void
   secondarySubmit?: () => Promise<void>
   secondaryOK?: string
+  changed?: boolean
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [edited, setEdited] = useState(false)
   const dirty = useRef(false)
+  const unsaved = changed ?? edited
+  dirty.current = unsaved
+  const clearDirty = () => { dirty.current = false; setEdited(false) }
   const closing = useRef<() => void>()
+  const formRef = useRef<HTMLFormElement>(null)
   const id = useId()
+  useLayoutEffect(() => {
+    if (embedded) formRef.current?.scrollIntoView({ block: 'start' })
+  }, [embedded])
   async function save(action: () => Promise<void>) {
     if (busy || disabled) return
     setBusy(true)
     setError('')
     try {
       await action()
-      dirty.current = false
+      clearDirty()
     } catch (e) {
       setError(message(e))
     } finally {
@@ -322,22 +383,38 @@ export function FormDialog({
       title: '放弃更改？',
       content: '当前表单有未保存的更改。',
       okText: '放弃更改',
+      okButtonProps: { status: 'danger' },
       cancelText: '继续编辑',
-      onOk: () => { dirty.current = false; close() },
+      onOk: () => { clearDirty(); close() },
     })
   }
   closing.current = onCancel
   useEffect(() => {
     const openingHash = location.hash
+    const allowLeave = () => {
+      if (!dirty.current) return true
+      if (!window.confirm('当前表单有未保存的更改。放弃更改？')) return false
+      dirty.current = false
+      return true
+    }
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
       if (dirty.current) event.preventDefault()
     }
     const onNavigate = (event: MouseEvent) => {
-      const link = (event.target as HTMLElement).closest<HTMLAnchorElement>('a[href^="#"]')
-      if (!dirty.current || !link || link.hash === location.hash || link.target === '_blank' ||
+      const target = event.target as HTMLElement
+      const link = target.closest<HTMLAnchorElement>('a[href^="#"]')
+      const tab = embedded && target.closest('.page-tabs [aria-selected="false"], .side-nav-list button:not([aria-current])')
+      if ((!tab && (!link || link.hash === location.hash || link.target === '_blank')) ||
         event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-      if (!window.confirm('当前表单有未保存的更改。放弃更改？')) event.preventDefault()
-      else dirty.current = false
+      if (!allowLeave()) {
+        event.preventDefault()
+        if (tab) event.stopPropagation()
+      }
+    }
+    const onTabKey = (event: KeyboardEvent) => {
+      if (!embedded || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key) ||
+        !(event.target as HTMLElement).closest('.page-tabs button')) return
+      if (!allowLeave()) { event.preventDefault(); event.stopPropagation() }
     }
     const onBack = () => {
       if (!dirty.current || location.hash === openingHash) return
@@ -346,14 +423,16 @@ export function FormDialog({
     }
     window.addEventListener('beforeunload', onBeforeUnload)
     document.addEventListener('click', onNavigate, true)
+    document.addEventListener('keydown', onTabKey, true)
     window.addEventListener('popstate', onBack)
     return () => {
       window.removeEventListener('beforeunload', onBeforeUnload)
       document.removeEventListener('click', onNavigate, true)
+      document.removeEventListener('keydown', onTabKey, true)
       window.removeEventListener('popstate', onBack)
     }
-  }, [])
-  const footer = (
+  }, [embedded])
+  const buttons = (
     <div className="actions end">
       {reset && (
         <Button
@@ -362,7 +441,7 @@ export function FormDialog({
           onClick={() => {
             setError('')
             reset()
-            dirty.current = false
+            clearDirty()
           }}
         >
           重置
@@ -380,12 +459,13 @@ export function FormDialog({
     </div>
   )
   const form = (
-    <form id={id} onSubmit={onSubmit} onChange={() => { dirty.current = true }} className="form-stack">
+    <form id={id} ref={formRef} aria-label={title} onSubmit={onSubmit} onChange={() => { if (changed === undefined) setEdited(true) }} className="form-stack">
       <ErrorBox error={error} />
       {children}
     </form>
   )
-  if (embedded) return <section className="embedded-form">{form}<div className="gap-top">{footer}</div></section>
+  const footer = <StickyFormFooter dirty={unsaved}>{buttons}</StickyFormFooter>
+  if (embedded) return <section className="embedded-form">{form}{footer}</section>
   if (drawer)
     return (
       <Drawer
@@ -429,9 +509,12 @@ export function Field({ label, hint, children }: { label: string; hint?: string;
     </div>
   )
 }
-export function Copy({ value }: { value: string }) {
+export function Copy({ value, iconOnly = false, label = '复制' }: { value: string; iconOnly?: boolean; label?: string }) {
   const [manual, setManual] = useState(false)
-  const copy = async (event: Event) => {
+  const [copied, setCopied] = useState(false)
+  const timer = useRef<number>()
+  useEffect(() => () => window.clearTimeout(timer.current), [])
+  const copy = async (event: ReactMouseEvent<HTMLElement> | Event) => {
     const button = event.currentTarget as HTMLElement
     try {
       if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(value)
@@ -443,7 +526,7 @@ export function Copy({ value }: { value: string }) {
         el.readOnly = true
         // A modal keeps focus inside its own DOM. Keep the temporary selection
         // there too, and supply the exact original string to the copy event.
-        const owner = button.closest('.arco-modal') || document.body
+        const owner = button.closest('.arco-modal, .arco-drawer') || document.body
         owner.appendChild(el)
         el.focus({ preventScroll: true })
         el.select()
@@ -463,17 +546,21 @@ export function Copy({ value }: { value: string }) {
           button.focus({ preventScroll: true })
         }
       }
-      Message.success('已复制')
+      setManual(false)
+      setCopied(true)
+      window.clearTimeout(timer.current)
+      timer.current = window.setTimeout(() => setCopied(false), 1500)
     } catch {
       setManual(true)
     }
   }
   return (
     <>
-      <Button size="mini" icon={<IconCopy />} onClick={copy}>
-        复制
-      </Button>
-      {manual && <small>请选中命令后复制</small>}
+      {iconOnly ? <button type="button" className={'domain-action-icon copy-control' + (copied ? ' copied' : '')}
+        title={label} aria-label={label} onClick={copy}>{copied ? <IconCheck /> : <IconCopy />}</button> :
+        <Button size="mini" className={'copy-control' + (copied ? ' copied' : '')}
+          icon={copied ? <IconCheck /> : <IconCopy />} onClick={copy}>{label}</Button>}
+      <span className={manual ? 'hint' : 'visually-hidden'} role="status">{manual ? '请选中文本后复制' : copied ? '已复制' : ''}</span>
     </>
   )
 }
@@ -488,9 +575,9 @@ export function KVCode({ label, value, children }: { label: string; value: strin
     </div>
   )
 }
-export function LinkButton({ children, onClick }: { children: ReactNode; onClick: () => void }) {
+export function LinkButton({ children, onClick, danger = false }: { children: ReactNode; onClick: () => void; danger?: boolean }) {
   return (
-    <button type="button" className="link-button" onClick={onClick}>
+    <button type="button" className={'link-button' + (danger ? ' danger-action' : '')} onClick={onClick}>
       {children}
     </button>
   )

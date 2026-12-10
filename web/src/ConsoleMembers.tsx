@@ -44,7 +44,7 @@ export default function ConsoleMembers() {
       <Field label="成员名称"><input required maxLength={48} placeholder="例如 小林" value={name} onChange={(e) => setName(e.target.value)} /></Field>
       <p className="hint">邀请有效期为 24 小时，可使用一次。加入后即可访问整个控制台。</p>
     </FormDialog>}
-    {created && <Modal visible title="邀请链接已生成" onCancel={() => setCreated(undefined)}
+    {created && <Modal visible title="邀请链接已生成" maskClosable={false} onCancel={() => setCreated(undefined)}
       style={{ width: 540, maxWidth: 'calc(100vw - 24px)' }} footer={<Button onClick={() => setCreated(undefined)}>完成</Button>}>
       <div className="form-stack">
         <Field label="邀请链接"><input readOnly value={created.url} onFocus={(e) => e.target.select()} /></Field>

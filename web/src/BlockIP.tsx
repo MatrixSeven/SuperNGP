@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Button, Input, Message, Radio, Select } from '@arco-design/web-react'
 import { ident, message, request, time, useResource } from './api'
 import type { NodeRow, Site } from './models'
-import { Chip, ErrorBox, Field, FilterBar, FormDialog, Grid, Heading, LinkButton, Panel, Refresh, Segments } from './ui'
+import { Chip, Collapsible, ErrorBox, Field, FilterBar, FilterPills, FloatingBulkBar, FormDialog, Grid, Heading, LinkButton, PageTabs, Panel, Refresh } from './ui'
 
 import { useHashRoute } from './router'
 
@@ -494,25 +494,24 @@ export function Blocklist() {
       <Button type="primary" disabled={!records.data || !!records.error} onClick={() => setEditing({ id: '', cidr: '' })}>添加规则</Button>
     </Heading>
     <ErrorBox error={records.error || targets.error} />
-    <Segments tabs value={tab} items={[['rules', '规则清单'], ['audit', '操作记录']]} onChange={setTab} />
+    <PageTabs label="IP 黑名单" value={tab} items={[['rules', '规则清单'], ['audit', '操作记录']]} onChange={setTab} />
     {tab === 'audit' ? <AuditList /> : <>
     {publishable.length > 0 && !records.error && <div className="attention-line">
       <span>{publishable.length} 台机器有未下发或失败的黑名单变更</span>
       <Button onClick={() => setPublishing(true)}>下发完整名单</Button>
     </div>}
-    <Panel title="黑名单清单" flush tools={<>
-      <span className="hint">{draftCount} 条</span>
-    </>}>
+    <Panel flush>
       <FilterBar className="panel-toolbar" reset={status !== 'all' || scope !== 'all' || query ? () => {
         setParams({ blacklistStatus: undefined, blacklistScope: undefined, blacklistQ: undefined }); setSelected([])
       } : undefined}>
-        <Segments value={status} onChange={(value) => { setStatus(value); setSelected([]) }} items={[
-          ['all', '全部'], ['applied', '已生效'], ['draft', '待下发'], ['removed', '待撤销'], ['failed', '下发失败'], ['expired', '已过期'],
+        <FilterPills label="黑名单规则状态" value={status} onChange={(value) => { setStatus(value); setSelected([]) }} items={[
+          ['all', '全部'], ['applied', '已生效'], ['draft', '待下发'], ['removed', '待撤销'], ['failed', '下发失败', { danger: rules.some((rule) => Object.values(rule.nodes || {}).some((receipt) => receipt.state === 'failed')) }], ['expired', '已过期'],
         ]} />
         <Select aria-label="作用范围" value={scope} onChange={(value) => { setScope(value); setSelected([]) }} options={[
           { value: 'all', label: '全部范围' }, { value: 'global', label: '全局' }, { value: 'domain', label: '按域名' },
         ]} />
         <Input allowClear value={query} onChange={(value) => { setQuery(value); setSelected([]) }} aria-label="搜索黑名单" placeholder="搜索 IP、域名或备注" />
+        <small className="hint">{draftCount} 条</small>
       </FilterBar>
       <Grid rows={matching} rowKey={(item) => item.id} empty={rules.length ? '无匹配规则' : '暂无黑名单规则'} loading={records.loading && !records.data}
         rowSelection={{ selectedRowKeys: selection.map((rule) => rule.id), onChange: (keys) => setSelected(keys.map(String)) }}
@@ -539,21 +538,19 @@ export function Blocklist() {
           { title: '操作', cell: (item) => <div className="actions">
             {item.expired ? <LinkButton onClick={() => setExtending([item])}>延长有效期</LinkButton> : item.deleted ? <LinkButton onClick={() => setRestoring([item])}>恢复</LinkButton> : <>
               <LinkButton onClick={() => setEditing(item)}>编辑</LinkButton>
-              <LinkButton onClick={() => setDeleting([item])}>移除</LinkButton>
+              <LinkButton danger onClick={() => setDeleting([item])}>移除</LinkButton>
             </>}
           </div> },
         ]} />
-      {selection.length > 0 && <div className="actions panel-toolbar">
-        <span>已选 {selection.length} 条</span>
-        {!!publishable.length && <LinkButton onClick={() => setPublishing(true)}>下发</LinkButton>}
-        {!!activeSelection.length && <LinkButton onClick={() => setDeleting(activeSelection)}>移除</LinkButton>}
-        {!!removedSelection.length && <LinkButton onClick={() => setRestoring(removedSelection)}>恢复</LinkButton>}
-        {!!extendSelection.length && <LinkButton onClick={() => setExtending(extendSelection)}>延长 24 小时</LinkButton>}
-        {!!activeSelection.length && <LinkButton onClick={() => setChanging(activeSelection)}>改范围</LinkButton>}
-      </div>}
+      <FloatingBulkBar count={selection.length} clear={() => setSelected([])}>
+        {!!publishable.length && <Button type="primary" onClick={() => setPublishing(true)}>批量下发</Button>}
+        {!!activeSelection.length && <Button status="danger" onClick={() => setDeleting(activeSelection)}>批量移除</Button>}
+        {!!removedSelection.length && <Button onClick={() => setRestoring(removedSelection)}>恢复</Button>}
+        {!!extendSelection.length && <Button onClick={() => setExtending(extendSelection)}>延长 24 小时</Button>}
+        {!!activeSelection.length && <Button onClick={() => setChanging(activeSelection)}>改范围</Button>}
+      </FloatingBulkBar>
     </Panel>
-    <details className="panel">
-      <summary className="panel-toolbar">按机器查看</summary>
+    <Collapsible className="panel" title="按机器查看">
       <Grid rows={summaries} paginate={false} rowKey={(item) => item.node.id} empty="暂无机器"
         loading={records.loading && !records.data || targets.loading} columns={[
         { title: '机器', cell: ({ node }) => node.name },
@@ -561,7 +558,7 @@ export function Blocklist() {
         { title: '生效规则', cell: ({ machine }) => machine.appliedCount },
         { title: '下发状态', cell: ({ machine, node }) => <MachineStatus machine={machine} node={node} /> },
       ]} />
-    </details>
+    </Collapsible>
     </>}
     {editing && <RuleEditor initial={editing} nodes={targets.nodes} sites={targets.sites}
       records={rules} defaultHours={records.data?.settings?.defaultHours ?? 24}

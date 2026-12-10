@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Button, Message } from '@arco-design/web-react'
 import { ident, request } from './api'
-import { ErrorBox, Field, FilterBar, FormDialog, Grid } from './ui'
+import { Collapsible, ErrorBox, Field, FilterBar, FormDialog, Grid } from './ui'
 import { rootDomain } from './domains'
 import type { NodeRow, Site } from './models'
 import { channelNames } from './NotificationChannels'
@@ -95,7 +95,7 @@ export function MonitorForm({ current, copy, channels, sites, groups, close, sav
         </div>
         <ChannelPicker channels={channels} ids={form.channelIds} onChange={(channelIds) => change({ channelIds })} />
       </section>
-      <details className="uptime-advanced"><summary>高级选项</summary>
+      <Collapsible className="uptime-advanced" title="高级选项">
         {web && <>
           <Field label="HTTP 方法"><select value={form.method} onChange={(e) => change({ method: e.target.value })}>
             {['GET', 'HEAD', 'POST'].map((item) => <option key={item} value={item} disabled={item === 'HEAD' && form.type === 'keyword'}>{item}</option>)}
@@ -116,7 +116,7 @@ export function MonitorForm({ current, copy, channels, sites, groups, close, sav
           <option value="">整个服务</option>{bound.domains.map((domain) => <option key={domain} value={domain}>{domain}</option>)}
           {form.domain && !bound.domains.includes(form.domain) && <option value={form.domain}>原域名已解绑</option>}
         </select></Field>}
-      </details>
+      </Collapsible>
     </div>
   </FormDialog>
 }
