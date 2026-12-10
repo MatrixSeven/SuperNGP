@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Button, Spin, Switch } from '@arco-design/web-react'
+import { Button, Message, Spin, Switch } from '@arco-design/web-react'
+import { IconEdit } from '@arco-design/web-react/icon'
 import { ident, request, useResource } from './api'
 import { canReissue, certificateBusy, ReissueCertificate, ServiceCertificate } from './acme-form'
 import CertificateSwitch from './CertificateSwitch'
@@ -15,7 +16,7 @@ import { ServiceIPAccess } from './service-ip-access'
 import { ServiceOverview } from './ServiceOverview'
 import ServiceWorkspace from './ServiceWorkspace'
 import SiteForm from './SiteForm'
-import { Chip, DomainActions, ErrorBox, FormDialog, Grid, Panel, RowMenu, Segments, TaskProgress } from './ui'
+import { Chip, DomainActions, ErrorBox, Field, FormDialog, Grid, Panel, RowMenu, Segments, TaskProgress } from './ui'
 import { routeURL, useHashRoute } from './router'
 import './service-traffic.css'
 
@@ -41,6 +42,7 @@ export default function ServiceDetail({ site, nodes, allNodes = nodes, groups, c
   const [clone, setClone] = useState(false)
   const [enabled, setEnabled] = useState<boolean>()
   const [domain, setDomain] = useState<{ host: string; enabled: boolean }>()
+  const [note, setNote] = useState<{ host: string; text: string }>()
   const [adding, setAdding] = useState(false)
   const [newDomain, setNewDomain] = useState('')
   const [checking, setChecking] = useState(false)
@@ -68,6 +70,10 @@ export default function ServiceDetail({ site, nodes, allNodes = nodes, groups, c
   const publishNodes = (nodeIds = publishable.map((plan) => plan.nodeId)) => publish(site, nodeIds)
   const editor = useResource((signal) => edit || clone ? request<Site>('/services/' + ident(site.id), 'GET', undefined, signal)
     : Promise.resolve(undefined), [site.id, edit, clone])
+  const notesPath = '/services/' + ident(site.id) + '/domain-notes'
+  const loadNotes = tab === 'routing' && site.domains.length > 0
+  const notes = useResource((signal) => loadNotes
+    ? request<Record<string, string>>(notesPath, 'GET', undefined, signal) : Promise.resolve(undefined), [notesPath, loadNotes])
   const blacklist = useResource((signal) => tab === 'security'
     ? request<BlacklistData>('/blacklist', 'GET', undefined, signal) : Promise.resolve(undefined), [tab])
   const matchingRules = blacklist.data?.rules.filter((rule) => !rule.deleted && !rule.expired &&
@@ -107,9 +113,21 @@ export default function ServiceDetail({ site, nodes, allNodes = nodes, groups, c
     {tab === 'overview' && <ServiceOverview site={site} nodes={nodes} />}
     {tab === 'routing' && <>
       <Panel title="绑定域名" tools={<Button onClick={() => { setNewDomain(''); setAdding(true) }}>快速添加域名</Button>} flush>
+        {notes.error && <div className="panel-toolbar">
+          <ErrorBox error={notes.error} />
+          <Button onClick={notes.reload} loading={notes.refreshing}>重试读取备注</Button>
+        </div>}
         <Grid rows={site.domains.map((host) => ({ host }))} rowKey={({ host }) => host} loading={false} empty="尚未绑定域名" columns={[
-          { title: '域名', cell: ({ host }) => <DomainActions domain={host} href={domainURL(site, host)} detailHref={routeURL('domains/detail', { site: site.id, host, from: location.hash })} /> },
-          { title: '启用', cell: ({ host }) => <Switch aria-label={host + ' 入口'} checked={domainEnabled(site, host)} disabled={!site.enabled} onChange={(enabled) => setDomain({ host, enabled })} /> },
+          { title: '域名', width: '38%', cell: ({ host }) => <DomainActions domain={host} href={domainURL(site, host)} detailHref={routeURL('domains/detail', { site: site.id, host, from: location.hash })} /> },
+          { title: '备注', cell: ({ host }) => {
+            const text = notes.data?.[host] || ''
+            return <div className="bound-domain-note">
+              {text && <span title={text}>{text}</span>}
+              <Button type="text" size="mini" icon={<IconEdit />} aria-label={(text ? '编辑 ' : '添加 ') + host + ' 的备注'}
+                disabled={!notes.data} onClick={() => setNote({ host, text })}>{text ? undefined : '添加备注'}</Button>
+            </div>
+          } },
+          { title: '启用', width: 96, cell: ({ host }) => <Switch aria-label={host + ' 入口'} checked={domainEnabled(site, host)} disabled={!site.enabled} onChange={(enabled) => setDomain({ host, enabled })} /> },
         ]} />
       </Panel>
     </>}
@@ -211,6 +229,16 @@ export default function ServiceDetail({ site, nodes, allNodes = nodes, groups, c
       <label>域名<input required autoFocus aria-label="域名" value={newDomain} onChange={(event) => setNewDomain(event.target.value)} /></label>
     </FormDialog>}
     {domain && <DomainStateDialog site={site} domain={domain.host} enabled={domain.enabled} close={() => setDomain(undefined)} saved={refresh} />}
+    {note && <FormDialog title="域名备注" close={() => setNote(undefined)} submit={async () => {
+      await request(notesPath, 'PUT', { domain: note.host, note: note.text })
+      notes.reload()
+      setNote(undefined)
+      Message.success('备注已保存')
+    }}>
+      <p className="hint">{note.host}</p>
+      <Field label="备注" hint="留空可清除备注。"><textarea rows={3} maxLength={240} autoFocus value={note.text}
+        onChange={(event) => setNote({ ...note, text: event.target.value })} /></Field>
+    </FormDialog>}
     {access && <ServiceIPAccess site={site} close={() => setAccess(false)} saved={() => refresh()} />}
     {issue && <ServiceCertificate site={site} nodes={nodes} previous={attached} close={() => setIssue(false)}
       issued={(id) => { setIssue(false); refresh(); inspectCert(id) }} />}

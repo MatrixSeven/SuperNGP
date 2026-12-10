@@ -9,7 +9,7 @@ import OverviewAttention from './OverviewAttention'
 import { routeURL, useHashRoute } from './router'
 import { readReportRange, reportMinutes, reportWindows } from './report-windows'
 import type { ReportRange } from './report-windows'
-import { certificateHealth, freshMetrics } from './service-health'
+import { freshMetrics } from './service-health'
 
 type SortKey = 'requests' | 'qps' | 'errorRate' | 'bytes' | 'latency'
 
@@ -60,15 +60,7 @@ export default function Overview() {
     pending = nodes.length - online.length - offline.length,
     sampled = online.filter((n) => freshMetrics(n))
   const rates = sampled.map((n) => n.requestsPerSecond).filter((v): v is number => v != null)
-  const certById = new Map((inventory.data?.certs || []).map((cert) => [cert.id, cert]))
-  const failedMachines = nodes.filter((node) => node.applyError).length
   const missingPlacement = inventory.data?.sites.filter((site) => site.enabled && !site.nodeIds?.length).length || 0
-  const hasFailed = nodes.some((node) => node.applyError || (node.status === 'offline' &&
-    inventory.data?.sites.some((site) => site.enabled && site.nodeIds?.includes(node.id)))) ||
-    inventory.data?.sites.some((site) => site.enabled && certificateHealth(site, certById.get(site.certificateId || '')).tone === 'bad')
-  const hasWarnings = !!(offline.length || pending || nodes.some((node) => node.desiredRevision !== node.appliedRevision) ||
-    inventory.data?.sites.some((site) => site.enabled &&
-      certificateHealth(site, certById.get(site.certificateId || '')).tone === 'warn'))
 
   const refresh = () => {
     inventory.reload()
@@ -148,14 +140,6 @@ export default function Overview() {
         <Refresh click={refresh} loading={inventory.loading || workerState.loading} />
       </Heading>
       <ErrorBox error={inventory.error || workerState.error || serviceReports.error || reports.error} />
-      <div className={'health-banner overview-health' + (hasFailed ? ' bad' : hasWarnings ? ' warn' : '')}>
-        <span className="health-banner-title"><i className="pulse-dot" />
-          {!inventory.data || !workerState.data ? (inventory.error || workerState.error) ? '无法读取集群状态' : '正在读取集群状态' : hasFailed ? '运行有失败' : hasWarnings ? '运行需要关注' : '集群运行正常'}
-        </span>
-        {!!failedMachines && <a href="#nodes?status=error">{failedMachines} 台发布失败</a>}
-        {!!offline.length && <a href="#nodes?status=offline">{offline.length} 台机器离线</a>}
-        {!!pending && <a href="#nodes?status=pending">{pending} 台机器待接入</a>}
-      </div>
 
       {missingPlacement > 0 && <p className="hint"><a href="#services">{missingPlacement} 个服务待分配机器</a></p>}
 

@@ -66,6 +66,8 @@ func (s *Server) configRoutes() {
 	s.route("GET /api/services/{id}/certificate-options", true, s.serviceCertificateOptions)
 	s.route("GET /api/services/{id}/preview", true, s.servicePreview)
 	s.route("PUT /api/services/{id}/domain-state", true, s.setDomainState)
+	s.route("GET /api/services/{id}/domain-notes", true, s.getDomainNotes)
+	s.route("PUT /api/services/{id}/domain-notes", true, s.saveDomainNote)
 	s.route("PUT /api/services/{id}/ip-access", true, s.saveIPAccess)
 	s.upstreamRoutes()
 	s.accessPolicyRoutes()
@@ -310,6 +312,7 @@ func (s *Server) saveSite(_ http.ResponseWriter, r *http.Request) (any, error) {
 		if e != nil {
 			return e
 		}
+		var previousDomains []string
 		if r.Method == http.MethodPut {
 			current, err := load[protocol.Site](tx, "site", site.ID)
 			if err != nil {
@@ -317,6 +320,7 @@ func (s *Server) saveSite(_ http.ResponseWriter, r *http.Request) (any, error) {
 			}
 			site.IPAccess = current.IPAccess
 			site.DisabledDomains = current.DisabledDomains
+			previousDomains = current.Domains
 		} else {
 			policy, err := worker.NormalizeIPAccess(site.IPAccess)
 			if err != nil {
@@ -347,6 +351,11 @@ func (s *Server) saveSite(_ http.ResponseWriter, r *http.Request) (any, error) {
 		}
 		if err := validateSiteDraft(tx, site); err != nil {
 			return err
+		}
+		if slices.ContainsFunc(previousDomains, func(host string) bool { return !slices.Contains(site.Domains, host) }) {
+			if err := pruneDomainNotes(tx, site); err != nil {
+				return err
+			}
 		}
 		return put(tx, "site", site.ID, site)
 	})

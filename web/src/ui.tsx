@@ -226,11 +226,14 @@ export function MeterBar({ label, value }: { label: string; value?: number }) {
     </div>
   )
 }
-export function DomainActions({ domain, href, detailHref }: { domain: string; href?: string; detailHref?: string }) {
+export function DomainActions({ domain, href, detailHref, suffix }: {
+  domain: string; href?: string; detailHref?: string; suffix?: ReactNode
+}) {
   return (
     <span className="domain-actions">
       {detailHref ? <a className="link-button domain-report-link" href={detailHref}>{domain}</a> : <span>{domain}</span>}
-      <button type="button" title="复制域名" aria-label="复制域名" onClick={async () => {
+      {suffix}
+      <button type="button" className="domain-action-icon" title="复制域名" aria-label="复制域名" onClick={async () => {
         try {
           await navigator.clipboard.writeText(domain)
           Message.success('已复制域名')
@@ -238,7 +241,7 @@ export function DomainActions({ domain, href, detailHref }: { domain: string; hr
           Message.error(message(error))
         }
       }}><IconCopy /></button>
-      {href && <a href={href} target="_blank" rel="noopener noreferrer" aria-label="在新标签页访问" title="在新标签页访问"><IconLaunch /></a>}
+      {href && <a className="domain-action-icon" href={href} target="_blank" rel="noopener noreferrer" aria-label="在新标签页访问" title="在新标签页访问"><IconLaunch /></a>}
     </span>
   )
 }

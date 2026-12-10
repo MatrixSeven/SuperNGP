@@ -81,17 +81,22 @@ export default function ServiceInventory({
             : site.routes.length ? '反向代理 · ' + site.routes.length + ' 条路由'
               : proxy ? '自定义反代' : site.redirectHttps ? 'HTTPS 跳转' : '入口配置'
           const open = expanded.has(site.id)
+          const detail = routeURL('services/detail', { id: site.id, from: location.hash })
           return <div className="entry-list-tree">
             {site.domains.length > 1 && <button type="button" className="entry-list-expand"
               aria-label={(open ? '收起' : '展开') + site.name + '的域名'} aria-expanded={open} onClick={() => toggle(site.id)}>
               <IconRight aria-hidden="true" />
             </button>}
             <div className="entry-list-stack">
-              <a className="entry-list-primary entry-list-clip" title={site.name}
-                href={routeURL('services/detail', { id: site.id, from: location.hash })}>{name}</a>
+              {same && first ? <div className="entry-list-primary" title={first}>
+                <DomainActions domain={first} href={domainURL(site, first)} detailHref={detail} />
+              </div> : <a className="entry-list-primary entry-list-clip" title={site.name} href={detail}>{name}</a>}
               <div className="entry-list-inline entry-list-secondary" title={same ? description : site.domains.join('、')}>
-                <span className="entry-list-clip">{same || !first ? description : first}</span>
-                {site.domains.length > 1 && <small className="entry-list-domain-count">{same ? site.domains.length + ' 个域名' : '+' + (site.domains.length - 1)}</small>}
+                {same || !first ? <span className="entry-list-clip">{description}</span> :
+                  <DomainActions domain={first} href={domainURL(site, first)}
+                    suffix={site.domains.length > 1 ? <small className="entry-list-domain-count">+{site.domains.length - 1}</small> : undefined}
+                    detailHref={routeURL('domains/detail', { site: site.id, host: first, from: location.hash })} />}
+                {same && site.domains.length > 1 && <small className="entry-list-domain-count">{site.domains.length} 个域名</small>}
               </div>
               <TagChips rows={tags} target={site} />
             </div>

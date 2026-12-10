@@ -1424,12 +1424,6 @@ pre {
   background: #fff3f0;
   color: #9e3829;
 }
-.health-banner-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-weight: 650;
-}
 .health-banner a {
   color: inherit;
   text-decoration: none;

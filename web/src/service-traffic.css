@@ -23,3 +23,19 @@
   overflow-wrap: anywhere;
   white-space: normal;
 }
+.bound-domain-note {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink-2);
+}
+.bound-domain-note > span {
+  min-width: 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.bound-domain-note > button { flex: none; }

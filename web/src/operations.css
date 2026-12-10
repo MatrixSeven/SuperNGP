@@ -400,12 +400,13 @@
 .meter-track { grid-column: 1 / -1; display: block; height: 6px; border-radius: 999px; background: var(--line-soft); overflow: hidden; }
 .meter-track span { display: block; height: 100%; border-radius: inherit; background: var(--meter); }
 .domain-actions { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; max-width: 100%; overflow-wrap: anywhere; }
-.domain-actions > :is(a, button) {
+.domain-actions > .domain-action-icon {
   display: inline-flex; color: var(--brand); border: 0; background: transparent; padding: 1px 3px; cursor: pointer;
 }
 @media (hover: hover) {
-  .domain-actions > :is(a, button) { opacity: 0; }
-  .domain-actions:hover > *, .domain-actions:focus-within > * { opacity: 1; }
+  .domain-actions > .domain-action-icon { opacity: 0; pointer-events: none; }
+  .domain-actions:is(:hover, :focus-within) > .domain-action-icon,
+  :is(.service-inventory, .domain-inventory) tr:hover .domain-action-icon { opacity: 1; pointer-events: auto; }
 }
 .traffic-empty {
   min-height: 96px; display: flex; flex-wrap: wrap; align-content: center; align-items: center;
@@ -413,7 +414,6 @@
   background: var(--surface-subtle); border: 1px solid var(--line-soft);
 }
 .traffic-empty p { flex-basis: 100%; color: var(--ink-2); font-size: var(--size-aux); }
-.health-banner.overview-health { margin-bottom: 14px; }
 @media (prefers-reduced-motion: reduce) {
   .topology-links g > path.flow-motion { animation: none; }
 }
@@ -613,16 +613,10 @@ button.entry-list-signal { cursor: pointer; }
 :is(.service-inventory, .domain-inventory) .arco-table-td:last-child { padding-inline: 6px; }
 :is(.service-inventory, .domain-inventory) .domain-actions { display: flex; align-items: center; flex-wrap: nowrap; gap: 4px; }
 :is(.service-inventory, .domain-inventory) .domain-actions .domain-report-link {
-  color: inherit; font: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0;
+  display: block; min-width: 0; color: inherit; font: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0;
 }
-:is(.service-inventory, .domain-inventory) .domain-actions > :not(.domain-report-link) {
-  visibility: hidden; flex: none; padding: 0;
-}
-:is(.service-inventory, .domain-inventory) tr:is(:hover, :focus-within) .domain-actions > :not(.domain-report-link) { visibility: visible; }
+:is(.service-inventory, .domain-inventory) .domain-actions > .domain-action-icon { flex: none; padding: 1px 3px; }
 .entry-list-actions .link-button { font-size: 12px; }
-@media (hover: none) {
-  :is(.service-inventory, .domain-inventory) .domain-actions > :not(.domain-report-link) { visibility: visible; }
-}
 @media (max-width: 640px) {
   .entry-list-views { overflow-x: auto; }
   :is(.service-inventory, .domain-inventory) .arco-table-td:last-child { padding-inline: 0; }

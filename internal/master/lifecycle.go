@@ -372,6 +372,9 @@ func (s *Server) deleteService(_ http.ResponseWriter, r *http.Request) (any, err
 		if err := storeTagBinding(tx, tagBinding{Kind: "site", ID: id}); err != nil {
 			return err
 		}
+		if err := storeDomainNotes(tx, id, nil); err != nil {
+			return err
+		}
 		return remove(tx, "site", id)
 	})
 	return ok(), e
