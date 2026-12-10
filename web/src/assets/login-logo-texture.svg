@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 900">
+  <defs>
+    <path id="fork" d="M245 480h58c107 0 171-49 229-146 75-126 138-225 263-256M303 480c107 0 171 49 229 146 75 126 138 225 263 256"/>
+    <linearGradient id="ink">
+      <stop stop-color="#bdeddd" stop-opacity="0"/>
+      <stop offset=".42" stop-color="#bdeddd" stop-opacity=".45"/>
+      <stop offset="1" stop-color="#bdeddd"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" stroke="url(#ink)" stroke-linecap="round" stroke-linejoin="round">
+    <use href="#fork" stroke-width="236" opacity=".065"/>
+    <use href="#fork" stroke-width="154" opacity=".065"/>
+    <use href="#fork" stroke-width="78" opacity=".065"/>
+  </g>
+</svg>

@@ -886,6 +886,8 @@ pre {
   background: var(--surface);
 }
 .login-aside {
+  position: relative;
+  isolation: isolate;
   align-self: stretch;
   display: grid;
   grid-template-rows: auto 1fr;
@@ -894,6 +896,14 @@ pre {
   background:
     radial-gradient(ellipse at 90% 100%, #6db7a52b, transparent 60%),
     linear-gradient(150deg, #174c47, #185f58 58%, #226b60);
+}
+.login-aside::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: url('./assets/login-logo-texture.svg') right center / cover no-repeat;
 }
 .login-aside .brand {
   height: auto;
@@ -1098,6 +1108,9 @@ pre {
   .login-aside {
     display: block;
     padding: 17px 22px;
+  }
+  .login-aside::before {
+    background-size: 280px auto;
   }
   .login-intro {
     display: none;
