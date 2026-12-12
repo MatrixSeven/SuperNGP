@@ -266,12 +266,7 @@ func (u *uptimeService) record(e *uptimeEntry, result uptimeResult) (uptimeResul
 			return nil
 		}
 		if kind == "uptime_recovered" {
-			if err := cancelUptimeNotices(tx, m.ID, incidentID, "关联故障已恢复"); err != nil {
-				return err
-			}
-		}
-		if kind == "uptime_down" {
-			if err := cancelUptimeNotices(tx, m.ID, "", "已发生新的故障"); err != nil {
+			if err := cancelUptimeReminders(tx, m.ID); err != nil {
 				return err
 			}
 		}
@@ -401,7 +396,7 @@ func (s *Server) saveUptime(_ http.ResponseWriter, r *http.Request) (any, error)
 			return err
 		}
 		if targetChanged {
-			if err := resetUptimeHistory(tx, monitor.ID, "监控目标已变化"); err != nil {
+			if err := resetUptimeHistory(tx, monitor.ID); err != nil {
 				return err
 			}
 		}
@@ -439,7 +434,7 @@ func (s *Server) deleteUptime(_ http.ResponseWriter, r *http.Request) (any, erro
 		return nil, sql.ErrNoRows
 	}
 	err := transaction(s.db, func(tx *sql.Tx) error {
-		if err := resetUptimeHistory(tx, id, "监控已删除"); err != nil {
+		if err := resetUptimeHistory(tx, id); err != nil {
 			return err
 		}
 		return remove(tx, uptimeKind, id)
@@ -474,7 +469,7 @@ func (s *Server) pauseUptime(_ http.ResponseWriter, r *http.Request) (any, error
 		}
 		if err := transaction(s.db, func(tx *sql.Tx) error {
 			if m.Paused {
-				if err := cancelUptimeNotices(tx, m.ID, "", "监控已暂停"); err != nil {
+				if err := cancelUptimeReminders(tx, m.ID); err != nil {
 					return err
 				}
 			}
@@ -489,6 +484,12 @@ func (s *Server) pauseUptime(_ http.ResponseWriter, r *http.Request) (any, error
 		}
 	}
 	return entry.view(time.Now().Add(-uptimeDay).Unix()), nil
+}
+
+func cancelUptimeReminders(tx *sql.Tx, monitorID string) error {
+	_, err := tx.Exec(`DELETE FROM notification_outbox WHERE json_extract(body,'$.event.type')='uptime_reminder'
+		AND json_extract(body,'$.event.resourceId')=?`, monitorID)
+	return err
 }
 
 func sameProbeTarget(a, b uptimeConfig) bool {
@@ -510,8 +511,8 @@ func sameProbeTarget(a, b uptimeConfig) bool {
 
 // Leave the immutable notices and delivery receipts for audit. Probe history
 // belongs to the old endpoint and must not warm the new monitor on restart.
-func resetUptimeHistory(tx *sql.Tx, id, reason string) error {
-	if err := cancelUptimeNotices(tx, id, "", reason); err != nil {
+func resetUptimeHistory(tx *sql.Tx, id string) error {
+	if _, err := tx.Exec("DELETE FROM notification_outbox WHERE json_extract(body,'$.event.resource')='monitor' AND json_extract(body,'$.event.resourceId')=?", id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec("DELETE FROM uptime_beats WHERE monitor_id=?", id); err != nil {

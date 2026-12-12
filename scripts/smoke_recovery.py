@@ -102,7 +102,7 @@ def smoke(args):
         wait_for(lambda: (logs / "access.log").exists() and "/probe" in (logs / "access.log").read_text(),
                  "custom Worker access log")
         subprocess.run([master, "backup", "--data-dir", original, "--output", restored], check=True, env=env)
-        request(site_path, "PUT", dict(request(site_path), routes=[{"path": "/", "target": backend + "/after/"}]))
+        request(site_path, "PUT", dict(site, routes=[{"path": "/", "target": backend + "/after/"}]))
         after = publish()
         assert after > before and proxy() == b"super-ngp upstream /after/probe"
         end_process(controller)
@@ -117,7 +117,7 @@ def smoke(args):
         wait_for(lambda: row()["recovery"]["state"] == "complete", "confirmed recovery")
         recovered = row()["appliedRevision"]
         assert recovered > after and proxy() == b"super-ngp upstream /probe"
-        request(site_path, "PUT", dict(request(site_path), routes=[{"path": "/", "target": backend + "/draft/"}]))
+        request(site_path, "PUT", dict(site, routes=[{"path": "/", "target": backend + "/draft/"}]))
         reapplied = request(node_path + "/reapply", "POST", {})["revision"]
         wait_for(lambda: row()["appliedRevision"] == reapplied, "forced reapply")
         assert reapplied > recovered and proxy() == b"super-ngp upstream /probe"

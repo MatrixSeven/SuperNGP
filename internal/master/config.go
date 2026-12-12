@@ -3,7 +3,6 @@ package master
 import (
 	"crypto/x509"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"regexp"
@@ -37,7 +36,7 @@ func (s *Server) configRoutes() {
 		rows := make([]serviceRow, 0, len(sites))
 		summary := r.URL.Query().Get("view") == "summary"
 		for _, site := range sites {
-			site = siteDraft(site)
+			normalizeRoutes(&site)
 			kinds := worker.RouteKinds(site)
 			if summary {
 				site.ManagedIngress = nil
@@ -52,7 +51,8 @@ func (s *Server) configRoutes() {
 	})
 	s.route("GET /api/services/{id}", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		site, err := load[protocol.Site](s.db, "site", r.PathValue("id"))
-		return siteDraft(site), err
+		normalizeRoutes(&site)
+		return site, err
 	})
 	s.conditionalRoute("GET /api/upstreams", func(http.ResponseWriter, *http.Request) (any, error) {
 		return list[protocol.Upstream](s.db, "upstream")
@@ -66,7 +66,6 @@ func (s *Server) configRoutes() {
 		s.route(method+" /api/upstreams"+suffix, true, s.saveUpstream)
 	}
 	s.lifecycleRoutes()
-	s.route("PATCH /api/services/{id}", true, s.renameSite)
 	s.route("POST /api/services/switch-certificate", true, s.switchServiceCertificates)
 	s.route("GET /api/services/{id}/certificate-options", true, s.serviceCertificateOptions)
 	s.route("GET /api/services/{id}/preview", true, s.servicePreview)
@@ -329,8 +328,6 @@ func (s *Server) saveSite(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	site.Name = strings.TrimSpace(site.Name)
-	version := site.DraftVersion
-	site.DraftVersion = ""
 	normalizeRoutes(&site)
 	if site.Name == "" || len(site.Name) > 128 || len(site.Domains) == 0 || len(site.Domains) > 100 || len(site.Routes) > 100 || len(site.NodeIDs) > 1024 {
 		return nil, problem(400, "服务名称、域名、路由或节点数量无效")
@@ -345,9 +342,6 @@ func (s *Server) saveSite(_ http.ResponseWriter, r *http.Request) (any, error) {
 		if r.Method == http.MethodPut {
 			current, err := load[protocol.Site](tx, "site", site.ID)
 			if err != nil {
-				return err
-			}
-			if err := checkDraftVersion(current, version); err != nil {
 				return err
 			}
 			site.IPAccess = current.IPAccess
@@ -391,7 +385,7 @@ func (s *Server) saveSite(_ http.ResponseWriter, r *http.Request) (any, error) {
 		}
 		return put(tx, "site", site.ID, site)
 	})
-	return siteDraft(site), err
+	return site, err
 }
 func (s *Server) saveUpstream(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var u protocol.Upstream
@@ -558,8 +552,7 @@ func (s *Server) preview(_ http.ResponseWriter, r *http.Request) (any, error) {
 }
 func (s *Server) publish(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var in struct {
-		NodeIDs []string          `json:"nodeIds"`
-		Review  map[string]string `json:"review"`
+		NodeIDs []string `json:"nodeIds"`
 	}
 	if id := r.PathValue("id"); id != "" {
 		in.NodeIDs = []string{id}
@@ -580,22 +573,6 @@ func (s *Server) publish(_ http.ResponseWriter, r *http.Request) (any, error) {
 			n, e := load[Node](tx, "node", key)
 			if e != nil {
 				return e
-			}
-			if in.Review != nil {
-				plan, snap, e := preparePublication(tx, n)
-				if e != nil {
-					return e
-				}
-				if plan.Token == "" || plan.Token != in.Review[key] {
-					return problem(409, "机器 %s 的配置发布状态已变化，请刷新后确认", n.Name)
-				}
-				if plan.Action != "sync" {
-					if e = saveRevision(tx, &n, snap); e != nil {
-						return e
-					}
-				}
-				out[key] = n.DesiredRevision
-				continue
 			}
 			if err := guardMigration(tx, key); err != nil {
 				return err
@@ -691,7 +668,7 @@ func (s *Server) revisions(_ http.ResponseWriter, r *http.Request) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.reportDB.QueryContext(r.Context(), "SELECT id,created,json_extract(CAST(body AS TEXT),'$.certificates') FROM revisions WHERE worker=? ORDER BY id DESC LIMIT 100", node)
+	rows, err := s.db.Query("SELECT id,created FROM revisions WHERE worker=? ORDER BY id DESC LIMIT 100", node)
 	if err != nil {
 		return nil, err
 	}
@@ -699,8 +676,7 @@ func (s *Server) revisions(_ http.ResponseWriter, r *http.Request) (any, error) 
 	result := []map[string]any{}
 	for rows.Next() {
 		var rev, stamp int64
-		var certs []byte
-		if err = rows.Scan(&rev, &stamp, &certs); err != nil {
+		if err = rows.Scan(&rev, &stamp); err != nil {
 			return nil, err
 		}
 		status := "historical"
@@ -712,22 +688,7 @@ func (s *Server) revisions(_ http.ResponseWriter, r *http.Request) (any, error) 
 		case rev == n.DesiredRevision:
 			status = "pending"
 		}
-		row := map[string]any{"revision": rev, "createdAt": time.Unix(stamp, 0).UTC(), "status": status}
-		if len(certs) != 0 {
-			var snap protocol.Snapshot
-			if err := json.Unmarshal(certs, &snap.Certificates); err != nil {
-				row["certificateError"] = "历史证书无法读取"
-			} else {
-				expiry, err := snapshotCertificates(snap)
-				if !expiry.IsZero() {
-					row["certificateExpiresAt"] = expiry
-				}
-				if err != nil {
-					row["certificateError"] = err.Error()
-				}
-			}
-		}
-		result = append(result, row)
+		result = append(result, map[string]any{"revision": rev, "createdAt": time.Unix(stamp, 0).UTC(), "status": status})
 	}
 	return result, rows.Err()
 }
@@ -750,8 +711,7 @@ func checkExistingSites(tx *sql.Tx, snap protocol.Snapshot) error {
 			return err
 		}
 	}
-	_, err := snapshotCertificates(snap)
-	return err
+	return nil
 }
 
 func (s *Server) reapplyNode(_ http.ResponseWriter, r *http.Request) (any, error) {

@@ -26,7 +26,6 @@ type notificationChannel struct {
 }
 
 type notificationChannelView struct {
-	OldestPendingSeconds *int64 `json:"oldestPendingSeconds,omitempty"`
 	notificationChannel
 	Configured []string `json:"configured"`
 }
@@ -210,33 +209,11 @@ func mergeChannelConfig(old notificationChannel, new *notificationChannel) {
 func (s *Server) channelRoutes() {
 	s.route("GET /api/notification-channels", true, func(_ http.ResponseWriter, _ *http.Request) (any, error) {
 		channels, err := list[notificationChannel](s.db, notificationChannelKind)
-		if err != nil {
-			return nil, err
-		}
-		pending, err := s.db.Query("SELECT channel,min(created) FROM notification_outbox GROUP BY channel")
-		if err != nil {
-			return nil, err
-		}
-		defer pending.Close()
-		oldest := map[string]int64{}
-		now := time.Now().Unix()
-		for pending.Next() {
-			var channel string
-			var created int64
-			if err := pending.Scan(&channel, &created); err != nil {
-				return nil, err
-			}
-			oldest[channel] = max(now-created, 0)
-		}
 		rows := make([]notificationChannelView, 0, len(channels))
 		for _, c := range channels {
-			row := c.view()
-			if elapsed, ok := oldest[c.ID]; ok {
-				row.OldestPendingSeconds = &elapsed
-			}
-			rows = append(rows, row)
+			rows = append(rows, c.view())
 		}
-		return rows, pending.Err()
+		return rows, err
 	})
 	s.route("POST /api/notification-channels", true, s.saveNotificationChannel)
 	s.route("PUT /api/notification-channels/{id}", true, s.saveNotificationChannel)

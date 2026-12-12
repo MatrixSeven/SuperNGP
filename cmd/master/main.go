@@ -25,7 +25,7 @@ func main() {
 	data := flag.String("data-dir", "./master-data", "private SQLite, certificate and release directory")
 	artifacts := flag.String("artifacts-dir", "./bin", "directory containing worker-OS-ARCH artifacts")
 	origin := flag.String("public-url", "", "Master origin used by enrollment commands and the panel")
-	username := flag.String("admin-user", "admin", "initial console member display name")
+	username := flag.String("admin-user", "admin", "initial console administrator display name")
 	tlsCert := flag.String("tls-cert", "", "HTTPS certificate chain")
 	tlsKey := flag.String("tls-key", "", "HTTPS private key")
 	requireHTTPS := flag.Bool("require-https", false, "require an HTTPS public URL and TLS or a loopback reverse proxy")

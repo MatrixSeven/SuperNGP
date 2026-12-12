@@ -375,3 +375,35 @@ func TestUptimeProbePoolCapsAt32(t *testing.T) {
 		t.Fatal("a 33rd probe exceeded the global concurrency limit")
 	}
 }
+
+func TestUptimeNewTargetStartsFresh(t *testing.T) {
+	f := newFixture(t)
+	u := f.core.uptime
+	cfg := defaultUptimeConfig()
+	cfg.Name, cfg.URL, cfg.Retries = "sample", "https://sample.test", 0
+	e := &uptimeEntry{monitor: uptimeMonitor{ID: id(), uptimeConfig: cfg, Paused: true}, minutes: map[int64]uptimeMinute{}}
+	u.mu.Lock()
+	u.entries[e.monitor.ID] = e
+	_, err := u.record(e, uptimeResult{uptimeBeat: uptimeBeat{TS: time.Now().Unix(), Status: beatDown}})
+	u.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/uptime/monitors/" + e.monitor.ID
+	cfg.Name = "renamed"
+	var renamed, changed uptimeView
+	f.call("PUT", path, cfg, 200, "", &renamed)
+	if renamed.IncidentID == "" || len(renamed.Beats) != 1 {
+		t.Fatal("renaming the monitor discarded its history")
+	}
+	cfg.URL = "https://new.test"
+	f.call("PUT", path, cfg, 200, "", &changed)
+	if !changed.Paused || changed.IncidentID != "" || len(changed.Beats) != 0 || changed.Availability != nil || changed.LastCheckedAt != 0 {
+		t.Fatal("new target inherited the old history or resumed probing")
+	}
+	var history uptimeHistoryView
+	f.call("GET", path+"/history", nil, 200, "", &history)
+	if len(history.Incidents) != 0 || len(history.Recent) != 0 {
+		t.Fatal("old target still appears in saved history")
+	}
+}

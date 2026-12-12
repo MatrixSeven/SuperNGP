@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { PasskeySettings } from './Passkeys'
 import { PasswordLoginSettings } from './PasswordLogin'
-import ConsoleMembers from './ConsoleMembers'
 import { Button, Message } from '@arco-design/web-react'
 import { request, time, useResource } from './api'
 import { bytes } from './models'
@@ -158,7 +157,6 @@ function AccessSecurity() {
     </Panel>
     <PasskeySettings />
     <PasswordLoginSettings />
-    <ConsoleMembers />
     <BlacklistSettings />
     {logout && <FormDialog title="退出其他会话" close={() => setLogout(false)} ok="确认退出" danger submit={async () => {
       const result = await request<{ removed: number }>('/account/logout-others', 'POST', {})

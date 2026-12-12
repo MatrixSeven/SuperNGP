@@ -14,7 +14,7 @@ func TestDomainNotesStayOnMasterAndFollowBindings(t *testing.T) {
 	sibling := "sibling.test"
 	site.Domains = append(site.Domains, sibling)
 	path := "/api/services/" + site.ID
-	f.call("PUT", path, site, 200, "", &site)
+	f.call("PUT", path, site, 200, "", nil)
 	published := f.publish(node.NodeID)
 
 	notesPath := path + "/domain-notes"

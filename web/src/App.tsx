@@ -110,7 +110,7 @@ function Brand() {
   )
 }
 
-function Login({ done, expired, invite }: { done: (s: Session) => void; expired: boolean; invite: string }) {
+function Login({ done, expired }: { done: (s: Session) => void; expired: boolean }) {
   const [error, setError] = useState(''),
     [finishing, setFinishing] = useState(false),
     [passkeyBusy, setPasskeyBusy] = useState(false),
@@ -129,15 +129,12 @@ function Login({ done, expired, invite }: { done: (s: Session) => void; expired:
       <section className="login-panel" aria-labelledby="login-title">
         <div className="form-stack login-actions">
           <span className="login-lock" aria-hidden="true"><IconLock /></span>
-          <h1 id="login-title">{invite ? '接受邀请' : '登录控制台'}</h1>
-          {invite && <p className="hint">使用微信验证身份，即可加入 Super NGP。</p>}
+          <h1 id="login-title">登录控制台</h1>
           <ErrorBox error={error || (expired ? '登录已过期，请重新登录' : '')} />
-          {!invite && <>
-            <PasswordLogin done={done} disabled={finishing || passkeyBusy} setBusy={setPasswordBusy} />
-            <div className="login-alternatives">其他登录方式</div>
-            <PasskeyLogin done={done} disabled={finishing || passwordBusy} setBusy={setPasskeyBusy} onError={setError} />
-          </>}
-          <WechatLogin key={invite} invite={invite} disabled={passkeyBusy || passwordBusy}
+          <PasswordLogin done={done} disabled={finishing || passkeyBusy} setBusy={setPasswordBusy} />
+          <div className="login-alternatives">其他登录方式</div>
+          <PasskeyLogin done={done} disabled={finishing || passwordBusy} setBusy={setPasskeyBusy} onError={setError} />
+          <WechatLogin disabled={passkeyBusy || passwordBusy}
             done={done} setFinishing={setFinishing} />
         </div>
       </section>
@@ -292,11 +289,10 @@ export default function App() {
         )}
       </div>
     )
-  if (!session) return <Login expired={expired} invite={pageId === 'invite' ? params.get('token') || '' : ''}
-    done={(next) => {
-      if (pageId === 'invite') location.replace('#overview')
-      setExpired(false); setSession(next)
-    }} />
+  if (!session) return <Login expired={expired} done={(next) => {
+    setExpired(false)
+    setSession(next)
+  }} />
   const Page = page.view
   return (
     <div className="shell">

@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Button, Message } from '@arco-design/web-react'
-import { ApiError, request, useResource } from './api'
+import { useState } from 'react'
+import { Message } from '@arco-design/web-react'
+import { request, useResource } from './api'
 import { rev, stateNames } from './node-ui'
 import { Chip, ErrorBox, FormDialog, Refresh } from './ui'
-import { bytes, type Site } from './models'
+import type { Site } from './models'
 import './publishing.css'
 
 export interface PublicationPlan {
@@ -15,13 +15,8 @@ export interface PublicationPlan {
   action: 'publish' | 'sync' | 'retry' | 'unchanged' | 'blocked'
   reason?: string
   applyError?: string
-  changes?: { siteId: string; name: string; kind: 'added' | 'updated' | 'removed'; details?: string[]; fingerprint?: string }[]
-  syncBytes?: number
-  syncLimitBytes?: number
-  largestService?: string
-  largestServiceBytes?: number
+  changes?: { siteId: string; name: string; kind: 'added' | 'updated' | 'removed'; details?: string[] }[]
   runtimeChanged?: boolean
-  token?: string
 }
 
 export function usePublication(active = true, nodeId?: string) {
@@ -31,13 +26,13 @@ export function usePublication(active = true, nodeId?: string) {
 }
 
 export function sitePublication(plans: PublicationPlan[], site: Site, observedNodeIds = site.nodeIds || []) {
-  return plans.filter((plan) => plan.token && (plan.action === 'publish'
+  return plans.filter((plan) => plan.action === 'publish'
     ? plan.changes?.some((change) => change.siteId === site.id)
-    : observedNodeIds.includes(plan.nodeId)))
+    : (plan.action === 'sync' || plan.action === 'retry') && observedNodeIds.includes(plan.nodeId))
 }
 
 export function canPublish(plan: PublicationPlan) {
-  return !!plan.token && (plan.action === 'publish' || plan.action === 'retry')
+  return plan.action === 'publish' || plan.action === 'retry'
 }
 
 const actionLabels = { publish: '确认发布', sync: '请求同步', retry: '重试发布' }
@@ -62,19 +57,13 @@ export function PublicationState({ plan }: { plan: PublicationPlan }) {
 }
 
 export function PublicationChanges({ plan }: { plan: PublicationPlan }) {
-  return <>
-    {plan.syncBytes != null && !!plan.syncLimitBytes && <small className="subline"
-      title={plan.syncBytes + ' / ' + plan.syncLimitBytes + ' 字节'}>
-      预计同步响应 {bytes(plan.syncBytes)} / {bytes(plan.syncLimitBytes)}
-      {plan.largestService && ' · 最大服务 ' + plan.largestService + ' ' + bytes(plan.largestServiceBytes)}
-    </small>}
-    {plan.action === 'publish' && <ul className="publication-changes">
-      {plan.changes?.map((change) => <li key={change.siteId}>
-        {changeLabels[change.kind]} · {change.name}{change.details?.length ? `（${change.details.join('、')}）` : ''}
-      </li>)}
-      {plan.runtimeChanged && <li>机器运行策略或全局设置有变更</li>}
-    </ul>}
-  </>
+  if (plan.action !== 'publish') return null
+  return <ul className="publication-changes">
+    {plan.changes?.map((change) => <li key={change.siteId}>
+      {changeLabels[change.kind]} · {change.name}{change.details?.length ? `（${change.details.join('、')}）` : ''}
+    </li>)}
+    {plan.runtimeChanged && <li>机器运行策略或全局设置有变更</li>}
+  </ul>
 }
 
 function actionDescription(plan: PublicationPlan) {
@@ -87,26 +76,6 @@ function actionDescription(plan: PublicationPlan) {
   }
 }
 
-function reviewChange(before: PublicationPlan, now: PublicationPlan) {
-  if (before.token === now.token && before.action === now.action &&
-    before.nodeStatus === now.nodeStatus && before.reason === now.reason) return ''
-  const prior = new Map(before.changes?.map((item) => [item.siteId, item]))
-  const affected: string[] = []
-  for (const item of now.changes || []) {
-    const old = prior.get(item.siteId)
-    if (!old || !item.fingerprint || old.fingerprint !== item.fingerprint || old.kind !== item.kind)
-      affected.push(item.name + (item.details?.length ? '（' + item.details.join('、') + '）' : ''))
-    prior.delete(item.siteId)
-  }
-  for (const item of prior.values()) affected.push(item.name + '（已不在待发布项中）')
-  if (before.desiredRevision !== now.desiredRevision) affected.push('目标版本变为 ' + rev(now.desiredRevision))
-  if (before.appliedRevision !== now.appliedRevision) affected.push('生效版本变为 ' + rev(now.appliedRevision))
-  if (before.runtimeChanged !== now.runtimeChanged) affected.push('机器运行策略或全局设置')
-  const detail = affected.length ? affected.join('、') : before.nodeStatus !== now.nodeStatus
-    ? '机器状态变为' + (stateNames[now.nodeStatus] || now.nodeStatus) : '配置或目标版本已变化'
-  return before.nodeName + ' · ' + detail + '。' + actionDescription(now)
-}
-
 export function PublishDialog({ title, nodeIds, siteId, publication, close, saved }: {
   title: string
   nodeIds: string[]
@@ -116,66 +85,27 @@ export function PublishDialog({ title, nodeIds, siteId, publication, close, save
   saved: (revisions: Record<string, number>) => void
 }) {
   const [ids, setIds] = useState(nodeIds)
-  const [conflict, setConflict] = useState('')
   const { data, error, loading, refreshing, reload } = publication
-  const latest = useMemo(() => {
-    const byId = new Map(data?.map((plan) => [plan.nodeId, plan]))
-    return nodeIds.map((id): PublicationPlan => {
-      const plan = byId.get(id)
-      if (!plan) return { nodeId: id, nodeName: id, nodeStatus: 'unknown', action: 'blocked',
-        reason: '机器已移除或无法读取，请关闭窗口后重新选择', desiredRevision: 0, appliedRevision: 0 }
-      return siteId && plan.action === 'publish' && !plan.changes?.some((change) => change.siteId === siteId)
-        ? { ...plan, token: undefined, reason: '该服务当前没有待发布的草稿', action: 'unchanged' }
-        : plan
-    })
-  }, [data, nodeIds, siteId])
-  // Freeze the plan already shown on the page. Immediately after a draft
-  // write the previous plan is invalid, so wait for its first fresh read.
-  const [reviewed, setReviewed] = useState(() => data && latest)
-  useEffect(() => {
-    if (data && !reviewed) setReviewed(latest)
-  }, [data, reviewed, latest])
-  const plans = reviewed || []
-  const changes = plans.map((plan, i) => reviewChange(plan, latest[i])).filter(Boolean)
-  const stale = !!changes.length || !!conflict
+  const plans = (data || []).filter((plan) => nodeIds.includes(plan.nodeId) &&
+    (!siteId || plan.action !== 'publish' || plan.changes?.some((change) => change.siteId === siteId)))
   const selected = plans.filter((plan) => ids.includes(plan.nodeId) && canPublish(plan))
   const actions = new Set(selected.map((plan) => publicationAction(plan)))
   const ok = actions.size === 1 ? [...actions][0] : '确认处理'
-  return <FormDialog title={title} close={close} ok={ok} changed={false} disabled={loading || stale || !!error || !selected.length}
+  return <FormDialog title={title} close={close} ok={ok} changed={false} disabled={loading || !!error || !selected.length}
     submit={async () => {
-      try {
-        const result = await request<{ revisions: Record<string, number> }>('/publish', 'POST', {
-          nodeIds: selected.map((plan) => plan.nodeId),
-          review: Object.fromEntries(selected.map((plan) => [plan.nodeId, plan.token])),
-        })
-        saved(result.revisions)
-        close()
-        Message.success(selected.length + ' 台机器已生成目标版本，等待生效回报')
-      } catch (error) {
-        reload()
-        if (error instanceof ApiError && error.status === 409) {
-          setConflict(error.message)
-          return
-        }
-        throw error
-      }
+      const result = await request<{ revisions: Record<string, number> }>('/publish', 'POST', {
+        nodeIds: selected.map((plan) => plan.nodeId),
+      })
+      saved(result.revisions)
+      close()
+      Message.success(selected.length + ' 台机器已生成目标版本，等待生效回报')
     }}>
     <ErrorBox error={error} />
     {!data && loading && <p className="hint">正在核对最新草稿及机器版本…</p>}
-    {stale && <div role="alert" className="note">
-      <strong>待发布内容已变化，请重新核对后再确认。</strong>
-      {conflict && <p>{conflict}</p>}
-      {changes.map((change, i) => <p key={i}>{change}</p>)}
-      <Button disabled={!!error || refreshing} onClick={() => {
-        setReviewed(latest)
-        setConflict('')
-      }}>重新核对</Button>
-      <p>下方保留上次核对的内容。</p>
-    </div>}
     {plans.length > 0 && <div className="stack">
       {plans.map((plan) => <div key={plan.nodeId} className="note">
         <label className="check">
-          <input type="checkbox" checked={canPublish(plan) && ids.includes(plan.nodeId)} disabled={stale || !canPublish(plan)}
+          <input type="checkbox" checked={canPublish(plan) && ids.includes(plan.nodeId)} disabled={!canPublish(plan)}
             onChange={(event) => setIds(event.target.checked ? [...ids, plan.nodeId] : ids.filter((id) => id !== plan.nodeId))} />
           <strong>{plan.nodeName}</strong>
           <small className="hint">{stateNames[plan.nodeStatus] || plan.nodeStatus}</small>
@@ -184,11 +114,11 @@ export function PublishDialog({ title, nodeIds, siteId, publication, close, save
         <PublicationChanges plan={plan} />
       </div>)}
     </div>}
-    {!!reviewed && !plans.some(canPublish) && !plans.some((plan) => plan.action === 'blocked' || plan.action === 'sync') &&
+    {!!data && !plans.some(canPublish) && !plans.some((plan) => plan.action === 'blocked' || plan.action === 'sync') &&
       <p className="hint">配置已一致，无需发布。</p>}
     <div className="actions">
       <Refresh click={reload} loading={loading || refreshing} />
-      {!!reviewed && <span className="hint">{stale ? '请先重新核对' : '已选择 ' + selected.length + ' / ' + nodeIds.length + ' 台机器'}</span>}
+      {!!data && <span className="hint">{'已选择 ' + selected.length + ' / ' + nodeIds.length + ' 台机器'}</span>}
     </div>
   </FormDialog>
 }

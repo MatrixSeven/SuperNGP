@@ -112,10 +112,10 @@ function Config({ title, site }: { title: string; site?: Site }) {
     </section>
   )
 }
-function ServiceConfigDiff({ site, deployment, revision }: { site: string; deployment: Deployment; revision?: string }) {
+function ServiceConfigDiff({ site, deployment }: { site: string; deployment: Deployment }) {
   const preview = useResource((signal) => request<ConfigPreview>(
     '/services/' + ident(site) + '/preview?node=' + ident(deployment.nodeId), 'GET', undefined, signal),
-  [site, deployment.nodeId, deployment.desiredRevision, deployment.appliedRevision, revision])
+  [site, deployment.nodeId, deployment.desiredRevision, deployment.appliedRevision])
   const revisions = useResource((signal) => request<{ revision: number; createdAt: string; status: string }[]>(
     '/nodes/' + ident(deployment.nodeId) + '/revisions', 'GET', undefined, signal),
   [deployment.nodeId, deployment.desiredRevision, deployment.appliedRevision])
@@ -269,7 +269,7 @@ export default function ServiceDeployments({
           tools={<LinkButton onClick={() => setExpanded('')}>收起</LinkButton>}
         >
           <div className="stack">
-            <ServiceConfigDiff site={site.id} deployment={selected} revision={publication.find((row) => row.nodeId === selected.nodeId)?.token} />
+            <ServiceConfigDiff site={site.id} deployment={selected} />
             <Config title="当前草稿" site={selected.assigned && site.enabled ? site : undefined} />
             <Config title={'发布目标 ' + rev(selected.desiredRevision)} site={selected.desiredSite} />
             <Config

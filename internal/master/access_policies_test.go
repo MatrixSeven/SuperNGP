@@ -22,7 +22,7 @@ func TestSharedAccessPolicyPublishing(t *testing.T) {
 		t.Fatalf("unexpected normalized policy: %+v", group)
 	}
 	site.Routes = append(site.Routes, protocol.Route{Path: "/admin/", Target: "http://127.0.0.1:8040", AccessPolicyID: group.ID})
-	f.call("PUT", "/api/services/"+site.ID, site, 200, "", &site)
+	f.call("PUT", "/api/services/"+site.ID, site, 200, "", nil)
 	key := "/api/access-policies/" + group.ID
 	response := f.call("DELETE", key, nil, 409, "", nil)
 	if !strings.Contains(string(response), site.Name) {

@@ -14,26 +14,24 @@ import (
 
 func TestLogoutOwnOtherSessions(t *testing.T) {
 	f := newFixture(t)
-	newBrowser := func(member string) fixture {
-		jar, err := cookiejar.New(nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		other := *f
-		other.client = &http.Client{Jar: jar}
-		other.authenticate(member)
-		return other
-	}
-	invited := consoleUser{ID: "invited", Name: "邀请成员", Invited: true}
-	if err := put(f.core.db, consoleUserKind, invited.ID, invited); err != nil {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	other, member := newBrowser(legacyConsoleUser), newBrowser(invited.ID)
+	other := *f
+	other.client = &http.Client{Jar: jar}
+	other.authenticate()
 	f.call("POST", "/api/account/logout-others", nil, 200, "", nil)
 	f.call("GET", "/api/session", nil, 200, "", nil)
 	other.call("GET", "/api/session", nil, 401, "", nil)
-	member.call("GET", "/api/session", nil, 200, "", nil)
-	member.call("GET", "/api/nodes", nil, 200, "", nil)
+
+	if err := put(f.core.db, consoleUserKind, "other", consoleUser{ID: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.core.db.Exec("UPDATE sessions SET user_id='other'"); err != nil {
+		t.Fatal(err)
+	}
+	f.call("GET", "/api/session", nil, 401, "", nil)
 }
 
 func TestAboutKeepsBuildInfoWhenDataUsageIsUnavailable(t *testing.T) {

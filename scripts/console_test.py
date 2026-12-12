@@ -10,7 +10,7 @@ from playwright.sync_api import expect, sync_playwright
 DIST = pathlib.Path(__file__).resolve().parents[1] / "web" / "dist"
 ORIGIN = "https://console.invalid/"
 ROUTING = "services/detail?id=s&tab=routing"
-SITE = dict(id="s", name="Demo", draftVersion="first", enabled=True, httpPort=80, httpsPort=0,
+SITE = dict(id="s", name="Demo", enabled=True, httpPort=80, httpsPort=0,
             domains=["demo.test"], routes=[dict(path="/", target="http://draft.test", timeoutSeconds=60)],
             nodeIds=["n"], redirectHttps=False)
 NODE = dict(id="n", name="Node", status="online", capabilities=["log-structured", "log-page", "log-follow"],
@@ -31,10 +31,8 @@ class Console(unittest.TestCase):
 
     def setUp(self):
         self.site, self.node = SITE.copy(), NODE.copy()
-        self.tokens = {"n": "review-A"}
+        self.targets = ["n"]
         self.monitors = [MONITOR, dict(MONITOR, id="b", name="Beta", status="down")]
-        self.migration = dict(id="m", sourceId="n", targetId="other", siteIds=["s"], status="committed",
-                              domainRules=[dict(id="r", siteId="s", domain="demo.test", cidr="192.0.2.0/24", matched=False)])
         self.errors, self.writes = [], []
         self.page = self.browser.new_page(viewport={"width": 1366, "height": 768})
         self.addCleanup(self.page.close)
@@ -67,12 +65,8 @@ class Console(unittest.TestCase):
         elif path == "services":
             data = [self.site, dict(SITE, name="Other", id="t", domains=["other.test"])]
         elif path == "services/s":
-            if request.method in ("PUT", "PATCH"):
-                incoming = request.post_data_json
-                if incoming.get("draftVersion") != self.site["draftVersion"]:
-                    return route.fulfill(status=409, json={"error": "服务草稿已变化或缺少版本，请核对最新配置后再保存"})
-                self.site.update(incoming)
-                self.site["draftVersion"] += "-next"
+            if request.method == "PUT":
+                self.site.update(request.post_data_json)
             data = self.site
         elif path in ("services/deployments", "services/s/deployments"):
             summary = path == "services/deployments"
@@ -90,8 +84,6 @@ class Console(unittest.TestCase):
                         comparisonWarning="本地引用 /local/entry 的内容不可比")
         elif path == "nodes":
             data = [self.node]
-        elif path == "migrations":
-            data = [self.migration]
         elif path == "nodes/n":
             data = self.node
         elif path == "nodes/n/preview":
@@ -108,15 +100,12 @@ class Console(unittest.TestCase):
                 data = dict(failed=0, syncing=1, offline=0)
             else:
                 data = [dict(nodeId=node, nodeName="Node " + node, nodeStatus="online",
-                             action="publish", desiredRevision=1, appliedRevision=1, token=token,
-                             syncBytes=2048, syncLimitBytes=16777216, largestService="Demo", largestServiceBytes=1024,
+                             action="publish", desiredRevision=1, appliedRevision=1,
                              changes=[dict(siteId="s", name="Demo", kind="updated",
-                                           details=["路由或上游"], fingerprint=token)])
-                        for node, token in self.tokens.items()]
+                                           details=["路由或上游"])])
+                        for node in self.targets]
         elif path == "publish":
-            if request.post_data_json["review"] != self.tokens:
-                return route.fulfill(status=409, json={"error": "机器配置发布状态已变化，请刷新后确认"})
-            data = {"revisions": {node: 2 for node in self.tokens}}
+            data = {"revisions": {node: 2 for node in request.post_data_json["nodeIds"]}}
         elif path == "uptime/monitors":
             data = self.monitors
         elif path.endswith("/history"):
@@ -138,22 +127,6 @@ class Console(unittest.TestCase):
     def button(self, name):
         return self.page.get_by_role("button", name=name, exact=True)
 
-    def test_stale_form_keeps_input(self):
-        self.open(ROUTING + "&edit=1")
-        name = self.page.get_by_label("服务名称")
-        name.fill("Local rename")
-        self.site.update(draftVersion="newer", domains=["demo.test", "added.test"])
-        self.button("保存").click()
-        expect(self.page.get_by_text(re.compile("服务草稿已变化"))).to_be_visible()
-        expect(name).to_have_value("Local rename")
-        self.assertEqual(self.writes, [("PATCH", "services/s", {"draftVersion": "first", "name": "Local rename"})])
-        self.page.get_by_label("绑定域名").fill("demo.test\nlocal.test")
-        self.button("保存草稿").click()
-        expect(self.page.get_by_text(re.compile("服务草稿已变化"))).to_be_visible()
-        self.assertEqual(self.writes[-1][0], "PUT")
-        self.assertEqual(self.writes[-1][2]["draftVersion"], "first")
-        self.assertIn("added.test", self.site["domains"])
-
     def test_saved_editor_can_leave(self):
         self.open(ROUTING)
         for action in ("保存", "保存草稿", "保存并立即发布"):
@@ -170,7 +143,7 @@ class Console(unittest.TestCase):
             if action == "保存并立即发布":
                 expect(self.page.locator(".arco-modal")).to_have_count(1)
                 expect(self.button("确认发布")).to_be_enabled()
-        self.assertEqual([row[0] for row in self.writes], ["PATCH", "PUT", "PUT"])
+        self.assertEqual([row[0] for row in self.writes], ["PUT", "PUT", "PUT"])
         self.assertEqual(self.site["name"], "Renamed")
         self.assertIn("review.test", self.site["domains"])
 
@@ -201,42 +174,18 @@ class Console(unittest.TestCase):
         self.assertEqual(self.site["routes"], [])
         self.assertIn("204", self.site["managedIngress"]["http"])
 
-    def test_publish_review_freezes_batch(self):
-        self.tokens["b"] = "review-B"
+    def test_publish_batch(self):
+        self.targets.append("b")
         self.page.clock.install()
         self.open("nodes?tab=publish")
         self.button("发布全部变更（2）").click()
         modal = self.page.locator(".arco-modal")
         confirm = modal.get_by_role("button", name="确认发布")
         expect(confirm).to_be_enabled()
-        expect(modal).to_contain_text("最大服务 Demo")
-        self.tokens["b"] = "changed"
-        self.page.clock.fast_forward(16000)
-        expect(confirm).to_be_disabled()
-        expect(modal.get_by_role("alert")).to_contain_text("Node b · Demo（路由或上游）")
-        self.assertFalse(self.writes)
-        self.button("重新核对").click()
+        expect(modal).to_contain_text("Demo（路由或上游）")
         confirm.click()
         expect(modal).to_have_count(0)
-        self.assertEqual(self.writes, [("POST", "publish", {"nodeIds": ["n", "b"], "review": self.tokens})])
-
-    def test_publish_rejected_before_next_poll(self):
-        self.open("nodes?tab=publish")
-        expect(self.button("确认发布")).to_be_enabled()
-        self.tokens["n"] = "new"
-        self.button("确认发布").click()
-        modal = self.page.locator(".arco-modal")
-        confirm = modal.get_by_role("button", name="确认发布")
-        expect(confirm).to_be_enabled()
-        confirm.click()
-        expect(modal).to_contain_text("机器配置发布状态已变化")
-        expect(confirm).to_be_disabled()
-        self.assertEqual(self.writes[0][2]["review"], {"n": "review-A"})
-        self.button("重新核对").click()
-        expect(modal).not_to_contain_text("机器配置发布状态已变化")
-        confirm.click()
-        expect(modal).to_have_count(0)
-        self.assertEqual(self.writes[-1][2]["review"], {"n": "new"})
+        self.assertEqual(self.writes, [("POST", "publish", {"nodeIds": ["n", "b"]})])
 
     def test_machine_confirmation_shares_poll(self):
         self.page.clock.install()
@@ -247,9 +196,8 @@ class Console(unittest.TestCase):
         confirm = self.page.locator(".arco-modal").get_by_role("button", name="确认发布")
         expect(confirm).to_be_enabled()
         self.assertEqual(len(reads), 1)
-        self.tokens["n"] = "changed"
         self.page.clock.fast_forward(5100)
-        expect(confirm).to_be_disabled()
+        expect(confirm).to_be_enabled()
         self.assertEqual(len(reads), 2)
 
     def test_large_and_local_previews(self):
@@ -309,7 +257,7 @@ class Console(unittest.TestCase):
             self.assertEqual(query["kind"], value)
             self.assertFalse({"minDurationMs", "blocked", "methods", "statusClasses"} & query.keys())
 
-    def test_traffic_range_and_history_guard(self):
+    def test_traffic_range_and_history(self):
         self.node["capabilities"] = [*NODE["capabilities"], "traffic-detail"]
         self.page.route("**/api/nodes/n/logs?*", lambda r: r.fulfill(json=dict(paths=[], bytes=0, requests=0)))
         with self.page.expect_request("**/api/nodes/n/logs?*") as pending:
@@ -321,53 +269,61 @@ class Console(unittest.TestCase):
         self.assertEqual(days, 7)
         expect(self.page.locator(".workspace")).to_contain_text("响应流量明细")
         self.page.route("**/api/nodes/n/revisions", lambda r: r.fulfill(json=[
-            dict(revision=1, status="historical", certificateError="证书不在有效期内",
-                 certificateExpiresAt="2020-01-01T00:00:00Z"),
-            dict(revision=2, status="historical", certificateExpiresAt="2099-01-01T00:00:00Z")]))
+            dict(revision=1, status="historical"), dict(revision=2, status="historical")]))
         self.open("nodes/detail?id=n&tab=history")
-        expect(self.page.locator(".workspace")).to_contain_text("证书不在有效期内")
-        expect(self.button("回退至此版")).to_have_count(1)
+        expect(self.button("回退至此版")).to_have_count(2)
 
-    def test_history_snapshot_pin(self):
-        requests = []
+    def test_sparse_history_paging(self):
+        reads = []
         def history(route):
             body = route.request.post_data_json
-            requests.append(body)
-            older = body.get("positions", {}).get("n", {}).get("cursor") == "older"
-            data = dict(entries=[dict(time="2026-12-10T00:00:00Z", kind="access", status=200,
-                                      path="/older" if older else "/recent")], more=not older,
-                        starts={"n": {"cursor": "older" if older else "snapshot"}},
-                        positions={"n": {"cursor": "older"}})
-            route.fulfill(json=data)
+            cursor = body.get("positions", {}).get("n", {}).get("cursor", "snapshot")
+            reads.append((cursor, body))
+            start, count, next_cursor = {
+                "snapshot": (0, 0, "one"),
+                "one": (0, 2, "two"),
+                "two": (2, 0, "three"),
+                "three": (2, 98, "tail"),
+                "tail": (100, 3, None),
+            }[cursor]
+            entries = [dict(time="2026-12-10T00:00:00Z", kind="access", status=502, path=f"/match-{i:03}")
+                       for i in range(start, start + count)]
+            route.fulfill(json=dict(entries=entries, more=bool(next_cursor), scanLimited=bool(next_cursor),
+                                    starts={"n": {"cursor": cursor}}, positions={"n": {"cursor": next_cursor}}))
+        self.page.route("**/api/logs/query", history)
+        self.open("logs?scope=node%3An&minutes=60&preset=5xx")
+        self.page.get_by_label("日志关键词").fill("match")
+        self.button("查询").click()
+        view = self.page.locator(".workspace")
+        expect(view).to_contain_text("第 1 页 · 100 条")
+        expect(view).to_contain_text("/match-099")
+        self.assertEqual([r["limit"] for _, r in reads], [100, 100, 98, 98])
+        self.button("下一页").first.click()
+        expect(view).to_contain_text("第 2 页 · 3 条")
+        expect(view).to_contain_text("/match-100")
+        expect(self.button("下一页").first).to_be_disabled()
+        self.button("上一页").first.click()
+        expect(view).to_contain_text("/match-000")
+        self.assertEqual(reads[5][1]["positions"]["n"]["cursor"], "snapshot")
+        for _, request in reads:
+            self.assertEqual((request["since"], request["search"], request["preset"]),
+                             (reads[0][1]["since"], "match", "5xx"))
+        self.button("查询").click()
+        expect(self.button("下一页").first).to_be_enabled()
+        self.assertNotIn("positions", reads[-4][1])
+
+    def test_no_empty_last_page(self):
+        def history(route):
+            cursor = route.request.post_data_json.get("positions", {}).get("n", {}).get("cursor")
+            rows = [] if cursor else [dict(kind="access", status=200, path="/last-match",
+                                           time="2026-12-10T00:00:00Z")] * 100
+            route.fulfill(json=dict(entries=rows, more=not cursor, positions={"n": {"cursor": "end"}}))
         self.page.route("**/api/logs/query", history)
         self.open("logs?scope=node%3An&minutes=60")
         self.button("查询").click()
         self.button("下一页").first.click()
-        expect(self.page.locator(".workspace")).to_contain_text("/older")
-        self.button("第一页").first.click()
-        expect(self.page.locator(".workspace")).to_contain_text("/recent")
-        self.assertEqual(requests[-1]["positions"]["n"]["cursor"], "snapshot")
-        self.assertEqual(requests[0]["since"], requests[-1]["since"])
-        self.button("查询").click()
-        expect(self.button("下一页").first).to_be_enabled()
-        self.assertNotIn("positions", requests[-1])
-
-    def test_migration_receipts(self):
-        self.page.clock.install()
-        self.open("nodes?tab=migrations&migration=m")
-        drawer = self.page.locator(".arco-drawer")
-        expect(drawer).to_contain_text("192.0.2.0/24")
-        expect(self.button("从旧节点移除已迁服务")).to_be_disabled()
-        expect(self.button("重新验证目标")).to_be_enabled()
-        self.migration["domainRules"][0]["matched"] = True
-        self.page.clock.fast_forward(8500)
-        expect(self.button("从旧节点移除已迁服务")).to_be_enabled()
-        self.migration.update(status="retired", retirementRevision=7)
-        self.page.clock.fast_forward(8500)
-        expect(drawer).to_contain_text("已请求撤源，等待来源确认")
-        self.migration.update(sourceConfirmed=True)
-        self.page.clock.fast_forward(8500)
-        expect(drawer).to_contain_text("来源已确认撤源")
+        expect(self.page.locator(".workspace")).to_contain_text("第 1 页 · 100 条 · 每页 100 条 · 已到最后一页")
+        expect(self.button("下一页").first).to_be_disabled()
 
     def test_monitor_selection_and_return(self):
         self.page.clock.install()
@@ -448,29 +404,6 @@ class Console(unittest.TestCase):
         for _ in range(3):
             self.page.keyboard.press("Tab")
             expect(self.page.locator(".sidebar :focus")).to_have_count(0)
-
-    def test_member_access_confirmation(self):
-        users = [dict(id="owner", name="Operator", current=True), dict(id="member", name="Colleague", disabled=False)]
-        self.page.route("**/api/console-access", lambda route: route.fulfill(json=dict(allowlist=[], clientIp="127.0.0.1")))
-        self.page.route("**/api/account/invitations", lambda route: route.fulfill(
-            json=dict(enabled=True, invitations=[], members=users)))
-
-        def set_access(route):
-            self.writes.append((route.request.method, route.request.post_data_json))
-            users[1]["disabled"] = route.request.post_data_json["disabled"]
-            route.fulfill(json={"ok": True})
-
-        self.page.route("**/api/account/members/member", set_access)
-        self.open("alerts?tab=settings&section=security")
-        expect(self.button("停用")).to_have_count(1)
-        self.button("停用").click()
-        expect(self.page.get_by_text(re.compile("成员「Colleague」"))).to_be_visible()
-        self.assertEqual(self.writes, [])
-        self.button("确认停用").click()
-        self.button("启用").click()
-        self.button("确认启用").click()
-        expect(self.button("停用")).to_have_count(1)
-        self.assertEqual(self.writes, [("PUT", dict(disabled=True, confirm=True)), ("PUT", dict(disabled=False, confirm=True))])
 
     def test_http01_candidates_and_dns_notice(self):
         def preview(route):

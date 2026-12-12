@@ -54,6 +54,19 @@ type attempt struct {
 	count int
 	reset time.Time
 }
+
+const (
+	consoleUserKind = "console-user"
+	consoleOwner    = "owner"
+)
+
+type consoleUser struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	LoginName string `json:"loginName,omitempty"`
+	Disabled  bool   `json:"disabled,omitempty"`
+}
+
 type administrator struct {
 	Username string
 	Hash     []byte
@@ -148,15 +161,10 @@ func (s *Server) bootstrap() error {
 		} else if err != nil {
 			return err
 		}
-		if _, err = load[consoleUser](tx, consoleUserKind, legacyConsoleUser); !errors.Is(err, sql.ErrNoRows) {
+		if _, err = load[consoleUser](tx, consoleUserKind, consoleOwner); !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		owner := consoleUser{ID: legacyConsoleUser, Name: admin.Username}
-		if s.wechat != nil && len(s.wechat.allowlist) == 1 {
-			for wxID := range s.wechat.allowlist {
-				owner.WechatKey = s.wechat.identityKey(wxID)
-			}
-		}
+		owner := consoleUser{ID: consoleOwner, Name: admin.Username}
 		return put(tx, consoleUserKind, owner.ID, owner)
 	})
 	if err != nil {
@@ -181,13 +189,12 @@ func (s *Server) routes() {
 	s.consoleIPRoutes()
 	s.route("POST /api/logout", true, s.logout)
 	s.route("GET /api/session", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
-		user, err := s.sessionUser(r)
+		user, err := load[consoleUser](s.db, consoleUserKind, consoleOwner)
 		return map[string]string{"username": user.Name, "version": s.opts.Version}, err
 	})
 	s.accountRoutes()
 	s.uptimeRoutes()
 	s.passkeyRoutes()
-	s.invitationRoutes()
 	s.nodeRoutes()
 	s.configRoutes()
 	s.tagRoutes()
@@ -261,30 +268,13 @@ func (s *Server) baseURL(r *http.Request) string {
 	return scheme + "://" + r.Host
 }
 func (s *Server) authenticated(r *http.Request) bool {
-	_, err := sessionUserID(s.db, r)
-	return err == nil
-}
-
-func sessionUserID(db queryer, r *http.Request) (string, error) {
 	cookie, err := r.Cookie("ngp_session")
 	if err != nil || len(cookie.Value) != 43 {
-		return "", problem(401, "请先登录")
+		return false
 	}
-	var id string
-	err = db.QueryRow("SELECT user_id FROM sessions JOIN objects ON kind='console-user' AND id=user_id WHERE hash=? AND expires>? AND user_id<>'' AND COALESCE(json_extract(body,'$.disabled'),0)=0",
-		hash(cookie.Value), time.Now().Unix()).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = problem(401, "请先登录")
-	}
-	return id, err
-}
-
-func (s *Server) sessionUser(r *http.Request) (consoleUser, error) {
-	id, err := sessionUserID(s.db, r)
-	if err != nil {
-		return consoleUser{}, err
-	}
-	return load[consoleUser](s.db, consoleUserKind, id)
+	var active int
+	return s.db.QueryRow("SELECT 1 FROM sessions JOIN objects ON kind=? AND id=user_id WHERE hash=? AND expires>? AND user_id=? AND COALESCE(json_extract(body,'$.disabled'),0)=0",
+		consoleUserKind, hash(cookie.Value), time.Now().Unix(), consoleOwner).Scan(&active) == nil
 }
 
 func (s *Server) allowLoginAttempt(key string) error {
@@ -319,17 +309,14 @@ func (s *Server) clearLoginAttempts(key string) {
 	s.loginMu.Unlock()
 }
 
-func (s *Server) startSession(w http.ResponseWriter, r *http.Request, userID string, started time.Time, verify func(*sql.Tx) error) (string, error) {
-	if userID == "" {
-		return "", problem(401, "请先登录")
-	}
+func (s *Server) startSession(w http.ResponseWriter, r *http.Request, verify func(*sql.Tx) error) (string, error) {
 	now := time.Now()
 	token := secret(32)
 	exp := now.Add(12 * time.Hour)
 	var username string
 	if err := transaction(s.db, func(tx *sql.Tx) error {
-		user, err := load[consoleUser](tx, consoleUserKind, userID)
-		if errors.Is(err, sql.ErrNoRows) || user.Disabled || (user.LastDisabled != nil && !started.After(*user.LastDisabled)) {
+		user, err := load[consoleUser](tx, consoleUserKind, consoleOwner)
+		if errors.Is(err, sql.ErrNoRows) || user.Disabled {
 			return problem(401, "帐号已停用或登录已失效")
 		}
 		if err != nil {
@@ -344,7 +331,7 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, userID str
 		if _, err := tx.Exec("DELETE FROM sessions WHERE expires<=?", now.Unix()); err != nil {
 			return err
 		}
-		_, err = tx.Exec("INSERT INTO sessions(hash,expires,user_id) VALUES(?,?,?)", hash(token), exp.Unix(), userID)
+		_, err = tx.Exec("INSERT INTO sessions(hash,expires,user_id) VALUES(?,?,?)", hash(token), exp.Unix(), consoleOwner)
 		return err
 	}); err != nil {
 		return "", err

@@ -13,7 +13,6 @@ import (
 
 type logPosition struct {
 	CatchingUp bool   `json:"catchingUp,omitempty"`
-	Wait       uint8  `json:"wait,omitempty"`
 	Cursor     string `json:"cursor,omitempty"`
 	Offset     int    `json:"offset,omitempty"`
 	Done       bool   `json:"done,omitempty"`
@@ -40,7 +39,6 @@ type mergedLogs struct {
 	ScanLimited  bool                   `json:"scanLimited,omitempty"`
 	ScannedBytes int64                  `json:"scannedBytes,omitempty"`
 	ScannedUntil *time.Time             `json:"scannedUntil,omitempty"`
-	Earliest     *time.Time             `json:"earliest,omitempty"`
 	Partial      bool                   `json:"partial,omitempty"`
 	Missing      []logMissing           `json:"missing,omitempty"`
 	Stats        *protocol.LogStats     `json:"stats,omitempty"`
@@ -119,13 +117,13 @@ func (s *Server) parseLogQuery(r *http.Request) (logQueryInput, []Node, error) {
 		}
 	}
 	for nodeID, pos := range in.Positions {
-		if len(pos.Cursor) > protocol.MaxLogCursor || pos.Offset < 0 || pos.Offset > q.Limit ||
+		if len(pos.Cursor) > protocol.MaxLogCursor || pos.Offset < 0 || pos.Offset > protocol.MaxLogPageEntries ||
 			pos.Offset > 0 && pos.Cursor == "" {
 			return in, nil, problem(400, "日志分页位置无效")
 		}
 		if q.Follow {
 			// Older Master responses carried a history offset alongside the live cursor.
-			in.Positions[nodeID] = logPosition{Cursor: pos.Cursor, CatchingUp: pos.CatchingUp, Wait: pos.Wait}
+			in.Positions[nodeID] = logPosition{Cursor: pos.Cursor, CatchingUp: pos.CatchingUp}
 		}
 	}
 	ids := in.NodeIDs
@@ -149,6 +147,9 @@ func (s *Server) parseLogQuery(r *http.Request) (logQueryInput, []Node, error) {
 	if len(nodes) > 128 {
 		return in, nil, problem(400, "请选择最多 128 台机器查询日志")
 	}
+	if q.Follow && len(nodes) > q.Limit {
+		return in, nil, problem(400, "每次最多跟随 %d 台机器，请减少选择范围", q.Limit)
+	}
 	return in, nodes, nil
 }
 
@@ -165,10 +166,6 @@ func followLimits(limit int, ids []string, positions map[string]logPosition) map
 	quotas := make(map[string]int, len(ids))
 	if len(ids) == 0 {
 		return quotas
-	}
-	if len(ids) > limit {
-		slices.SortStableFunc(ids, func(a, b string) int { return int(positions[b].Wait) - int(positions[a].Wait) })
-		ids = ids[:limit]
 	}
 	var hot []string
 	for _, id := range ids {
@@ -212,13 +209,6 @@ func (s *Server) queryLogs(ctx context.Context, in logQueryInput, nodes []Node) 
 		if pos.Done {
 			continue
 		}
-		if limits != nil && nodeStatus(node).Status == "online" && slices.Contains(node.Capabilities, protocol.LogFollowCapability) && limits[node.ID] == 0 {
-			pos.Wait = uint8(min(int(pos.Wait)+1, 255))
-			result.Positions[node.ID] = pos
-			result.More = result.More || pos.CatchingUp
-			continue
-		}
-		pos.Wait = 0
 		requests++
 		go func() {
 			q := in.LogQuery
@@ -237,7 +227,10 @@ func (s *Server) queryLogs(ctx context.Context, in logQueryInput, nodes []Node) 
 				page.err = problem(409, "当前机器需要升级后才能使用该日志查询")
 				return
 			}
-			if q.Follow && !initialFollow {
+			if q.Page && (len(nodes) > 1 || !slices.Contains(node.Capabilities, protocol.LogSeekCapability)) {
+				// Merged pages replay partial batches. Older cursors also bind the batch size.
+				q.Limit = protocol.MaxLogPageEntries
+			} else if q.Follow && !initialFollow {
 				// Preserve every returned row and advance each cursor only once.
 				q.Limit = limits[node.ID]
 			}
@@ -264,6 +257,9 @@ func (s *Server) queryLogs(ctx context.Context, in logQueryInput, nodes []Node) 
 				result.Stats.Merge(*read.page.Stats)
 			}
 		} else {
+			if !in.Follow && read.page.ScannedUntil != nil && read.page.ScannedUntil.Before(in.Since) {
+				read.page.More, read.page.ScanLimited, read.page.Cursor = false, false, ""
+			}
 			pages = append(pages, read)
 		}
 	}
@@ -295,6 +291,7 @@ func (s *Server) queryLogs(ctx context.Context, in logQueryInput, nodes []Node) 
 
 func (out *mergedLogs) merge(pages []machineLogPage, limit int, follow bool) {
 	var cutoff *time.Time
+	var cutoffNode string
 	for i := range pages {
 		read := &pages[i]
 		page, pos := read.page, &read.position
@@ -313,15 +310,15 @@ func (out *mergedLogs) merge(pages []machineLogPage, limit int, follow bool) {
 		out.Gap = out.Gap || page.Gap
 		out.ScanLimited = out.ScanLimited || page.ScanLimited
 		out.ScannedBytes += page.ScannedBytes
-		if page.Earliest != nil && (out.Earliest == nil || page.Earliest.Before(*out.Earliest)) {
-			out.Earliest = page.Earliest
-		}
 		if page.ScannedUntil != nil {
 			if out.ScannedUntil == nil || page.ScannedUntil.After(*out.ScannedUntil) {
 				out.ScannedUntil = page.ScannedUntil
 			}
-			if page.ScanLimited && (cutoff == nil || page.ScannedUntil.After(*cutoff)) {
-				cutoff = page.ScannedUntil
+			// A row limit, byte limit or scan budget can all leave more
+			// records on this machine, including ties within one second.
+			if page.More && (cutoff == nil || page.ScannedUntil.After(*cutoff) ||
+				page.ScannedUntil.Equal(*cutoff) && read.node < cutoffNode) {
+				cutoff, cutoffNode = page.ScannedUntil, read.node
 			}
 		}
 		for _, row := range page.Entries[min(pos.Offset, len(page.Entries)):] {
@@ -341,11 +338,9 @@ func (out *mergedLogs) merge(pages []machineLogPage, limit int, follow bool) {
 	})
 	if !follow {
 		end := min(limit, len(out.Entries))
-		// A sparse machine may still have older matches than its scan boundary.
-		// Keep other machines' older rows for a later page to preserve ordering.
 		if cutoff != nil {
 			for i, row := range out.Entries[:end] {
-				if row.Time.Before(*cutoff) {
+				if row.Time.Before(*cutoff) || row.Time.Equal(*cutoff) && row.NodeID > cutoffNode {
 					end = i
 					break
 				}

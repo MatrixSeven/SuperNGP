@@ -33,9 +33,14 @@ func resolveUpstream(u protocol.Upstream, node string) (protocol.Upstream, error
 	return u, nil
 }
 
+func normalizeRoutes(site *protocol.Site) {
+	if site.Routes == nil {
+		site.Routes = []protocol.Route{}
+	}
+}
+
 func resolveSite(db queryer, draft protocol.Site, node string) (protocol.Site, []protocol.Upstream, error) {
 	site := draft
-	site.DraftVersion = ""
 	site.NodeIDs = nil
 	if site.ManagedIngress != nil && site.RedirectHTTPS {
 		if site.HTTPPort == 0 || site.HTTPSPort == 0 {

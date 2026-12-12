@@ -19,16 +19,6 @@ func (s *Server) deleteCertificate(_ http.ResponseWriter, r *http.Request) (any,
 		if err != nil {
 			return err
 		}
-		// Inline credentials are the only handle to the unfinished TXT cleanup.
-		if c.Challenge == "dns-01" && c.DomainID == "" {
-			var pending bool
-			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM objects WHERE kind=? AND json_extract(body,'$.certificateId')=?)", dnsCleanupKind, id).Scan(&pending); err != nil {
-				return err
-			}
-			if pending {
-				return problem(409, "DNS-01 临时验证记录正在清理，请稍后再删除证书")
-			}
-		}
 		var active bool
 		err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM http01_jobs WHERE certificate=? AND status='active')", id).Scan(&active)
 		if err != nil {

@@ -47,14 +47,14 @@ func fixtureAt(t *testing.T, dir string) *fixture {
 	jar, _ := cookiejar.New(nil)
 	f := &fixture{t, s, h, &http.Client{Jar: jar}}
 	t.Cleanup(func() { h.Close(); s.Close() })
-	f.authenticate(legacyConsoleUser)
+	f.authenticate()
 	return f
 }
-func (f *fixture) authenticate(userID string) {
+func (f *fixture) authenticate() {
 	f.t.Helper()
 	req := httptest.NewRequest(http.MethodPost, f.server.URL, nil)
 	out := httptest.NewRecorder()
-	if _, err := f.core.startSession(out, req, userID, time.Now(), nil); err != nil {
+	if _, err := f.core.startSession(out, req, nil); err != nil {
 		f.t.Fatal(err)
 	}
 	f.client.Jar.SetCookies(req.URL, out.Result().Cookies())
@@ -227,7 +227,7 @@ func TestFrozenReleaseRollbackAndMigration(t *testing.T) {
 		t.Fatal("partial batch publish committed")
 	}
 	v.Name = "draft"
-	f.call("PUT", "/api/services/"+v.ID, v, 200, "", &v)
+	f.call("PUT", "/api/services/"+v.ID, v, 200, "", nil)
 	revision1, e := revision(f.core.db, a.NodeID, original)
 	if e != nil || revision1.Sites[0].Name != "alpha" {
 		t.Fatal("draft altered old snapshot")
@@ -245,10 +245,10 @@ func TestFrozenReleaseRollbackAndMigration(t *testing.T) {
 	input := map[string]any{"sourceId": a.NodeID, "targetId": b.NodeID, "allowLocalUpstreams": true}
 	// A display-only rename is safe, while a real route draft must still block migration.
 	v.Routes[0].Target = "http://127.0.0.1:9010"
-	f.call("PUT", "/api/services/"+v.ID, v, 200, "", &v)
+	f.call("PUT", "/api/services/"+v.ID, v, 200, "", nil)
 	f.call("POST", "/api/migrations", input, 409, "", nil)
 	v.Routes[0].Target = "http://127.0.0.1:9000"
-	f.call("PUT", "/api/services/"+v.ID, v, 200, "", &v)
+	f.call("PUT", "/api/services/"+v.ID, v, 200, "", nil)
 	input["allowLocalUpstreams"] = false
 	f.call("POST", "/api/migrations", input, 409, "", nil)
 	input["allowLocalUpstreams"] = true
@@ -351,11 +351,6 @@ func TestTelemetryLogsAndRetention(t *testing.T) {
 }
 func pair(t *testing.T, domain string) (string, string) {
 	t.Helper()
-	return pairValidDuring(t, domain, time.Now().Add(-time.Hour), time.Now().Add(90*24*time.Hour))
-}
-
-func pairValidDuring(t *testing.T, domain string, start, end time.Time) (string, string) {
-	t.Helper()
 	key, e := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if e != nil {
 		t.Fatal(e)
@@ -364,7 +359,7 @@ func pairValidDuring(t *testing.T, domain string, start, end time.Time) (string,
 	if e != nil {
 		t.Fatal(e)
 	}
-	template := x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: domain}, DNSNames: []string{domain}, NotBefore: start, NotAfter: end, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, KeyUsage: x509.KeyUsageDigitalSignature}
+	template := x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: domain}, DNSNames: []string{domain}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(90 * 24 * time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, KeyUsage: x509.KeyUsageDigitalSignature}
 	if ip := net.ParseIP(domain); ip != nil {
 		template.DNSNames = nil
 		template.IPAddresses = []net.IP{ip}
@@ -392,7 +387,7 @@ func TestCertificateBindingAndAlertDelivery(t *testing.T) {
 	site := f.site(a.NodeID, "tls", 8100)
 	site.HTTPSPort = 8443
 	site.CertificateID = cert.ID
-	f.call("PUT", "/api/services/"+site.ID, site, 200, "", &site)
+	f.call("PUT", "/api/services/"+site.ID, site, 200, "", nil)
 	original := f.publish(a.NodeID)
 	other := f.publish(b.NodeID)
 	site.Name = "unpublished edit"
@@ -452,7 +447,7 @@ func TestSharedWildcardRotationAndCertificateDeletion(t *testing.T) {
 		site := f.site(node.NodeID, name, 8080)
 		site.Domains = []string{name + ".example.test"}
 		site.HTTPSPort, site.CertificateID = 8443, c.ID
-		f.call("PUT", "/api/services/"+site.ID, site, 200, "", &site)
+		f.call("PUT", "/api/services/"+site.ID, site, 200, "", nil)
 		revisions[node.NodeID] = f.publish(node.NodeID)
 		workers[node.NodeID], sites[node.NodeID] = node, site
 	}

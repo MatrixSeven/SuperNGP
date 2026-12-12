@@ -94,11 +94,9 @@ export default function SiteForm({
     (site.maxBodyMiB && site.maxBodyMiB !== 1)
   )
   async function save(reviewPublication: boolean) {
-    if (site.id && !site.draftVersion) throw Error('缺少草稿版本，请重新打开编辑器后再保存。')
     const path = '/services' + (site.id ? '/' + ident(site.id) : '')
-    const result = configChanged
-      ? await saveConfig(path)
-      : await request<Site>(path, 'PATCH', { name: site.name, draftVersion: site.draftVersion })
+    const payload = configChanged ? configPayload() : { ...initial, name: site.name }
+    const result = await request<Site>(path, site.id ? 'PUT' : 'POST', payload)
     setInitial(result)
     setSite(editorDefaults(result))
     setDomains(result.domains.join('\n'))
@@ -106,7 +104,7 @@ export default function SiteForm({
     Message.success(configChanged ? '配置已保存' : '服务资料已保存')
     saved(result, reviewPublication ? 'review' : configChanged ? 'draft' : 'details')
   }
-  async function saveConfig(path: string) {
+  function configPayload() {
     const payload = {
       ...site,
       routes: site.routes.map((route) => route.staticPaths ? {
@@ -133,7 +131,7 @@ export default function SiteForm({
       const restriction = certificateRestriction(certificate)
       if (restriction) throw Error(restriction)
     }
-    return request<Site>(path, site.id ? 'PUT' : 'POST', payload)
+    return payload
   }
   return (
     <FormDialog

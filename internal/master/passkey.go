@@ -34,7 +34,6 @@ type passkeyService struct {
 }
 
 type passkeyFlow struct {
-	started                 time.Time
 	path, sessionHash, name string
 	session                 webauthn.SessionData
 }
@@ -52,18 +51,9 @@ type passkeyRecord struct {
 	UserID     string              `json:"userId,omitempty"`
 }
 
-func (key passkeyRecord) owner() string {
-	if key.UserID == "" {
-		return legacyConsoleUser
-	}
-	return key.UserID
-}
-
-func (p *passkeyService) userHandle(userID string) []byte {
-	if userID == legacyConsoleUser {
-		return p.userID
-	}
-	return []byte(userID)
+func (key passkeyRecord) isOwner() bool {
+	// Credentials enrolled before the userId field belong to the administrator.
+	return key.UserID == "" || key.UserID == consoleOwner
 }
 
 type passkeyUser struct {
@@ -169,14 +159,10 @@ func (s *Server) passkeyRoutes() {
 }
 
 func (s *Server) passkeyList(_ http.ResponseWriter, r *http.Request) (any, error) {
-	owner, err := sessionUserID(s.db, r)
-	if err != nil {
-		return nil, err
-	}
 	items, err := list[passkeyRecord](s.db, passkeyKind)
 	rows := make([]passkeySummary, 0, len(items))
 	for _, item := range items {
-		if item.owner() == owner {
+		if item.isOwner() {
 			rows = append(rows, item.passkeySummary)
 		}
 	}
@@ -185,15 +171,11 @@ func (s *Server) passkeyList(_ http.ResponseWriter, r *http.Request) (any, error
 
 func (s *Server) removePasskey(_ http.ResponseWriter, r *http.Request) (any, error) {
 	err := transaction(s.db, func(tx *sql.Tx) error {
-		owner, err := sessionUserID(tx, r)
-		if err != nil {
-			return err
-		}
 		key, err := load[passkeyRecord](tx, passkeyKind, r.PathValue("id"))
 		if err != nil {
 			return err
 		}
-		if key.owner() != owner {
+		if !key.isOwner() {
 			return sql.ErrNoRows
 		}
 		return remove(tx, passkeyKind, key.ID)
@@ -216,7 +198,7 @@ func (s *Server) passkeyRegisterOptions(w http.ResponseWriter, r *http.Request) 
 	}
 	cookie, _ := r.Cookie("ngp_session")
 	sessionHash := hash(cookie.Value)
-	user, err := s.sessionUser(r)
+	user, err := load[consoleUser](s.db, consoleUserKind, consoleOwner)
 	if err != nil {
 		return nil, err
 	}
@@ -227,11 +209,11 @@ func (s *Server) passkeyRegisterOptions(w http.ResponseWriter, r *http.Request) 
 	}
 	exclusions := make([]protocol.CredentialDescriptor, 0, len(rows))
 	for _, row := range rows {
-		if row.owner() == user.ID {
+		if row.isOwner() {
 			exclusions = append(exclusions, row.Credential.Descriptor())
 		}
 	}
-	options, session, err := p.auth.BeginRegistration(passkeyUser{id: p.userHandle(user.ID), name: user.Name}, webauthn.WithExclusions(exclusions))
+	options, session, err := p.auth.BeginRegistration(passkeyUser{id: p.userID, name: user.Name}, webauthn.WithExclusions(exclusions))
 	if err != nil {
 		return nil, err
 	}
@@ -245,26 +227,19 @@ func (s *Server) passkeyRegisterFinish(w http.ResponseWriter, r *http.Request) (
 	}
 	cookie, _ := r.Cookie("ngp_session")
 	sessionHash := hash(cookie.Value)
-	owner, err := sessionUserID(s.db, r)
-	if err != nil {
-		return nil, err
-	}
 	flow, err := p.consumeFlow(w, r, passkeyRegisterPath, sessionHash)
 	if err != nil {
 		return nil, err
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
-	credential, err := p.auth.FinishRegistration(passkeyUser{id: p.userHandle(owner)}, flow.session, r)
+	credential, err := p.auth.FinishRegistration(passkeyUser{id: p.userID}, flow.session, r)
 	if err != nil {
 		return nil, problem(400, "通行密钥注册验证失败，请重试")
 	}
 	row := passkeyRecord{passkeySummary: passkeySummary{
 		ID: hash(string(credential.ID)), Name: flow.name, CreatedAt: time.Now().UTC(),
-	}, Credential: *credential, UserID: owner}
+	}, Credential: *credential, UserID: consoleOwner}
 	err = transaction(s.db, func(tx *sql.Tx) error {
-		if _, err := sessionUserID(tx, r); err != nil {
-			return err
-		}
 		if _, err := load[passkeyRecord](tx, passkeyKind, row.ID); !errors.Is(err, sql.ErrNoRows) {
 			if err == nil {
 				return problem(409, "此通行密钥已注册")
@@ -277,7 +252,6 @@ func (s *Server) passkeyRegisterFinish(w http.ResponseWriter, r *http.Request) (
 }
 
 func (s *Server) passkeyLoginOptions(w http.ResponseWriter, r *http.Request) (any, error) {
-	started := time.Now()
 	p := s.passkeys
 	if err := s.checkPasskeyLogin(r); err != nil {
 		return nil, err
@@ -287,7 +261,7 @@ func (s *Server) passkeyLoginOptions(w http.ResponseWriter, r *http.Request) (an
 		return nil, err
 	}
 	var active int
-	if err := s.db.QueryRow("SELECT 1 FROM objects WHERE kind=? LIMIT 1", passkeyKind).Scan(&active); err != nil {
+	if err := s.db.QueryRow("SELECT 1 FROM objects WHERE kind=? AND COALESCE(json_extract(body,'$.userId'),'') IN ('',?) LIMIT 1", passkeyKind, consoleOwner).Scan(&active); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, problem(409, "请先登录控制台并添加通行密钥")
 		}
@@ -297,7 +271,7 @@ func (s *Server) passkeyLoginOptions(w http.ResponseWriter, r *http.Request) (an
 	if err != nil {
 		return nil, err
 	}
-	return options, p.saveFlow(w, r, passkeyFlow{path: passkeyLoginPath, started: started, session: *session})
+	return options, p.saveFlow(w, r, passkeyFlow{path: passkeyLoginPath, session: *session})
 }
 
 func (s *Server) checkPasskeyLogin(r *http.Request) error {
@@ -326,17 +300,16 @@ func (s *Server) passkeyLoginFinish(w http.ResponseWriter, r *http.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		expected := p.userHandle(key.owner())
-		if !bytes.Equal(expected, userHandle) {
+		if !key.isOwner() || !bytes.Equal(p.userID, userHandle) {
 			return nil, errors.New("passkey belongs to another account")
 		}
 		previous = key
-		return passkeyUser{id: expected, credentials: []webauthn.Credential{key.Credential}}, nil
+		return passkeyUser{id: p.userID, credentials: []webauthn.Credential{key.Credential}}, nil
 	}, flow.session, r)
 	if err != nil || (credential.Authenticator.CloneWarning && !credential.Flags.BackupEligible) {
 		return nil, problem(401, "通行密钥验证失败，请重试或使用其他登录方式")
 	}
-	username, err := s.startSession(w, r, previous.owner(), flow.started, func(tx *sql.Tx) error {
+	username, err := s.startSession(w, r, func(tx *sql.Tx) error {
 		current, err := load[passkeyRecord](tx, passkeyKind, previous.ID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return problem(401, "通行密钥已移除")
@@ -344,7 +317,7 @@ func (s *Server) passkeyLoginFinish(w http.ResponseWriter, r *http.Request) (any
 		if err != nil {
 			return err
 		}
-		if current.owner() != previous.owner() || current.Credential.Authenticator.SignCount > credential.Authenticator.SignCount {
+		if !current.isOwner() || current.Credential.Authenticator.SignCount > credential.Authenticator.SignCount {
 			return problem(409, "通行密钥状态已更新，请重新登录")
 		}
 		now := time.Now().UTC()

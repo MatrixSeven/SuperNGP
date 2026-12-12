@@ -164,3 +164,29 @@ func TestLogPagesBoundedFilteredSearch(t *testing.T) {
 		t.Fatalf("expected a single matching row after oversized line, got %+v", last)
 	}
 }
+
+func TestLogSeekContinuesAtLastMatch(t *testing.T) {
+	r := &Runtime{Dir: t.TempDir()}
+	path := r.logPath("access")
+	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	line := func(i int, status int) string {
+		return fmt.Sprintf(`{"time":"2026-12-10T04:00:0%dZ","path":"/Hit/%d","status": %d}`+"\n", i, i, status)
+	}
+	old := line(1, 503) + line(2, 200) + line(3, 503)
+	if err := os.WriteFile(path, []byte(old+line(4, 503)+line(5, 504)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	q := protocol.LogQuery{Kind: "access", Page: true, Limit: 1, Search: "/hit", Status: 503}
+	first := r.query(q)
+	if len(first.Entries) != 1 || first.Entries[0].Path != "/Hit/4" || !first.More {
+		t.Fatal(first)
+	}
+	q.Cursor, q.Limit = first.Cursor, 2
+	next := r.query(q)
+	if len(next.Entries) != 2 || next.Entries[0].Path != "/Hit/3" || next.Entries[1].Path != "/Hit/1" ||
+		next.ScannedBytes != int64(len(old)) || next.More {
+		t.Fatal(next)
+	}
+}

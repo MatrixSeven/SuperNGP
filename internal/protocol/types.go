@@ -9,7 +9,6 @@ import (
 )
 
 const (
-	MaxResponseBytes            = 16 << 20 // decoded JSON, independent of transfer compression
 	JoinPath                    = "/api/worker/join"
 	RejoinPath                  = "/api/worker/rejoin"
 	SyncPath                    = "/api/worker/sync"
@@ -28,6 +27,7 @@ const (
 	HTTPPolicyCapability        = "site-http-policy"
 	LogFollowCapability         = "log-follow"
 	LogPageCapability           = "log-page"
+	LogSeekCapability           = "log-seek"
 	LogStructuredCapability     = "log-structured"
 	IPAccessCapability          = "site-ip-access"
 	IPRealCapability            = "site-ip-realip"
@@ -99,7 +99,6 @@ type Upstream struct {
 }
 
 type Site struct {
-	DraftVersion        string          `json:"draftVersion,omitempty"` // Master API only, never persisted or delivered.
 	LocalIngress        string          `json:"localIngress,omitempty"`
 	ManagedIngress      *ManagedIngress `json:"managedIngress,omitempty"`
 	DefaultHTTP         bool            `json:"defaultHttp,omitempty"`

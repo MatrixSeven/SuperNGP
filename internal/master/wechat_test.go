@@ -1,10 +1,12 @@
 package master
 
 import (
-	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -82,32 +84,9 @@ func newWX(t *testing.T) *wxFixture {
 }
 func (f *wxFixture) call(method, path string, code int, out any) *http.Response {
 	f.t.Helper()
-	return f.callBody(method, path, nil, code, out)
-}
-func (f *wxFixture) callBody(method, path string, input any, code int, out any) *http.Response {
-	f.t.Helper()
-	var body []byte
-	if input != nil {
-		if form, ok := input.(url.Values); ok {
-			body = []byte(form.Encode())
-		} else {
-			var err error
-			body, err = json.Marshal(input)
-			if err != nil {
-				f.t.Fatal(err)
-			}
-		}
-	}
-	req, err := http.NewRequest(method, f.panel.URL+path, bytes.NewReader(body))
+	req, err := http.NewRequest(method, f.panel.URL+path, nil)
 	if err != nil {
 		f.t.Fatal(err)
-	}
-	if input != nil {
-		if _, ok := input.(url.Values); ok {
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		} else {
-			req.Header.Set("Content-Type", "application/json")
-		}
 	}
 	resp, err := f.client.Do(req)
 	if err != nil {
@@ -126,16 +105,12 @@ func (f *wxFixture) callBody(method, path string, input any, code int, out any) 
 }
 func (f *wxFixture) qr() string {
 	f.t.Helper()
-	return f.qrInvite("")
-}
-func (f *wxFixture) qrInvite(token string) string {
-	f.t.Helper()
 	var qr struct {
 		ID  string
 		URL string
 		TTL int `json:"expires_in"`
 	}
-	f.callBody("POST", "/api/auth/wechat/qr", map[string]string{"invite": token}, 200, &qr)
+	f.call("POST", "/api/auth/wechat/qr", 200, &qr)
 	if qr.ID == "" || qr.URL != "https://fixture.test/qr" || qr.TTL != 120 {
 		f.t.Fatal("missing QR fields")
 	}
@@ -259,89 +234,36 @@ func TestWechatDisabledAndIncompleteConfiguration(t *testing.T) {
 	}
 }
 
-func (f *wxFixture) memberInvitation() string {
-	f.t.Helper()
-	f.call("GET", "/api/account/invitations", 401, nil)
-	f.poll(f.qr(), "confirmed")
-	var response struct{ URL string }
-	f.callBody("POST", "/api/account/invitations", map[string]string{"name": "测试成员"}, 200, &response)
-	link, err := url.Parse(response.URL)
-	if err != nil || link.RawQuery != "" || !strings.HasPrefix(link.Fragment, "invite?") {
-		f.t.Fatal("invite is not in the link fragment")
+func TestWechatQuotaHonorsTrustedIngress(t *testing.T) {
+	login := wechatLogin{flows: map[string]wechatFlow{}}
+	begin := func(unix bool, source string, want bool) string {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr = "192.0.2.1:4500"
+		if unix {
+			req.RemoteAddr = "@"
+			req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, &net.UnixAddr{Name: "/test.sock", Net: "unix"}))
+		}
+		req.Header.Set("X-Real-IP", source)
+		key, _ := login.begin(req, "qr", "", wechatQRTTL)
+		if (key != "") != want {
+			t.Fatalf("unexpected quota unix=%t ip=%s", unix, source)
+		}
+		return key
 	}
-	query, err := url.ParseQuery(strings.TrimPrefix(link.Fragment, "invite?"))
-	if err != nil || query.Get("token") == "" {
-		f.t.Fatal("missing invite token")
+	var key string
+	for range 8 {
+		key = begin(true, "192.0.2.1", true)
 	}
-	f.call("POST", "/api/logout", 200, nil)
-	return query.Get("token")
-}
-
-func (f *wxFixture) checkInvitedSession(token string) {
-	f.t.Helper()
-	var session struct{ Username string }
-	f.call("GET", "/api/session", 200, &session)
-	if session.Username != "测试成员" {
-		f.t.Fatalf("unexpected member name %q", session.Username)
+	begin(true, "::ffff:192.0.2.1", false)
+	begin(false, "192.0.2.2", false)
+	begin(true, "192.0.2.2", true)
+	expired := login.flows[key]
+	expired.expires = time.Now().Add(-time.Second)
+	login.flows[key] = expired
+	begin(false, "192.0.2.3", true)
+	for i := 3; len(login.flows) < 256; i++ {
+		begin(true, fmt.Sprintf("2001:db8::%x", i), true)
 	}
-	f.call("GET", "/api/nodes", 200, nil)
-	var roster struct {
-		Invitations []consoleInvite
-		Members     []consoleUser
-	}
-	f.call("GET", "/api/account/invitations", 200, &roster)
-	if len(roster.Invitations) != 0 || len(roster.Members) != 2 {
-		f.t.Fatal("member or invitation state not updated")
-	}
-	f.callBody("POST", "/api/auth/wechat/qr", map[string]string{"invite": token}, 409, nil)
-}
-
-func TestWechatInvitationDesktop(t *testing.T) {
-	f := newWX(t)
-	token := f.memberInvitation()
-	stamp := time.Now()
-	invalid := signedFixtureProof("803", stamp)
-	invalid.Sign = strings.Repeat("A", 64)
-	f.mu.Lock()
-	f.proof = invalid
-	f.mu.Unlock()
-	f.poll(f.qrInvite(token), "invalid")
-	f.call("GET", "/api/session", 401, nil)
-
-	f.mu.Lock()
-	f.proof = signedFixtureProof("803", stamp)
-	f.mu.Unlock()
-	f.poll(f.qrInvite(token), "confirmed")
-	f.checkInvitedSession(token)
-	f.call("POST", "/api/logout", 200, nil)
-	f.mu.Lock()
-	f.proof = signedFixtureProof("803", stamp.Add(time.Second))
-	f.mu.Unlock()
-	f.poll(f.qr(), "confirmed")
-	f.checkInvitedSession(token)
-}
-
-func TestWechatInvitationMobile(t *testing.T) {
-	f := newWX(t)
-	token := f.memberInvitation()
-	f.mu.Lock()
-	f.proof = signedFixtureProof("804", time.Now())
-	f.mu.Unlock()
-	start := f.callBody("POST", "/api/auth/wechat/start", url.Values{"invite": {token}}, 303, nil)
-	gateway, err := url.Parse(start.Header.Get("Location"))
-	if err != nil || strings.Contains(gateway.String(), token) {
-		t.Fatal("invite was sent to mobile gateway")
-	}
-	callback, err := url.Parse(gateway.Query().Get("nextUrl"))
-	if err != nil || callback.Query().Get("state") == "" {
-		t.Fatal("missing callback state")
-	}
-	state := url.QueryEscape(callback.Query().Get("state"))
-	finish := f.call("GET", "/auth/wechat/callback?state="+state+"&token="+fixtureTicket+"%7C", 303, nil)
-	next, err := url.Parse(finish.Header.Get("Location"))
-	if err != nil || next.Query().Get("wechat") != "ready" {
-		t.Fatal("mobile invitation not ready")
-	}
-	f.call("POST", "/api/auth/wechat/finish?state="+state, 200, nil)
-	f.checkInvitedSession(token)
+	begin(true, "2001:db8::1000", false)
 }

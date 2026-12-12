@@ -272,12 +272,12 @@ def smoke(args):
         with socket.socket() as conflict:
             conflict.bind(("127.0.0.2", conflicting))
             conflict.listen()
-            changed = request(f"/api/services/{site_id}", "PUT", dict(service, httpPort=conflicting))
+            request(f"/api/services/{site_id}", "PUT", dict(service, httpPort=conflicting))
             bad_revision = publish(first)
             wait_for(lambda: node_row(first)["attemptedRevision"] == bad_revision and node_row(first)["applyError"], "reject conflicting listener")
             assert applied(first, rev1)
             assert proxy("127.0.0.2", listen, "/still-running").endswith(b"/still-running")
-        service = request(f"/api/services/{site_id}", "PUT", dict(service, draftVersion=changed["draftVersion"]))
+        request(f"/api/services/{site_id}", "PUT", service)
         restored = request(f"/api/nodes/{first}/rollback", "POST", {"revision": rev1})["revision"]
         wait_for(lambda: applied(first, restored), "rollback")
         print("PASS conflicting release preserved live config and rollback produced a new revision", flush=True)

@@ -13,21 +13,17 @@ interface QR {
 }
 const messages: Record<string, string> = {
   expired: '授权已过期，请重新获取二维码。',
-  denied: '此微信账号尚未加入，请通过邀请链接扫码。',
-  invite_invalid: '邀请已失效，请联系成员重新生成链接。',
-  already_joined: '此微信账号已加入，请从控制台登录页直接登录。',
+  denied: '此微信账号无权登录控制台。',
   invalid: '微信授权校验未通过，请重新登录。',
   unavailable: '微信登录服务暂时不可用。',
 }
 export default function WechatLogin({
   done,
   setFinishing,
-  invite,
   disabled,
 }: {
   done: (s: Session) => void
   setFinishing: (v: boolean) => void
-  invite: string
   disabled: boolean
 }) {
   const settings = useResource(
@@ -81,7 +77,7 @@ export default function WechatLogin({
     setScanned(false)
     async function start() {
       try {
-        const code = await request<QR>('/auth/wechat/qr', 'POST', invite ? { invite } : {}, ctl.signal)
+        const code = await request<QR>('/auth/wechat/qr', 'POST', {}, ctl.signal)
         if (ctl.signal.aborted) return
         if (!code.id || !code.url || !(code.expires_in > 0)) throw Error('微信服务未返回有效二维码')
         setQR(code)
@@ -117,21 +113,20 @@ export default function WechatLogin({
       ctl.abort()
       window.clearTimeout(timer)
     }
-  }, [attempt, open, done, invite])
+  }, [attempt, open, done])
 
   return (
     <>
       <ErrorBox error={mobileError} />
       <div className="wechat-entry">
         <form method="post" action="/api/auth/wechat/start">
-          <input type="hidden" name="next" value={invite ? '#overview' : location.hash} />
-          {invite && <input type="hidden" name="invite" value={invite} />}
+          <input type="hidden" name="next" value={location.hash} />
           <Button long size="large" icon={<IconWechat />}
             disabled={disabled || !settings.data?.enabled}
             htmlType={mobile ? 'submit' : 'button'}
             onClick={mobile ? undefined : () => setOpen(true)}
           >
-            {invite ? mobile ? '微信授权加入' : '微信扫码加入' : mobile ? '微信授权登录' : '微信扫码登录'}
+            {mobile ? '微信授权登录' : '微信扫码登录'}
           </Button>
         </form>
         {settings.error ? (
@@ -146,7 +141,7 @@ export default function WechatLogin({
         )}
       </div>
       <Modal
-        title={invite ? '微信扫码加入' : '微信扫码登录'}
+        title="微信扫码登录"
         visible={open}
         footer={null}
         onCancel={() => setOpen(false)}

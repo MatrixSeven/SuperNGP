@@ -82,7 +82,7 @@ export function NodeDetail({
   const plan = publication.data?.find((item) => item.nodeId === node.id)
   const history = useResource(
     (signal) =>
-      tab === 'history' ? request<{ revision: number; createdAt: string; status: string; certificateExpiresAt?: string; certificateError?: string }[]>(
+      tab === 'history' ? request<{ revision: number; createdAt: string; status: string }[]>(
         '/nodes/' + ident(node.id) + '/revisions',
         'GET',
         undefined,
@@ -105,7 +105,7 @@ export function NodeDetail({
             signal,
           )
         : Promise.resolve(null),
-    [node.id, node.appliedRevision, node.desiredRevision, showPreview, plan?.token],
+    [node.id, node.appliedRevision, node.desiredRevision, showPreview, plan?.action],
   )
   const reload = () => {
     saved()
@@ -256,7 +256,7 @@ export function NodeDetail({
             <PublicationChanges plan={plan} />
             {plan.action === 'sync' && <p>机器尚未回报目标 {rev(plan.desiredRevision)} 生效。请求同步会继续下发现有目标。</p>}
             {plan.action === 'retry' && <p>重试会用目标 {rev(plan.desiredRevision)} 的配置生成新的版本。</p>}
-            {plan.nodeStatus !== 'online' && <p>{plan.token ? '机器连接后才会接收目标配置。' : '当前显示最近一次回报。'}</p>}
+            {plan.nodeStatus !== 'online' && <p>{plan.action === 'sync' || canPublish(plan) ? '机器连接后才会接收目标配置。' : '当前显示最近一次回报。'}</p>}
           </div>}
           <div className="actions">
             <Segments
@@ -335,10 +335,6 @@ export function NodeDetail({
             columns={[
               { title: '版本', cell: (r) => <span className="mono">{rev(r.revision)}</span> },
               { title: '创建时间', cell: (r) => time(r.createdAt) },
-              { title: '快照证书最早到期', cell: (r) => <>
-                {time(r.certificateExpiresAt)}
-                {r.certificateError && <div><Chip tone="bad">{r.certificateError}</Chip></div>}
-              </> },
               {
                 title: '状态',
                 cell: (r) => (
@@ -362,7 +358,7 @@ export function NodeDetail({
               {
                 title: '操作',
                 cell: (r) =>
-                  unavailable || recovering || !!r.certificateError ? (
+                  unavailable || recovering ? (
                     '—'
                   ) : (
                     <LinkButton onClick={() => setRollback(r.revision)}>回退至此版</LinkButton>
@@ -440,8 +436,6 @@ export function NodeDetail({
           }}
         >
           <p>使用此版快照内容重新发布到 {node.name}。</p>
-          {history.data?.find((item) => item.revision === rollback)?.certificateExpiresAt &&
-            <p>使用历史证书，最早到期时间为 {time(history.data.find((item) => item.revision === rollback)?.certificateExpiresAt)}。提交时会再次校验证书。</p>}
         </FormDialog>
       )}
       {rejoin && !unavailable && (

@@ -17,11 +17,7 @@ func (s *Server) accountRoutes() {
 	s.route("PUT /api/system/password-login", true, s.setPasswordPolicy)
 	s.route("POST /api/account/logout-others", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		cookie, _ := r.Cookie("ngp_session")
-		userID, err := sessionUserID(s.db, r)
-		if err != nil {
-			return nil, err
-		}
-		result, err := s.db.Exec("DELETE FROM sessions WHERE user_id=? AND hash<>?", userID, hash(cookie.Value))
+		result, err := s.db.Exec("DELETE FROM sessions WHERE user_id=? AND hash<>?", consoleOwner, hash(cookie.Value))
 		if err != nil {
 			return nil, err
 		}

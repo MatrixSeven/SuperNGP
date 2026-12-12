@@ -50,8 +50,7 @@ type wechatLogin struct {
 
 type wechatFlow struct {
 	kind, nonce, address, host, qrKey, hash string
-	inviteKey, userID                       string
-	started, expires, pollAfter             time.Time
+	expires, pollAfter                      time.Time
 	busy                                    bool
 }
 
@@ -161,7 +160,7 @@ func (a *wechatLogin) begin(r *http.Request, kind, hash string, ttl time.Duratio
 		return "", wechatFlow{}
 	}
 	id := rand.Text()
-	flow := wechatFlow{kind: kind, started: now, nonce: rand.Text(), address: addr, host: r.Host, hash: hash, expires: now.Add(ttl), busy: true}
+	flow := wechatFlow{kind: kind, nonce: rand.Text(), address: addr, host: r.Host, hash: hash, expires: now.Add(ttl), busy: true}
 	a.flows[id] = flow
 	return id, flow
 }
@@ -243,6 +242,9 @@ func (a *wechatLogin) proofStatus(v wechatResponse) string {
 	if !hmac.Equal([]byte(v.Sign), []byte(strings.ToUpper(hex.EncodeToString(digest[:])))) {
 		return "invalid"
 	}
+	if !a.allowlist[v.UserID.String()] {
+		return "denied"
+	}
 	return "confirmed"
 }
 
@@ -259,20 +261,6 @@ func (s *Server) wechatQR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a := s.wechat
-	var input struct{ Invite string }
-	if r.ContentLength != 0 {
-		if err := read(r, &input); err != nil {
-			code, msg := statusOf(err)
-			wechatError(w, r, code, msg)
-			return
-		}
-	}
-	invite, err := invitationKey(s.db, input.Invite)
-	if err != nil {
-		code, msg := statusOf(err)
-		wechatError(w, r, code, msg)
-		return
-	}
 	id, flow := a.begin(r, "qr", "", wechatQRTTL)
 	if id == "" {
 		wechatError(w, r, 429, "微信登录请求过多，请稍后再试")
@@ -287,7 +275,6 @@ func (s *Server) wechatQR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	flow.qrKey = data.QRKey
-	flow.inviteKey = invite
 	flow.expires = time.Now().Add(wechatQRTTL)
 	a.settle(id, flow)
 	a.cookie(w, r, flow.nonce, int(wechatQRTTL.Seconds()))
@@ -302,11 +289,9 @@ func (s *Server) wechatPoll(w http.ResponseWriter, r *http.Request) {
 		send(w, r, 200, map[string]string{"status": status})
 		return
 	}
-	started := flow.started
 	flow.pollAfter = time.Now().Add(wechatPollDelay)
 	defer func() { a.settle(id, flow) }()
 	data, err := a.authorize(r.Context(), "qrcode/query", "qrKey", flow.qrKey, "")
-	var userID string
 	switch {
 	case err != nil:
 		wechatError(w, r, 502, "微信状态暂时不可用，请稍后再试")
@@ -318,7 +303,7 @@ func (s *Server) wechatPoll(w http.ResponseWriter, r *http.Request) {
 	case data.Status == 1:
 		status = "scanned"
 	case data.Status == 2:
-		userID, status = s.verifyWechatProof(data, flow.inviteKey)
+		status = s.verifyWechatProof(data)
 	default:
 		status = "expired"
 	}
@@ -327,7 +312,7 @@ func (s *Server) wechatPoll(w http.ResponseWriter, r *http.Request) {
 		a.cookie(w, r, "", -1)
 	}
 	if status == "confirmed" {
-		if _, err := s.startSession(w, r, userID, started, nil); err != nil {
+		if _, err := s.startSession(w, r, nil); err != nil {
 			code, msg := statusOf(err)
 			wechatError(w, r, code, msg)
 			return
@@ -348,11 +333,6 @@ func (s *Server) wechatStart(w http.ResponseWriter, r *http.Request) {
 		wechatError(w, r, 400, "微信授权请求无效")
 		return
 	}
-	invite, err := invitationKey(s.db, r.PostForm.Get("invite"))
-	if err != nil {
-		http.Redirect(w, r, "/?wechat=invite_invalid", http.StatusSeeOther)
-		return
-	}
 	hash := r.Form.Get("next")
 	if len(hash) > 1500 || !panelHash.MatchString(hash) {
 		hash = ""
@@ -362,7 +342,6 @@ func (s *Server) wechatStart(w http.ResponseWriter, r *http.Request) {
 		wechatError(w, r, 429, "微信登录请求过多，请稍后再试")
 		return
 	}
-	flow.inviteKey = invite
 	a.settle(id, flow)
 	callback := *a.origin
 	callback.Path = wechatCallbackPath
@@ -394,7 +373,7 @@ func (s *Server) wechatCallback(w http.ResponseWriter, r *http.Request) {
 	case len(q["token"]) != 1 || !wechatTicket.MatchString(ticket):
 		status = "invalid"
 	default:
-		flow.userID, status = s.exchangeWechatTicket(r.Context(), ticket, flow.inviteKey, flow.expires)
+		status = s.exchangeWechatTicket(r.Context(), ticket, flow.expires)
 	}
 	if status == "confirmed" && time.Now().Before(flow.expires) {
 		flow.kind, flow.expires = "mobile-ready", time.Now().Add(30*time.Second)
@@ -409,20 +388,20 @@ func (s *Server) wechatCallback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/?"+url.Values{"wechat": {status}}.Encode()+hash, http.StatusSeeOther)
 }
 
-func (s *Server) exchangeWechatTicket(ctx context.Context, ticket, inviteKey string, expires time.Time) (string, string) {
+func (s *Server) exchangeWechatTicket(ctx context.Context, ticket string, expires time.Time) string {
 	// A gateway ticket is valid for 24 h. Reserve before exchange against replay
 	// across simultaneous callbacks and process restarts.
 	if status := s.consumeWechatToken("ticket:"+ticket, 24*time.Hour); status != "" {
-		return "", status
+		return status
 	}
 	data, err := s.wechat.authorize(ctx, "wxenv/authorize", "", "", ticket)
 	if err != nil || data.Status != 2 {
-		return "", "unavailable"
+		return "unavailable"
 	}
 	if !time.Now().Before(expires) {
-		return "", "expired"
+		return "expired"
 	}
-	return s.verifyWechatProof(data, inviteKey)
+	return s.verifyWechatProof(data)
 }
 
 func (s *Server) wechatFinish(w http.ResponseWriter, r *http.Request) {
@@ -433,14 +412,14 @@ func (s *Server) wechatFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.URL.Query().Get("state")
-	flow, status := a.checkout(r, id, "mobile-ready")
+	_, status := a.checkout(r, id, "mobile-ready")
 	if status != "" {
 		wechatError(w, r, 409, "微信授权已失效，请重新登录")
 		return
 	}
 	a.settle(id, wechatFlow{})
 	a.cookie(w, r, "", -1)
-	username, err := s.startSession(w, r, flow.userID, flow.started, nil)
+	username, err := s.startSession(w, r, nil)
 	if err != nil {
 		code, msg := statusOf(err)
 		wechatError(w, r, code, msg)
@@ -472,15 +451,16 @@ func (s *Server) consumeWechatToken(key string, ttl time.Duration) string {
 	}
 	return ""
 }
-func (s *Server) verifyWechatProof(data wechatResponse, inviteKey string) (string, string) {
+func (s *Server) verifyWechatProof(data wechatResponse) string {
 	if state := s.wechat.proofStatus(data); state != "confirmed" {
-		return "", state
+		return state
 	}
 	if state := s.consumeWechatToken("proof:"+data.Sign, 2*time.Minute); state != "" {
-		return "", state
+		return state
 	}
-	return s.bindWechatIdentity(data.UserID.String(), inviteKey)
+	return "confirmed"
 }
+
 func wechatError(w http.ResponseWriter, r *http.Request, code int, msg string) {
 	send(w, r, code, map[string]string{"error": msg})
 }

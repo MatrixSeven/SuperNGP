@@ -7,43 +7,6 @@ import (
 	"super-ngp/internal/protocol"
 )
 
-func TestConditionalDraftWritesAndPartialRename(t *testing.T) {
-	f := newFixture(t)
-	node := f.joined("drafts")
-	site := f.site(node.NodeID, "alpha", 8123)
-	path := "/api/services/" + site.ID
-	var stale protocol.Site
-	f.call("GET", path, nil, 200, "", &stale)
-	site.Routes[0].Target = "http://example.test:81"
-	site.Domains = append(site.Domains, "alias.test")
-	f.call("PUT", path, site, 200, "", &site)
-	if site.DraftVersion == "" || site.DraftVersion == stale.DraftVersion {
-		t.Fatal("draft token did not change")
-	}
-	stale.Name = "attempted rename"
-	f.call("PUT", path, stale, 409, "", nil)
-	f.call("PATCH", path, stale, 409, "", nil)
-	f.call("PATCH", path, map[string]string{"name": "renamed", "draftVersion": site.DraftVersion}, 200, "", &site)
-	if site.Name != "renamed" || site.Routes[0].Target != "http://example.test:81" || len(site.Domains) != 2 {
-		t.Fatal("rename reverted a concurrent change")
-	}
-	noVersion := site
-	noVersion.DraftVersion = ""
-	f.call("PUT", path, noVersion, 409, "", nil)
-	stored, err := load[protocol.Site](f.core.db, "site", site.ID)
-	if err != nil || stored.DraftVersion != "" {
-		t.Fatal("API-only draft version persisted")
-	}
-	snap, err := revision(f.core.db, node.NodeID, f.publish(node.NodeID))
-	if err != nil || snap.Sites[0].DraftVersion != "" {
-		t.Fatal("draft version leaked into a worker snapshot")
-	}
-	site.Enabled = false
-	f.call("PUT", path, site, 200, "", nil)
-	site.Domains = append(site.Domains, "other.test")
-	f.call("PUT", path, site, 409, "", nil)
-}
-
 func TestCustomServicePreviewAndEmptyRoutes(t *testing.T) {
 	f := newFixture(t)
 	n := f.joined("preview")

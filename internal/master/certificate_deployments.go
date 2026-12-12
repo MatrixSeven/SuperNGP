@@ -125,12 +125,6 @@ func (s *Server) certificateDeployments(_ http.ResponseWriter, r *http.Request) 
 				return err
 			}
 			switch {
-			case node.RetiredAt != nil:
-				row.State = "retired"
-			case node.DetachPending:
-				row.State = "detaching"
-			case node.recovering():
-				row.State = "deferred"
 			case !hasDesired && !hasActual:
 				row.State = "draft"
 			case !hasDesired:
@@ -181,7 +175,6 @@ func snapshotChecksDomain(snap protocol.Snapshot, certID, domain string, port in
 func (s *Server) syncIssuedCertificate(_ http.ResponseWriter, r *http.Request) (any, error) {
 	id := r.PathValue("id")
 	revisions := map[string]int64{}
-	deferred := []string{}
 	var changed []string
 	err := transaction(s.db, func(tx *sql.Tx) error {
 		c, err := load[certRecord](tx, "certificate", id)
@@ -211,10 +204,6 @@ func (s *Server) syncIssuedCertificate(_ http.ResponseWriter, r *http.Request) (
 				if deployed.ID != id {
 					continue
 				}
-				if node.recovering() {
-					deferred = append(deferred, node.ID)
-					break
-				}
 				revisions[node.ID] = node.DesiredRevision
 				if deployed.ChainPEM == c.ChainPEM && deployed.KeyPEM == c.KeyPEM && (node.AttemptedRevision != node.DesiredRevision || node.ApplyError == "") {
 					break
@@ -238,7 +227,7 @@ func (s *Server) syncIssuedCertificate(_ http.ResponseWriter, r *http.Request) (
 				break
 			}
 		}
-		if len(revisions) == 0 && len(deferred) == 0 {
+		if len(revisions) == 0 {
 			return problem(409, "没有已发布的站点引用此证书，请先将证书绑定到服务再发布")
 		}
 		return nil
@@ -246,5 +235,5 @@ func (s *Server) syncIssuedCertificate(_ http.ResponseWriter, r *http.Request) (
 	if err == nil {
 		s.wake(changed...)
 	}
-	return map[string]any{"revisions": revisions, "updated": len(changed), "deferred": deferred}, err
+	return map[string]any{"revisions": revisions, "updated": len(changed)}, err
 }

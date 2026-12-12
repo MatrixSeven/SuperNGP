@@ -92,7 +92,7 @@ export function PasswordLoginSettings() {
       <div className="password-setting">
         <div>
           <strong>允许帐号密码登录</strong>
-          <p className="hint">此开关适用于所有成员。关闭后仍可用 Passkey 或微信登录。</p>
+          <p className="hint">关闭后仍可用 Passkey 或微信登录。</p>
         </div>
         <Switch aria-label="允许帐号密码登录" checked={isEnabled} loading={saving}
           disabled={!settings.data || !!settings.error} onChange={(next) => void updatePolicy(next)} />

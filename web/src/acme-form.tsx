@@ -111,7 +111,7 @@ export function ReissueCertificate({
         {!!cert.http01NodeIds?.length && <label className="check"><input type="checkbox" checked={automatic} onChange={(e) => setAutomatic(e.target.checked)} />改为自动选择入口，后续续期沿用</label>}
         <HTTPIngress names={cert.domains} siteId={cert.siteId} selected={automatic ? undefined : cert.http01NodeIds} />
       </>}
-      <p className="hint">签发后同步至在管机器，离线机器重连后同步。恢复对账中的机器暂缓同步。</p>
+      <p className="hint">签发成功后，所有使用这张证书的机器会校验配置并热重载 Nginx。离线节点重连后同步。</p>
     </FormDialog>
   )
 }

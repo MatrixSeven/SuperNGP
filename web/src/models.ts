@@ -90,7 +90,6 @@ export interface ConfigPreview {
 }
 
 export interface Site {
-  draftVersion?: string
   accessPolicyId?: string
   id: string
   name: string

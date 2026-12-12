@@ -321,7 +321,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
     : !canQuery ? '请选择一台机器查询日志'
     : !validRange ? '填写开始和结束时间后查询'
     : !submitted ? (followMode ? '选好条件后点击开始跟随' : '选好条件后点击查询')
-    : paged && pages.scanLimited ? '这批日志没有匹配记录，可以继续向前查找'
+    : paged && pages.notice ? pages.notice
     : '当前条件没有匹配的日志'
 
   const refresh = () => {
@@ -396,15 +396,19 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
       aria-label={position === 'top' ? '日志分页' : '日志页尾分页'}>
       <div className="log-page-caption">
         <span className="hint" role={position === 'top' ? 'status' : undefined}>
-          第 {pages.index + 1} 页 · {pages.ready ? displayRows.length + ' 条 · ' : ''}每页 {logsPerPage} 条
+          {pages.progress
+            ? `正在查询第 ${pages.progress.index + 1} 页 · 已找到 ${pages.progress.count} / ${logsPerPage} 条`
+            : `第 ${pages.index + 1} 页 · ${pages.ready ? displayRows.length + ' 条 · ' : ''}每页 ${logsPerPage} 条`}
+          {pages.ready && pages.notice && ' · ' + pages.notice}
         </span>
-        {position === 'top' && pages.scannedUntil && <span className="log-secondary"
+        {position === 'top' && (pages.scannedUntil || !!pages.scannedBytes) && <span className="log-secondary"
           title="本次查询在所选机器上读取的本地日志总量">
-          扫描至 {new Date(pages.scannedUntil).toLocaleTimeString('zh-CN', { hour12: false })}
-          {pages.scannedBytes ? ' · ' + bytes(pages.scannedBytes) : ''}
+          {pages.scannedUntil && '扫描至 ' + new Date(pages.scannedUntil).toLocaleString('zh-CN', { hour12: false })}
+          {!!pages.scannedBytes && (pages.scannedUntil ? ' · ' : '已扫描 ') + bytes(pages.scannedBytes)}
         </span>}
       </div>
       <div className="actions">
+        {pages.progress && <Button size="small" onClick={pages.stop}>停止查询</Button>}
         <Button size="small" disabled={disabled || !pages.index} onClick={() => turn(0)}>第一页</Button>
         <Button size="small" disabled={disabled || !pages.index} onClick={() => turn(pages.index - 1)}>上一页</Button>
         <Button size="small" disabled={disabled || !pages.more} onClick={() => turn(pages.index + 1)}>下一页</Button>
@@ -660,7 +664,6 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
           <Field label="结束时间"><input type="datetime-local" step={1} value={to} onChange={(e) => { setTo(e.target.value); setSubmittedKey(undefined) }}
             onKeyDown={(e) => { if (e.key === 'Enter') runQuery() }} /></Field>
         </div>}
-        {scope === 'retained' && pages.earliest && <p className="hint">可回溯到 {time(pages.earliest)}</p>}
         {scope === 'range' && <p className="hint">按所选时间查找，仅能读取机器上仍保留的日志。已轮转清理的记录无法回溯。</p>}
       </Panel>
 

@@ -49,7 +49,6 @@ interface Page {
   scanLimited?: boolean
   scannedUntil?: string
   scannedBytes?: number
-  earliest?: string
   missing?: { nodeId: string; error: string }[]
   partial?: boolean
   stats?: LogStats
@@ -69,6 +68,8 @@ export function useLogPages(query: LogQuery | undefined, minutes?: number, follo
   const followState = useRef<{ key: string; position?: Positions; count: number; rows: LogRow[] }>({ key, count: 0, rows: [] })
   const [selection, setSelection] = useState<Selection>()
   const [loading, setLoading] = useState(false)
+  const [progress, setProgress] = useState<{ index: number; count: number; bytes: number; until?: string }>()
+  const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const current = selection?.key === key ? selection : undefined
 
@@ -83,14 +84,40 @@ export function useLogPages(query: LogQuery | undefined, minutes?: number, follo
     const controller = new AbortController()
     pending.current = controller
     setError('')
+    setNotice('')
     setLoading(true)
+    if (!follow) setProgress({ index, count: 0, bytes: 0 })
     try {
-      const page = await request<Page>('/logs/query', 'POST', {
-        ...JSON.parse(boundQuery), positions: cursors[index], follow,
+      const filters = JSON.parse(boundQuery)
+      const read = (positions: Positions | undefined, limit: number) => request<Page>('/logs/query', 'POST', {
+        ...filters, positions, limit, follow,
       }, controller.signal)
+      let page = await read(cursors[index], query.limit)
       if (controller.signal.aborted) return false
       const positions = cursors.slice(0, index + 1)
       if (!follow && page.starts) positions[index] = { ...positions[index], ...page.starts }
+      // A machine's scan budget can end long before a page of matches.
+      // Keep the original page start for Back and advance only the read cursor.
+      while (!follow && page.more && page.positions && page.entries.length < query.limit) {
+        setProgress({ index, count: page.entries.length, bytes: page.scannedBytes || 0, until: page.scannedUntil })
+        if (page.scanLimited) await new Promise(resolve => window.setTimeout(resolve, 100))
+        if (controller.signal.aborted) return false
+        const next = await read(page.positions, query.limit - page.entries.length)
+        if (controller.signal.aborted) return false
+        page = {
+          ...next, entries: [...page.entries, ...next.entries], gap: page.gap || next.gap,
+          missing: next.missing || page.missing,
+          scannedBytes: (page.scannedBytes || 0) + (next.scannedBytes || 0),
+          scannedUntil: next.scannedUntil || page.scannedUntil,
+        }
+      }
+      if (!follow && current && index > current.index && !page.entries.length) {
+        // More indicates unread bytes. The remaining range may contain no matches.
+        setSelection({ ...current, page: { ...current.page, more: !!page.missing?.length,
+          gap: current.page.gap || page.gap, missing: page.missing || current.page.missing } })
+        if (!page.missing?.length) setNotice('已到最后一页')
+        return false
+      }
       if (page.more && page.positions) positions[index + 1] = page.positions
       if (follow) {
         const state = followState.current
@@ -110,6 +137,7 @@ export function useLogPages(query: LogQuery | undefined, minutes?: number, follo
     } finally {
       if (pending.current === controller) {
         pending.current = undefined
+        setProgress(undefined)
         setLoading(false)
       }
     }
@@ -125,6 +153,8 @@ export function useLogPages(query: LogQuery | undefined, minutes?: number, follo
 
   useEffect(() => {
     setLoading(false)
+    setProgress(undefined)
+    setNotice('')
     setError('')
     setSelection(undefined)
     setStatsFor('')
@@ -134,19 +164,20 @@ export function useLogPages(query: LogQuery | undefined, minutes?: number, follo
   // A temporarily offline machine retains its selection and cursor. Resume
   // following from that cursor, but never refresh pinned history implicitly.
   useEffect(() => {
-    if (!online || !query || (!follow && current)) return
+    if (!online || !query) return
     let closed = false
     let timer: number | undefined
     async function run() {
       const more = (!follow || !document.hidden) && await start()
       if (follow && query && !closed) timer = window.setTimeout(run, more ? 1000 : 5000)
     }
-    void run()
+    if (follow || !current) void run()
     return () => {
       closed = true
       window.clearTimeout(timer)
       pending.current?.abort()
       pending.current = undefined
+      setProgress(undefined)
       setLoading(false)
     }
   }, [key, online])
@@ -156,15 +187,19 @@ export function useLogPages(query: LogQuery | undefined, minutes?: number, follo
   return {
     key,
     ready: !!current,
-    loading: loading || !!(online && query && !current && !error),
+    loading,
+    progress,
+    notice,
+    stop() {
+      pending.current?.abort()
+      setNotice('已停止查询')
+    },
     error,
     data,
     index: current?.index || 0,
     gap: current?.page.gap,
-    scanLimited: current?.page.scanLimited,
-    scannedUntil: current?.page.scannedUntil,
-    scannedBytes: current?.page.scannedBytes,
-    earliest: current?.page.earliest,
+    scannedUntil: progress ? progress.until : current?.page.scannedUntil,
+    scannedBytes: progress ? progress.bytes : current?.page.scannedBytes,
     missing: current?.page.missing,
     stats: statsQuery ? statistics.data?.stats : undefined,
     statsLoading: !!statsQuery && (statistics.loading || statistics.refreshing),

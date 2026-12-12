@@ -82,11 +82,12 @@ func (a *api) post(ctx context.Context, path string, body, result any) error {
 	if res.StatusCode != 200 && res.StatusCode != 201 {
 		return &statusError{path: path, code: res.StatusCode}
 	}
-	b, err := io.ReadAll(io.LimitReader(res.Body, protocol.MaxResponseBytes+1))
+	const maxResponse = 16 << 20
+	b, err := io.ReadAll(io.LimitReader(res.Body, maxResponse+1))
 	if err != nil {
 		return err
 	}
-	if len(b) > protocol.MaxResponseBytes {
+	if len(b) > maxResponse {
 		return errors.New("master response exceeds size limit")
 	}
 	return json.Unmarshal(b, result)

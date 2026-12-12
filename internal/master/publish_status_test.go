@@ -1,7 +1,6 @@
 package master
 
 import (
-	"database/sql"
 	"strings"
 	"testing"
 	"time"
@@ -9,63 +8,10 @@ import (
 	"super-ngp/internal/protocol"
 )
 
-func TestReviewedPublicationUsesExistingTargetUntilFailed(t *testing.T) {
-	f := newFixture(t)
-	node := f.joined("edge")
-	status := func(action string) publicationPlan {
-		t.Helper()
-		var plans []publicationPlan
-		f.call("GET", "/api/publish/status?nodeId="+node.NodeID, nil, 200, "", &plans)
-		if len(plans) != 1 || plans[0].Action != action || (plans[0].Token == "") != (action == "unchanged") {
-			t.Fatalf("expected %s, got %+v", action, plans)
-		}
-		return plans[0]
-	}
-	publish := func(plan publicationPlan, code int) int64 {
-		t.Helper()
-		var result struct{ Revisions map[string]int64 }
-		f.call("POST", "/api/publish", map[string]any{"nodeIds": []string{node.NodeID}, "review": map[string]string{node.NodeID: plan.Token}}, code, "", &result)
-		return result.Revisions[node.NodeID]
-	}
-	status("unchanged")
-	site := f.site(node.NodeID, "app", 8181)
-	first := status("publish")
-	if len(first.Changes) != 1 || first.Changes[0].SiteID != site.ID || first.Changes[0].Kind != "added" ||
-		first.Changes[0].Fingerprint == "" || first.LargestService != site.Name || first.SyncBytes == 0 {
-		t.Fatalf("new service change missing from plan: %+v", first)
-	}
-	n := storedNode(f, node.NodeID)
-	if err := transaction(f.core.db, func(tx *sql.Tx) error {
-		checked, _, err := preparePublication(tx, n)
-		if err == nil && (checked.Token != first.Token || len(checked.Changes) != 0 || checked.LargestService != "") {
-			t.Errorf("submit should verify the same token without rebuilding the preview: %+v", checked)
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	rev := publish(first, 200)
-	if rev == 0 {
-		t.Fatal("new draft did not create a target")
-	}
-	publish(first, 409)
-	if synced := publish(status("sync"), 200); synced != rev {
-		t.Fatalf("requesting sync created a revision: %d -> %d", rev, synced)
-	}
-	metric := protocol.Metrics{Time: time.Now().Add(-2 * time.Minute)}
-	f.call("POST", protocol.SyncPath, protocol.SyncRequest{
-		NodeID: node.NodeID, AttemptedRevision: rev, ApplyError: "reload failed", Metrics: &metric,
-	}, 200, node.Token, nil)
-	failed := status("retry")
-	if failed.ApplyError != "reload failed" {
-		t.Fatalf("worker error missing from plan: %+v", failed)
-	}
-	retried := publish(failed, 200)
-	if retried <= rev {
-		t.Fatalf("retry did not create a later revision: %d -> %d", rev, retried)
-	}
-	ackActiveConfig(t, f, node, retried, "")
-	publish(status("unchanged"), 409)
+func publicationAck(f *fixture, node protocol.JoinResponse, rev int64, capabilities ...string) {
+	f.t.Helper()
+	f.call("POST", protocol.SyncPath, protocol.SyncRequest{NodeID: node.NodeID, AppliedRevision: rev,
+		AttemptedRevision: rev, ConfirmOnline: true, Capabilities: capabilities}, 200, node.Token, nil)
 }
 
 func TestPublicationChecksEverySiteSharingACertificate(t *testing.T) {
@@ -89,30 +35,9 @@ func TestPublicationChecksEverySiteSharingACertificate(t *testing.T) {
 	f.call("PUT", "/api/services/"+site.ID, site, 200, "", nil)
 	var plans []publicationPlan
 	f.call("GET", "/api/publish/status", nil, 200, "", &plans)
-	if len(plans) != 1 || plans[0].Action != "blocked" || plans[0].Token != "" ||
+	if len(plans) != 1 || plans[0].Action != "blocked" ||
 		!strings.Contains(plans[0].Reason, site.Name) || !strings.Contains(plans[0].Reason, site.Domains[0]) {
 		t.Fatalf("missing site-specific certificate error: %+v", plans)
-	}
-}
-
-func TestReviewedBatchIsAtomicWhenDraftChanges(t *testing.T) {
-	f := newFixture(t)
-	a, b := f.joined("first"), f.joined("second")
-	f.site(a.NodeID, "a", 8181)
-	site := f.site(b.NodeID, "b", 8181)
-	var plans []publicationPlan
-	f.call("GET", "/api/publish/status", nil, 200, "", &plans)
-	review := map[string]string{}
-	for _, plan := range plans {
-		review[plan.NodeID] = plan.Token
-	}
-	site.Domains = append(site.Domains, "other.b.test")
-	f.call("PUT", "/api/services/"+site.ID, site, 200, "", nil)
-	f.call("POST", "/api/publish", map[string]any{"nodeIds": []string{a.NodeID, b.NodeID}, "review": review}, 409, "", nil)
-	var machine Node
-	f.call("GET", "/api/nodes/"+a.NodeID, nil, 200, "", &machine)
-	if machine.DesiredRevision != 0 {
-		t.Fatalf("stale review committed an earlier machine in the batch: %+v", machine)
 	}
 }
 
@@ -127,7 +52,7 @@ func TestPublicationIgnoresServiceDisplayName(t *testing.T) {
 	f.call("PUT", "/api/services/"+site.ID, site, 200, "", &site)
 	var plans []publicationPlan
 	f.call("GET", "/api/publish/status?nodeId="+node.NodeID, nil, 200, "", &plans)
-	if len(plans) != 1 || plans[0].Action != "unchanged" || plans[0].Token != "" {
+	if len(plans) != 1 || plans[0].Action != "unchanged" {
 		t.Fatalf("renaming a service should not create a publishable change: %+v", plans)
 	}
 	var status serviceStatus
@@ -168,19 +93,8 @@ func TestPublicationSummaryReadsFreshProjectedDependencies(t *testing.T) {
 	u.Name = "display only"
 	f.call("PUT", "/api/upstreams/"+u.ID, u, 200, "", nil)
 	summary(0, 0, 0)
-	change := func(address string) string {
-		u.Servers[0].Address = address
-		f.call("PUT", "/api/upstreams/"+u.ID, u, 200, "", nil)
-		var plans []publicationPlan
-		f.call("GET", "/api/publish/status", nil, 200, "", &plans)
-		if len(plans) != 2 || len(plans[0].Changes) != 1 || plans[0].Changes[0].Fingerprint == "" {
-			t.Fatalf("bad plans: %+v", plans)
-		}
-		return plans[0].Changes[0].Fingerprint
-	}
-	if change("new.test:8080") == change("new.test:8081") {
-		t.Fatal("same category upstream edits did not change the per-service fingerprint")
-	}
+	u.Servers[0].Address = "new.test:8080"
+	f.call("PUT", "/api/upstreams/"+u.ID, u, 200, "", nil)
 	summary(2, 0, 0)
 	n := storedNode(f, b.NodeID)
 	n.LastSeen = time.Now().Add(-time.Hour)

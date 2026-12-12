@@ -131,3 +131,55 @@ func TestPagedLogJobsQueueOnSameMachine(t *testing.T) {
 		}
 	}
 }
+
+func TestFollowNeedsOneRowPerMachine(t *testing.T) {
+	f := newFixture(t)
+	ids := []string{f.joined("one").NodeID, f.joined("two").NodeID}
+	f.call("POST", "/api/logs/query", logQueryInput{NodeIDs: ids, LogQuery: protocol.LogQuery{Follow: true, Limit: 1}}, 400, "", nil)
+}
+
+func TestHistoryMergeWaitsForNextMachineBatch(t *testing.T) {
+	stamp := time.Unix(100, 0)
+	row := protocol.LogEntry{Time: stamp}
+	other := machineLogPage{node: "b", page: protocol.LogResult{PageStart: "b-start",
+		Entries: []protocol.LogEntry{row, {Time: stamp.Add(-time.Second)}}}}
+	first := mergedLogs{Positions: map[string]logPosition{}}
+	first.merge([]machineLogPage{other, {node: "a", position: logPosition{Cursor: "a-start", Offset: 1},
+		page: protocol.LogResult{Entries: []protocol.LogEntry{row, row}, More: true, Cursor: "a-next", ScannedUntil: &stamp}}}, 3, false)
+	if len(first.Entries) != 1 || first.Entries[0].NodeID != "a" || first.Positions["a"].Cursor != "a-next" ||
+		first.Positions["b"] != (logPosition{Cursor: "b-start"}) {
+		t.Fatalf("read past a machine's timestamp boundary: %+v", first)
+	}
+}
+
+func TestHistoryRemainderKeepsMachineBatchAndStopsAtSince(t *testing.T) {
+	f := newFixture(t)
+	n := f.joined("pager")
+	reportCaps(t, f, n, protocol.LogPageCapability)
+	since := time.Unix(100, 0)
+	body, _ := json.Marshal(logQueryInput{LogQuery: protocol.LogQuery{Limit: 1, Since: since},
+		NodeIDs: []string{n.NodeID}, Positions: map[string]logPosition{n.NodeID: {Cursor: "start", Offset: 2}}})
+	in, nodes, err := f.core.parseLogQuery(httptest.NewRequest("POST", "/api/logs/query", bytes.NewReader(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stop()
+	done := make(chan mergedLogs, 1)
+	go func() { done <- f.core.queryLogs(ctx, in, nodes) }()
+	if err := waitUntil(ctx, time.Millisecond, func() (bool, error) {
+		return f.core.nextLog(n.NodeID, false) != nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	q := f.core.nextLog(n.NodeID, false)
+	if q.Limit != protocol.MaxLogPageEntries || q.Cursor != "start" {
+		t.Fatal(q)
+	}
+	before := since.Add(-time.Second)
+	f.core.finishLog(n.NodeID, protocol.LogResult{ID: q.ID, More: true, Cursor: "older", ScanLimited: true,
+		ScannedUntil: &before, Entries: []protocol.LogEntry{{Time: since}, {Time: since}, {Time: since, Path: "/last"}}})
+	if page := <-done; len(page.Entries) != 1 || page.Entries[0].Path != "/last" || page.More || page.ScanLimited {
+		t.Fatal(page)
+	}
+}

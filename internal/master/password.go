@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
-	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -60,7 +59,7 @@ func (s *Server) setPasswordPolicy(w http.ResponseWriter, r *http.Request) (any,
 }
 
 func (s *Server) accountPassword(_ http.ResponseWriter, r *http.Request) (any, error) {
-	user, err := s.sessionUser(r)
+	user, err := load[consoleUser](s.db, consoleUserKind, consoleOwner)
 	if err != nil {
 		return nil, err
 	}
@@ -89,16 +88,12 @@ func (s *Server) setAccountPassword(w http.ResponseWriter, r *http.Request) (any
 		return nil, err
 	}
 	err = transaction(s.db, func(tx *sql.Tx) error {
-		userID, err := sessionUserID(tx, r)
-		if err != nil {
-			return err
-		}
-		user, err := load[consoleUser](tx, consoleUserKind, userID)
+		user, err := load[consoleUser](tx, consoleUserKind, consoleOwner)
 		if err != nil {
 			return err
 		}
 		existing, err := load[passwordCredential](tx, passwordKind, name)
-		if err == nil && existing.UserID != userID {
+		if err == nil && existing.UserID != consoleOwner {
 			return problem(409, "登录帐号已被使用")
 		}
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -109,11 +104,11 @@ func (s *Server) setAccountPassword(w http.ResponseWriter, r *http.Request) (any
 				return err
 			}
 		}
-		if err := put(tx, passwordKind, name, passwordCredential{UserID: userID, Hash: passwordHash}); err != nil {
+		if err := put(tx, passwordKind, name, passwordCredential{UserID: consoleOwner, Hash: passwordHash}); err != nil {
 			return err
 		}
 		user.LoginName = name
-		return put(tx, consoleUserKind, user.ID, user)
+		return put(tx, consoleUserKind, consoleOwner, user)
 	})
 	return map[string]string{"username": name}, err
 }
@@ -130,7 +125,6 @@ func requirePasswordLogin(db queryer) error {
 }
 
 func (s *Server) passwordLogin(w http.ResponseWriter, r *http.Request) (any, error) {
-	started := time.Now()
 	if err := requirePasswordLogin(s.db); err != nil {
 		return nil, err
 	}
@@ -157,10 +151,10 @@ func (s *Server) passwordLogin(w http.ResponseWriter, r *http.Request) (any, err
 	} else if err != nil {
 		return nil, err
 	}
-	if bcrypt.CompareHashAndPassword(credential.Hash, []byte(input.Password)) != nil || credential.UserID == "" {
+	if bcrypt.CompareHashAndPassword(credential.Hash, []byte(input.Password)) != nil || credential.UserID != consoleOwner {
 		return nil, invalid
 	}
-	username, err := s.startSession(w, r, credential.UserID, started, func(tx *sql.Tx) error {
+	username, err := s.startSession(w, r, func(tx *sql.Tx) error {
 		// Recheck after bcrypt so a concurrent password change or policy update takes effect.
 		if err := requirePasswordLogin(tx); err != nil {
 			return err

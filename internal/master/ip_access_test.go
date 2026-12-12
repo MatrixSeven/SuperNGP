@@ -11,11 +11,11 @@ func TestIPAccessUpdatesPublishedSiteWithoutPublishingDrafts(t *testing.T) {
 	a, b := f.joined("first"), f.joined("second")
 	first := f.site(a.NodeID, "acl", 8080)
 	first.NodeIDs = []string{a.NodeID, b.NodeID}
-	f.call("PUT", "/api/services/"+first.ID, first, 200, "", &first)
+	f.call("PUT", "/api/services/"+first.ID, first, 200, "", nil)
 	sibling := f.site(a.NodeID, "unchanged", 8081)
 	firstRev, secondRev := f.publish(a.NodeID), f.publish(b.NodeID)
 	first.Name, sibling.Name = "edit acl", "edit sibling"
-	f.call("PUT", "/api/services/"+first.ID, first, 200, "", &first)
+	f.call("PUT", "/api/services/"+first.ID, first, 200, "", nil)
 	f.call("PUT", "/api/services/"+sibling.ID, sibling, 200, "", nil)
 
 	report := func(node protocol.JoinResponse, caps []string) {
@@ -51,8 +51,7 @@ func TestIPAccessUpdatesPublishedSiteWithoutPublishingDrafts(t *testing.T) {
 			}
 		}
 	}
-	f.call("PUT", "/api/services/"+first.ID, first, 409, "", nil)
-	f.call("GET", "/api/services/"+first.ID, nil, 200, "", &first)
+	f.call("PUT", "/api/services/"+first.ID, first, 200, "", &first)
 	if first.IPAccess == nil {
 		t.Fatal("editing a service with a stale ACL must not remove the ACL")
 	}

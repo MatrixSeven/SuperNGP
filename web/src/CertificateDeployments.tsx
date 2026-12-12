@@ -21,9 +21,6 @@ interface Deployment {
 }
 export const certificateDeploymentNames: Record<string, string> = {
   draft: '仅草稿引用',
-  retired: '已退出管理',
-  detaching: '解除管理中',
-  deferred: '恢复对账 · 暂缓同步',
   pending: '等待节点生效',
   applied: '已重载 · 指纹匹配',
   outdated: '版本落后',
@@ -51,7 +48,6 @@ export default function CertificateDeployments({ id }: { id: string }) {
   const { data, error, loading, reload } = useCertificateDeployments(id)
   const [sync, setSync] = useState(false),
     [expanded, setExpanded] = useState('')
-  const deferred = data?.filter((r) => r.state === 'deferred').map((r) => r.nodeName) || []
   const selected = data?.find((r) => r.nodeId === expanded)
   return (
     <Panel
@@ -60,7 +56,7 @@ export default function CertificateDeployments({ id }: { id: string }) {
         <>
           <Refresh click={reload} loading={loading} />
           <Button
-            disabled={!data?.some((r) => !!r.desiredFingerprint && !['retired', 'detaching', 'deferred'].includes(r.state)) || !!error}
+            disabled={!data?.some((r) => !!r.desiredFingerprint) || !!error}
             onClick={() => setSync(true)}
           >
             同步当前证书
@@ -69,7 +65,6 @@ export default function CertificateDeployments({ id }: { id: string }) {
       }
     >
       <ErrorBox error={error} />
-      {!!deferred.length && <p className="note">暂缓同步 · {deferred.join('、')}。重新接入并恢复对账时将核对现行证书。</p>}
       <Grid
         rows={data}
         loading={loading}
@@ -139,18 +134,18 @@ export default function CertificateDeployments({ id }: { id: string }) {
           ok="确认同步"
           close={() => setSync(false)}
           submit={async () => {
-            const result = await request<{ updated: number; deferred: string[] }>(path + '/sync', 'POST', {})
+            const result = await request<{ updated: number }>(path + '/sync', 'POST', {})
             setSync(false)
             reload()
             Message.success(
-              result.deferred?.length ? `已更新 ${result.updated} 台，暂缓同步 ${result.deferred.length} 台，请查看机器回报` : result.updated
+              result.updated
                 ? '已更新 ' + result.updated + ' 个机器的目标版本，请查看生效回报'
                 : '已发布的目标配置均已包含当前证书',
             )
           }}
         >
           <p>
-            将 Master 当前证书同步到已发布配置中引用它的机器。恢复对账中或已退出管理的机器会跳过。收到新版本后，机器会校验并重载 Nginx。
+            将 Master 当前证书同步到已发布配置中引用它的机器。收到新版本后，机器会校验并重载 Nginx。
           </p>
         </FormDialog>
       )}

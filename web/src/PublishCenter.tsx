@@ -54,10 +54,10 @@ export default function PublishCenter({ nodes, publication, inspect, publish, ta
   </section>
 }
 
-function PublicationDiff({ node, token }: { node: string; token?: string }) {
+function PublicationDiff({ node, revision }: { node: string; revision: number }) {
   const view = useResource((signal) => request<ConfigPreview>(
     '/nodes/' + ident(node) + '/preview', 'GET', undefined, signal,
-  ), [node, token])
+  ), [node, revision])
   return <>
     <ErrorBox error={view.error} />
     {view.loading && <p className="hint">正在读取配置差异…</p>}
@@ -122,7 +122,7 @@ export function GlobalPublishCenter({ close, updated }: { close: () => void; upd
             {publicationAction(plan)}
           </Button>}
         </div>
-        {expanded === plan.nodeId && <PublicationDiff node={plan.nodeId} token={plan.token} />}
+        {expanded === plan.nodeId && <PublicationDiff node={plan.nodeId} revision={plan.desiredRevision} />}
       </Panel>)}
     </div>
     {confirm && <PublishDialog title={confirm.title} nodeIds={confirm.ids} publication={publication} close={() => setConfirm(undefined)}

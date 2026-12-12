@@ -25,7 +25,7 @@ func restoredMaster(t *testing.T, dir, restoreID string) *fixture {
 	jar, _ := cookiejar.New(nil)
 	f := &fixture{t, s, h, &http.Client{Jar: jar}}
 	t.Cleanup(func() { h.Close(); s.Close() })
-	f.authenticate(legacyConsoleUser)
+	f.authenticate()
 	return f
 }
 
@@ -163,7 +163,7 @@ func TestRecoveryRevokeLegacyAndEmptyDecision(t *testing.T) {
 	if e := f.core.beginRestore("incident"); e != nil {
 		t.Fatal(e)
 	}
-	f.authenticate(legacyConsoleUser)
+	f.authenticate()
 	in := protocol.SyncRequest{NodeID: n.NodeID, AppliedRevision: 16, AttemptedRevision: 19, Metrics: &protocol.Metrics{Time: time.Now().Add(-time.Minute)}}
 	f.call("POST", protocol.SyncPath, in, 200, n.Token, nil)
 	path := "/api/nodes/" + n.NodeID + "/recover"
@@ -356,7 +356,7 @@ func TestPendingWorkerThatJoinedAfterBackupEntersRecovery(t *testing.T) {
 	if e := f.core.beginRestore("later"); e != nil {
 		t.Fatal(e)
 	}
-	f.authenticate(legacyConsoleUser)
+	f.authenticate()
 	f.call("POST", protocol.JoinPath, joinInput(old), 401, "", nil)
 	var rotated struct{ Token string }
 	f.call("POST", "/api/nodes/"+id+"/rejoin", nil, 200, "", &rotated)

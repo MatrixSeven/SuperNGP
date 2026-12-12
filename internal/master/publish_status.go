@@ -1,11 +1,8 @@
 package master
 
 import (
-	"crypto/sha256"
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -14,29 +11,23 @@ import (
 )
 
 type publishChange struct {
-	Fingerprint string   `json:"fingerprint"`
-	SiteID      string   `json:"siteId"`
-	Name        string   `json:"name"`
-	Kind        string   `json:"kind"`
-	Details     []string `json:"details,omitempty"`
+	SiteID  string   `json:"siteId"`
+	Name    string   `json:"name"`
+	Kind    string   `json:"kind"`
+	Details []string `json:"details,omitempty"`
 }
 
 type publicationPlan struct {
-	SyncBytes           int             `json:"syncBytes,omitempty"`
-	SyncLimitBytes      int             `json:"syncLimitBytes,omitempty"`
-	LargestService      string          `json:"largestService,omitempty"`
-	LargestServiceBytes int             `json:"largestServiceBytes,omitempty"`
-	NodeID              string          `json:"nodeId"`
-	NodeName            string          `json:"nodeName"`
-	NodeStatus          string          `json:"nodeStatus"`
-	DesiredRevision     int64           `json:"desiredRevision"`
-	AppliedRevision     int64           `json:"appliedRevision"`
-	Action              string          `json:"action"`
-	Reason              string          `json:"reason,omitempty"`
-	ApplyError          string          `json:"applyError,omitempty"`
-	Changes             []publishChange `json:"changes,omitempty"`
-	RuntimeChanged      bool            `json:"runtimeChanged,omitempty"`
-	Token               string          `json:"token,omitempty"`
+	NodeID          string          `json:"nodeId"`
+	NodeName        string          `json:"nodeName"`
+	NodeStatus      string          `json:"nodeStatus"`
+	DesiredRevision int64           `json:"desiredRevision"`
+	AppliedRevision int64           `json:"appliedRevision"`
+	Action          string          `json:"action"`
+	Reason          string          `json:"reason,omitempty"`
+	ApplyError      string          `json:"applyError,omitempty"`
+	Changes         []publishChange `json:"changes,omitempty"`
+	RuntimeChanged  bool            `json:"runtimeChanged,omitempty"`
 }
 
 func (s *Server) publishStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -62,7 +53,7 @@ func (s *Server) publishStatus(_ http.ResponseWriter, r *http.Request) (any, err
 			if n.RetiredAt != nil {
 				continue
 			}
-			row, _, err := read.plan(n, !compact)
+			row, err := read.plan(n, !compact)
 			if err != nil {
 				return err
 			}
@@ -93,7 +84,7 @@ func (s *Server) publishStatus(_ http.ResponseWriter, r *http.Request) (any, err
 }
 
 // Keep decoded drafts and their immutable dependencies within this one read
-// transaction. A reviewed write gets a fresh view for each target.
+// transaction.
 type publicationRead struct {
 	*sql.Tx
 	sites []protocol.Site
@@ -129,11 +120,7 @@ func snapshotRef[T any](db queryer, kind, id string) (T, error) {
 	return value, err
 }
 
-func preparePublication(tx *sql.Tx, n Node) (publicationPlan, protocol.Snapshot, error) {
-	return (&publicationRead{Tx: tx}).plan(n, false)
-}
-
-func (tx *publicationRead) plan(n Node, details bool) (plan publicationPlan, snap protocol.Snapshot, err error) {
+func (tx *publicationRead) plan(n Node, details bool) (plan publicationPlan, err error) {
 	plan = publicationPlan{
 		NodeID: n.ID, NodeName: n.Name, NodeStatus: nodeStatus(n).Status,
 		DesiredRevision: n.DesiredRevision, AppliedRevision: n.AppliedRevision,
@@ -158,7 +145,7 @@ func (tx *publicationRead) plan(n Node, details bool) (plan publicationPlan, sna
 		err = problem(409, "机器正在恢复对账，请先核对恢复配置")
 		return
 	}
-	snap, err = build(tx, n.ID, nil)
+	snap, err := build(tx, n.ID, nil)
 	if err != nil {
 		return
 	}
@@ -184,28 +171,18 @@ func (tx *publicationRead) plan(n Node, details bool) (plan publicationPlan, sna
 		}
 		plan.Action = "publish"
 	case plan.ApplyError != "":
-		snap = desired
-		if err = validateReapply(tx.Tx, n, snap); err != nil {
+		if err = validateReapply(tx.Tx, n, desired); err != nil {
 			return
 		}
 		plan.Action = "retry"
 	case n.DesiredRevision != n.AppliedRevision:
-		snap = desired
 		plan.Action = "sync"
 	default:
-		return
-	}
-	body, err := json.Marshal(snap)
-	if err != nil {
-		return
-	}
-	if err = plan.checkSize(snap, len(body), details); err != nil {
 		return
 	}
 	if details && plan.Action == "publish" {
 		plan.Changes, plan.RuntimeChanged = publicationChanges(desired, snap)
 	}
-	plan.Token = fmt.Sprintf("%s:%d:%d:%x", plan.Action, n.DesiredRevision, n.AppliedRevision, sha256.Sum256(body))
 	return
 }
 
@@ -218,31 +195,23 @@ func publicationChanges(previous, next protocol.Snapshot) ([]publishChange, bool
 	}
 	for _, site := range next.Sites {
 		nextIDs[site.ID] = true
-		after := siteProjection(next, site.ID)
 		change := publishChange{SiteID: site.ID, Name: site.Name, Kind: "added"}
 		if previousIDs[site.ID] {
-			before := siteProjection(previous, site.ID)
+			before, after := siteProjection(previous, site.ID), siteProjection(next, site.ID)
 			if sameRuntimeConfig(before, after) {
 				continue
 			}
 			change.Kind = "updated"
 			change.Details = publicationSiteDetails(before, after)
 		}
-		change.Fingerprint = publicationFingerprint(after)
 		changes = append(changes, change)
 	}
 	for _, site := range previous.Sites {
 		if !nextIDs[site.ID] {
-			changes = append(changes, publishChange{SiteID: site.ID, Name: site.Name, Kind: "removed", Fingerprint: publicationFingerprint(siteProjection(previous, site.ID))})
+			changes = append(changes, publishChange{SiteID: site.ID, Name: site.Name, Kind: "removed"})
 		}
 	}
 	return changes, !sameRuntimeConfig(filterSites(previous, func(protocol.Site) bool { return false }), filterSites(next, func(protocol.Site) bool { return false }))
-}
-
-func publicationFingerprint(snap protocol.Snapshot) string {
-	snap.Revision = 0
-	body, _ := json.Marshal(snap)
-	return fmt.Sprintf("%x", sha256.Sum256(body))
 }
 
 func publicationSiteDetails(before, after protocol.Snapshot) []string {

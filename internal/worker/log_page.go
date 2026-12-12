@@ -10,6 +10,8 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"super-ngp/internal/protocol"
@@ -64,7 +66,7 @@ func (r *Runtime) pageLogs(q protocol.LogQuery) protocol.LogResult {
 }
 
 func logPageKey(instance string, query protocol.LogQuery) string {
-	query.ID, query.Cursor = "", ""
+	query.ID, query.Cursor, query.Limit = "", "", 0
 	payload, _ := json.Marshal(query)
 	hash := sha256.Sum256(append(payload, instance...))
 	return base64.RawURLEncoding.EncodeToString(hash[:])
@@ -134,11 +136,6 @@ func (r *Runtime) readLogPage(q protocol.LogQuery, result *protocol.LogResult) e
 	}
 	remaining, payload := int64(logPageReadLimit), 0
 	if q.Cursor == "" {
-		if len(cursor.Files) > 0 {
-			earliest, bytes := firstLogTime(q.Kind, paths[cursor.Files[len(cursor.Files)-1].ID])
-			result.Earliest = earliest
-			remaining -= bytes
-		}
 		result.PageStart, err = encodeLogPage(cursor)
 		if err != nil {
 			return err
@@ -148,23 +145,56 @@ func (r *Runtime) readLogPage(q protocol.LogQuery, result *protocol.LogResult) e
 	if limit < 1 {
 		limit = protocol.MaxLogPageEntries
 	}
+	// Reject non-matches before decoding headers and other JSON fields.
+	var status, needle []byte
+	if q.Kind == "access" {
+		if q.Status != 0 {
+			status = []byte(strconv.Itoa(q.Status))
+		} else if q.Preset == "5xx" {
+			status = []byte("5")
+		}
+		if q.Search != "" && !strings.HasPrefix(q.Search, "*.") &&
+			!strings.HasPrefix(q.Search, `"host":`) && !strings.HasPrefix(q.Search, `"path":`) {
+			needle = []byte(strings.ToLower(q.Search))
+			q.Search = ""
+		}
+	}
 	match := r.logFilter(q)
 	if q.ScanStats {
 		result.Stats = &protocol.LogStats{}
 	}
+	var oldest time.Time
 	visit := func(line []byte) (consumed, more bool) {
-		entry, ok := decodeLine(q.Kind, line)
-		if !ok {
-			return true, true
+		skip := false
+		if len(status) > 0 {
+			_, value, ok := bytes.Cut(line, []byte(`"status":`))
+			skip = ok && !bytes.HasPrefix(bytes.TrimLeft(value, " \t"), status)
 		}
-		if result.ScannedUntil == nil || entry.Time.Before(*result.ScannedUntil) {
-			t := entry.Time
-			result.ScannedUntil = &t
+		if !skip && len(needle) > 0 {
+			skip = !bytes.Contains(bytes.ToLower(line), needle)
+		}
+		var entry protocol.LogEntry
+		// The Nginx log format starts with time. Keep the scan boundary
+		// even if this entire batch has no hits.
+		if skip && bytes.HasPrefix(line, []byte(`{"time":"`)) {
+			stamp, _, _ := bytes.Cut(line[len(`{"time":"`):], []byte{'"'})
+			entry.Time, _ = time.Parse(time.RFC3339, string(stamp))
+			if entry.Time.IsZero() {
+				return true, true
+			}
+		} else {
+			var ok bool
+			if entry, ok = decodeLine(q.Kind, line); !ok {
+				return true, true
+			}
+		}
+		if oldest.IsZero() || entry.Time.Before(oldest) {
+			oldest = entry.Time
 		}
 		if result.Stats != nil && !entry.Time.Before(q.Since) && (q.Until.IsZero() || entry.Time.Before(q.Until)) {
 			result.Stats.ObserveTime(entry.Time)
 		}
-		if !match(&entry) {
+		if skip || !match(&entry) {
 			return true, true
 		}
 		if result.Stats != nil {
@@ -220,6 +250,9 @@ func (r *Runtime) readLogPage(q protocol.LogQuery, result *protocol.LogResult) e
 		}
 		cursor.Files = cursor.Files[1:]
 	}
+	if !oldest.IsZero() {
+		result.ScannedUntil = &oldest
+	}
 	result.More = len(cursor.Files) > 0
 	result.ScannedBytes = int64(logPageReadLimit) - remaining
 	result.ScanLimited = result.More && remaining == 0 && len(result.Entries) < limit
@@ -232,25 +265,6 @@ func (r *Runtime) readLogPage(q protocol.LogQuery, result *protocol.LogResult) e
 		result.Cursor, err = encodeLogPage(cursor)
 	}
 	return err
-}
-
-func firstLogTime(kind, path string) (*time.Time, int64) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, 0 // Rotation may race the metadata read.
-	}
-	defer f.Close()
-	var earliest *time.Time
-	var cursor fileCursor
-	head := io.LimitedReader{R: f, N: logPageBlock}
-	_ = readLogLines(&head, &cursor, func(line []byte) bool {
-		entry, ok := decodeLine(kind, line)
-		if ok {
-			earliest = &entry.Time
-		}
-		return !ok
-	})
-	return earliest, logPageBlock - head.N
 }
 
 // Read backwards in blocks. End is the last unconsumed newline boundary;
