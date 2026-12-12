@@ -13,11 +13,14 @@ build: web
 
 web:
 	$(NPM) --prefix web ci --no-audit --no-fund
+	$(NPM) --prefix web test
 	$(NPM) --prefix web run build
 
 test:
 	$(GO) test ./...
+	$(NPM) --prefix web test
 	$(NPM) --prefix web run build
+	python3 scripts/console_test.py
 
 release: web
 	GO="$(GO)" VERSION="$(VERSION)" BUILDDIR="$(BUILDDIR)" bash scripts/package.sh

@@ -18,12 +18,14 @@ const (
 )
 
 type consoleUser struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	LoginName string    `json:"loginName,omitempty"`
-	WechatKey string    `json:"wechatKey,omitempty"`
-	Invited   bool      `json:"invited,omitempty"`
-	JoinedAt  time.Time `json:"joinedAt,omitempty"`
+	ID           string     `json:"id"`
+	Name         string     `json:"name"`
+	LoginName    string     `json:"loginName,omitempty"`
+	WechatKey    string     `json:"wechatKey,omitempty"`
+	Disabled     bool       `json:"disabled,omitempty"`
+	LastDisabled *time.Time `json:"lastDisabled,omitempty"`
+	Invited      bool       `json:"invited,omitempty"`
+	JoinedAt     time.Time  `json:"joinedAt,omitempty"`
 }
 
 type consoleInvite struct {
@@ -38,12 +40,30 @@ func (a *wechatLogin) identityKey(userID string) string {
 }
 
 func (s *Server) invitationRoutes() {
+	s.route("PUT /api/account/members/{id}", true, s.setMemberStatus)
 	s.route("GET /api/account/invitations", true, s.consoleMembers)
 	s.route("POST /api/account/invitations", true, s.createInvitation)
 	s.route("DELETE /api/account/invitations/{id}", true, s.revokeInvitation)
 }
 
-func (s *Server) consoleMembers(_ http.ResponseWriter, _ *http.Request) (any, error) {
+func (s *Server) consoleMembers(_ http.ResponseWriter, r *http.Request) (any, error) {
+	actor, err := sessionUserID(s.db, r)
+	if err != nil {
+		return nil, err
+	}
+	changes, err := list[memberChange](s.db, memberAuditKind)
+	if err != nil {
+		return nil, err
+	}
+	latest := map[string]*memberChange{}
+	for i := range changes {
+		latest[changes[i].MemberID] = &changes[i]
+	}
+	var legacyKey int
+	if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM objects WHERE kind=? AND COALESCE(json_extract(body,'$.userId'),'') IN ('',?))", passkeyKind, legacyConsoleUser).Scan(&legacyKey); err != nil {
+		return nil, err
+	}
+
 	invites, err := list[consoleInvite](s.db, consoleInviteKind)
 	if err != nil {
 		return nil, err
@@ -53,9 +73,12 @@ func (s *Server) consoleMembers(_ http.ResponseWriter, _ *http.Request) (any, er
 		return nil, err
 	}
 	type member struct {
-		ID       string     `json:"id"`
-		Name     string     `json:"name"`
-		JoinedAt *time.Time `json:"joinedAt,omitempty"`
+		Disabled bool          `json:"disabled"`
+		Current  bool          `json:"current"`
+		Change   *memberChange `json:"change,omitempty"`
+		ID       string        `json:"id"`
+		Name     string        `json:"name"`
+		JoinedAt *time.Time    `json:"joinedAt,omitempty"`
 	}
 	now := time.Now()
 	active := []consoleInvite{}
@@ -66,10 +89,10 @@ func (s *Server) consoleMembers(_ http.ResponseWriter, _ *http.Request) (any, er
 		}
 	}
 	for _, user := range users {
-		if user.ID == legacyConsoleUser && user.WechatKey == "" && user.JoinedAt.IsZero() {
+		if user.ID == legacyConsoleUser && user.WechatKey == "" && user.JoinedAt.IsZero() && user.LoginName == "" && legacyKey == 0 && user.ID != actor && !user.Disabled {
 			continue
 		}
-		entry := member{ID: user.ID, Name: user.Name}
+		entry := member{ID: user.ID, Name: user.Name, Disabled: user.Disabled, Current: user.ID == actor, Change: latest[user.ID]}
 		if !user.JoinedAt.IsZero() {
 			entry.JoinedAt = &user.JoinedAt
 		}
@@ -143,7 +166,7 @@ func (s *Server) bindWechatIdentity(wxID, inviteKey string) (string, string) {
 	err := transaction(s.db, func(tx *sql.Tx) error {
 		member, err := load[consoleUser](tx, consoleUserKind, key)
 		name := "管理员"
-		if errors.Is(err, sql.ErrNoRows) && allowed {
+		if errors.Is(err, sql.ErrNoRows) {
 			owner, err := load[consoleUser](tx, consoleUserKind, legacyConsoleUser)
 			if err != nil {
 				return err
@@ -155,7 +178,7 @@ func (s *Server) bindWechatIdentity(wxID, inviteKey string) (string, string) {
 		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if inviteKey == "" && !allowed && !member.Invited {
+		if member.Disabled || (member.ID == legacyConsoleUser && !allowed) || (inviteKey == "" && !allowed && !member.Invited) {
 			status = "denied"
 			return nil
 		}

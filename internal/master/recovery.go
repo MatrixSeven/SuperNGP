@@ -30,6 +30,8 @@ type nodeRecovery struct {
 	Error             string     `json:"error,omitempty"`
 }
 
+func (n Node) recoveryRevoked() bool { return n.Recovery != nil && n.Recovery.State == "revoked" }
+
 func (n Node) recovering() bool { return n.Recovery != nil && n.Recovery.State != "complete" }
 
 func (s *Server) beginRestore(label string) error {
@@ -68,6 +70,9 @@ func (s *Server) beginRestore(label string) error {
 			if e = put(tx, "node", n.ID, n); e != nil {
 				return e
 			}
+		}
+		if _, e = tx.Exec("DELETE FROM objects WHERE kind=? AND json_extract(body,'$.usedAt') IS NULL", consoleInviteKind); e != nil {
+			return e
 		}
 		if _, e = tx.Exec("DELETE FROM sessions"); e != nil {
 			return e
@@ -229,6 +234,10 @@ func (s *Server) recoverNode(_ http.ResponseWriter, req *http.Request) (any, err
 		if len(snap.Sites) == 0 && !in.AllowEmpty {
 			return problem(409, "备份目标未包含站点，须明确确认空配置")
 		}
+		// Unreconciled nodes were excluded from certificate rotation.
+		if e = refreshSnapshotCertificates(tx, &snap); e != nil {
+			return e
+		}
 		if e = checkExistingSites(tx, snap); e != nil {
 			return e
 		}
@@ -274,6 +283,10 @@ func (s *Server) recoveryResponse(node string, in protocol.SyncRequest) (protoco
 		peer.Capabilities = in.Capabilities
 		if e = checkCapabilities(peer, snap); e != nil {
 			return nil
+		}
+		if _, e = snapshotCertificates(snap); e != nil {
+			r.Error = e.Error()
+			return put(tx, "node", node, n)
 		}
 		if !r.Dispatched {
 			r.Dispatched = true

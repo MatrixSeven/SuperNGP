@@ -183,7 +183,8 @@ type dnsChallenge struct {
 	provider string
 	creds    map[string]string
 	mu       sync.Mutex
-	records  map[string]DNSRecord
+	journal  DNSJournal
+	records  map[string]DNSCleanup
 }
 
 func (d *dnsChallenge) Present(domain, token, keyAuth string) error {
@@ -201,14 +202,15 @@ func (d *dnsChallenge) Present(domain, token, keyAuth string) error {
 	} else {
 		return errors.New("challenge name does not belong to the authoritative zone")
 	}
-	record, err := ApplyDNS(d.ctx, d.provider, d.creds, DNSRecord{Zone: zone, Name: name, Type: "TXT", Value: info.Value, TTL: 600})
+	record, err := validateRecord(DNSRecord{Zone: zone, Name: name, Type: "TXT", Value: info.Value, TTL: 600})
 	if err != nil {
 		return err
 	}
-	d.mu.Lock()
-	d.records[token] = record
-	d.mu.Unlock()
-	return nil
+	client, err := dnsClient(d.provider, d.creds)
+	if err != nil {
+		return err
+	}
+	return d.presentTXT(client, token, record)
 }
 
 func (d *dnsChallenge) CleanUp(_, token, _ string) error {
@@ -220,12 +222,13 @@ func (d *dnsChallenge) CleanUp(_, token, _ string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(d.ctx), 30*time.Second)
 	defer cancel()
-	client, err := dnsClient(d.provider, d.creds)
-	if err != nil {
+	if err := CleanupDNS(ctx, d.provider, d.creds, record); err != nil {
 		return err
 	}
-	// The provider only removes the specific ID returned by the create request.
-	return client.remove(ctx, record)
+	if d.journal != nil {
+		return d.journal(record, true)
+	}
+	return nil
 }
 
 func (d *dnsChallenge) Timeout() (time.Duration, time.Duration) {

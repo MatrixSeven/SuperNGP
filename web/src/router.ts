@@ -71,6 +71,12 @@ export function normalizeRoute() {
   if (canonical !== location.hash) history.replaceState(history.state, '', canonical)
 }
 
+export function returnURL(from: string | null | undefined, fallback: string) {
+  if (!from || !/^#(?:\/monitors|[a-z-]+(?:\/[a-z-]+)?)(?:\?|$)/.test(from)) return fallback
+  const { page, params } = read(from)
+  return routeURL(page, params)
+}
+
 export function routeURL(page: string, params?: Params | URLSearchParams) {
   const query = params instanceof URLSearchParams ? params.toString()
     : new URLSearchParams(Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== '')

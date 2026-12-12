@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -129,6 +130,7 @@ func requirePasswordLogin(db queryer) error {
 }
 
 func (s *Server) passwordLogin(w http.ResponseWriter, r *http.Request) (any, error) {
+	started := time.Now()
 	if err := requirePasswordLogin(s.db); err != nil {
 		return nil, err
 	}
@@ -159,7 +161,7 @@ func (s *Server) passwordLogin(w http.ResponseWriter, r *http.Request) (any, err
 		return nil, invalid
 	}
 	var user consoleUser
-	err = s.startSession(w, r, credential.UserID, func(tx *sql.Tx) error {
+	err = s.startSessionAt(w, r, credential.UserID, started, func(tx *sql.Tx) error {
 		// Recheck after bcrypt so a concurrent password change or policy update takes effect.
 		if err := requirePasswordLogin(tx); err != nil {
 			return err

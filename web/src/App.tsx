@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { Component, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Button } from '@arco-design/web-react'
 import {
   IconApps,
@@ -180,6 +180,24 @@ function GlobalPublishPill() {
   </>
 }
 
+class PageBoundary extends Component<{ route: string; children: ReactNode }> {
+  state = { failed: false }
+  static getDerivedStateFromError() { return { failed: true } }
+  componentDidUpdate(previous: { route: string }) {
+    if (this.state.failed && previous.route !== this.props.route) this.setState({ failed: false })
+  }
+  render() {
+    if (!this.state.failed) return this.props.children
+    return <div role="alert">
+      <ErrorBox error="页面内容无法显示，请刷新重试或返回运行总览。" />
+      <div className="actions">
+        <Button onClick={() => location.reload()}>刷新页面</Button>
+        <a href="#overview">返回运行总览</a>
+      </div>
+    </div>
+  }
+}
+
 export default function App() {
   const [scrolledWorkspace, setScrolledWorkspace] = useState('')
   const [session, setSession] = useState<Session | null>(),
@@ -200,6 +218,28 @@ export default function App() {
     : page.id === 'security' ? section === 'policies' ? '访问策略组' : 'IP 黑名单'
     : ''
   useEffect(() => setMobile(false), [pageId])
+  const menuButton = useRef<HTMLButtonElement>(null)
+  const sidebar = useRef<HTMLElement>(null)
+  const main = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    if (!mobile || !main.current) return
+    const content = main.current
+    const media = matchMedia('(max-width: 760px)')
+    const close = () => setMobile(false)
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') close()
+    }
+    content.inert = true
+    sidebar.current?.querySelector<HTMLElement>('a[aria-current], a')?.focus()
+    media.addEventListener('change', close)
+    window.addEventListener('keydown', escape)
+    return () => {
+      content.inert = false
+      media.removeEventListener('change', close)
+      window.removeEventListener('keydown', escape)
+      menuButton.current?.focus()
+    }
+  }, [mobile])
   useEffect(() => {
     normalizeRoute()
     window.addEventListener('hashchange', normalizeRoute)
@@ -261,7 +301,7 @@ export default function App() {
   return (
     <div className="shell">
       {mobile && <button className="scrim" aria-label="关闭导航" onClick={() => setMobile(false)} />}
-      <aside className={'sidebar ' + (mobile ? 'open' : '')}>
+      <aside id="sidebar" ref={sidebar} className={'sidebar ' + (mobile ? 'open' : '')}>
         <Brand />
         <nav>
           {groups.map((group) => (
@@ -292,10 +332,11 @@ export default function App() {
           Master <span className="mono">{session.version}</span>
         </footer>
       </aside>
-      <main className="main">
+      <main className="main" ref={main}>
         <div className={'topbar' + (scrolledWorkspace === contentKey ? ' scrolled' : '')}>
           <div className="crumb">
-            <button aria-label="展开导航" className="mobile-menu" onClick={() => setMobile(true)}>
+            <button aria-label="展开导航" aria-expanded={mobile} aria-controls="sidebar" ref={menuButton}
+              className="mobile-menu" onClick={() => setMobile(true)}>
               <IconMenu />
             </button>
             <IconApps /> 控制台 <IconRight />
@@ -338,7 +379,9 @@ export default function App() {
           onScroll={(event) => setScrolledWorkspace(event.currentTarget.scrollTop > 0 ? contentKey : '')}>
           <div className={'workspace-inner' + (page.id === 'topology' ? ' workspace-full' : '')}>
             <ErrorBox error={error} />
-            <Suspense fallback={<p className="hint">正在加载页面…</p>}><Page key={contentKey} /></Suspense>
+            <PageBoundary route={location.hash}>
+              <Suspense fallback={<p className="hint">正在加载页面…</p>}><Page key={contentKey} /></Suspense>
+            </PageBoundary>
           </div>
         </div>
       </main>

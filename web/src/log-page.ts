@@ -43,6 +43,7 @@ interface LogStats {
 interface Page {
   entries: LogRow[]
   positions?: Positions
+  starts?: Positions
   more?: boolean
   gap?: boolean
   scanLimited?: boolean
@@ -61,8 +62,9 @@ interface Selection {
   page: Page
 }
 
-export function useLogPages(query: LogQuery | undefined, minutes?: number, follow = false) {
-  const key = JSON.stringify([query, minutes, follow])
+export function useLogPages(query: LogQuery | undefined, minutes?: number, follow = false, online = true) {
+  const [restart, setRestart] = useState(0)
+  const key = JSON.stringify([query, minutes, follow, restart])
   const pending = useRef<AbortController>()
   const followState = useRef<{ key: string; position?: Positions; count: number; rows: LogRow[] }>({ key, count: 0, rows: [] })
   const [selection, setSelection] = useState<Selection>()
@@ -77,7 +79,7 @@ export function useLogPages(query: LogQuery | undefined, minutes?: number, follo
     : Promise.resolve(undefined), [statsQuery])
 
   async function load(boundQuery: string, index: number, cursors: Positions[]) {
-    if (!query || pending.current) return false
+    if (!online || !query || pending.current) return false
     const controller = new AbortController()
     pending.current = controller
     setError('')
@@ -88,6 +90,7 @@ export function useLogPages(query: LogQuery | undefined, minutes?: number, follo
       }, controller.signal)
       if (controller.signal.aborted) return false
       const positions = cursors.slice(0, index + 1)
+      if (!follow && page.starts) positions[index] = { ...positions[index], ...page.starts }
       if (page.more && page.positions) positions[index + 1] = page.positions
       if (follow) {
         const state = followState.current
@@ -126,6 +129,12 @@ export function useLogPages(query: LogQuery | undefined, minutes?: number, follo
     setSelection(undefined)
     setStatsFor('')
     if (followState.current.key !== key) followState.current = { key, count: 0, rows: [] }
+  }, [key])
+
+  // A temporarily offline machine retains its selection and cursor. Resume
+  // following from that cursor, but never refresh pinned history implicitly.
+  useEffect(() => {
+    if (!online || !query || (!follow && current)) return
     let closed = false
     let timer: number | undefined
     async function run() {
@@ -138,15 +147,16 @@ export function useLogPages(query: LogQuery | undefined, minutes?: number, follo
       window.clearTimeout(timer)
       pending.current?.abort()
       pending.current = undefined
+      setLoading(false)
     }
-  }, [key])
+  }, [key, online])
 
   const entries = current?.page.entries
   const data = useMemo(() => entries?.map((entry, rowId) => ({ ...entry, rowId })), [entries])
   return {
     key,
     ready: !!current,
-    loading: loading || !!(query && !current && !error),
+    loading: loading || !!(online && query && !current && !error),
     error,
     data,
     index: current?.index || 0,
@@ -167,6 +177,7 @@ export function useLogPages(query: LogQuery | undefined, minutes?: number, follo
     more: !!current?.page.more,
     added: follow ? followState.current.count : 0,
     start,
+    jumpToLatest: () => setRestart((value) => value + 1),
     turn(index: number) {
       if (current && (index === 0 || current.cursors[index]) && !loading) {
         void load(current.query, index, current.cursors)

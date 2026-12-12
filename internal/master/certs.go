@@ -82,8 +82,12 @@ func usableCert(c certRecord, hosts []string) error {
 	if e != nil {
 		return errors.New("证书与私钥无效或不匹配")
 	}
+	return usableLeaf(l, hosts)
+}
+
+func usableLeaf(l *x509.Certificate, hosts []string) error {
 	now := time.Now()
-	if now.Before(l.NotBefore) || now.After(l.NotAfter) {
+	if now.Before(l.NotBefore) || !now.Before(l.NotAfter) {
 		return errors.New("证书不在有效期内")
 	}
 	for _, h := range hosts {
@@ -99,6 +103,7 @@ func usableCert(c certRecord, hosts []string) error {
 	return nil
 }
 func (s *Server) certificateRoutes() {
+	s.route("POST /api/certificates/http01-ingress", true, s.previewHTTPIngress)
 	s.route("GET /api/certificates/{id}/deployments", true, s.certificateDeployments)
 	s.route("POST /api/certificates/{id}/sync", true, s.syncIssuedCertificate)
 	s.conditionalRoute("GET /api/certificates", func(http.ResponseWriter, *http.Request) (any, error) {
@@ -385,9 +390,24 @@ func installInTransaction(tx *sql.Tx, c *certRecord) ([]string, error) {
 		if n.DesiredRevision == 0 || n.RetiredAt != nil || n.DetachPending {
 			continue
 		}
+		// Keep restored identities frozen. If a certificate changes after
+		// approval but before the receipt, request a fresh recovery decision.
+		if n.recovering() && n.Recovery.State != "reconciling" {
+			continue
+		}
 		snap, err := revision(tx, n.ID, n.DesiredRevision)
 		if err != nil {
 			return nil, err
+		}
+		if n.recovering() {
+			if old, ok := certInSnapshot(snap, c.ID); ok && (old.ChainPEM != c.ChainPEM || old.KeyPEM != c.KeyPEM) {
+				n.Recovery.State, n.Recovery.Error = "observed", "恢复期间证书已更新，请等待最新回报并重新确认恢复"
+				n.Recovery.ObservedAt = nil
+				if err := put(tx, "node", n.ID, n); err != nil {
+					return nil, err
+				}
+			}
+			continue
 		}
 		found := false
 		for i, old := range snap.Certificates {
@@ -462,6 +482,7 @@ func (s *Server) queueIssue(id string) error {
 			}
 		}
 		if err == nil {
+			req.DNSJournal = s.dnsJournal(c, req.DNSProvider)
 			var chain, key string
 			chain, key, err = certificates.Issue(ctx, filepath.Join(s.opts.DataDir, "acme"), req, nil)
 			if err == nil {
@@ -533,7 +554,7 @@ func (s *Server) checkCertificate(ctx context.Context, certID string, forcePubli
 	}
 	out := []certCheck{}
 	for _, n := range nodes {
-		if n.DesiredRevision == 0 || n.RetiredAt != nil || n.DetachPending {
+		if n.DesiredRevision == 0 || n.RetiredAt != nil || n.DetachPending || n.recovering() {
 			continue
 		}
 		snap, e := revision(s.db, n.ID, n.DesiredRevision)
@@ -621,6 +642,7 @@ func probeTLS(ctx context.Context, c *certCheck, conf *tls.Config) {
 	c.OK = true
 }
 func (s *Server) startBackground() {
+	s.startDNSCleanup()
 	s.maintenanceStarted = time.Now()
 	s.wg.Add(1)
 	go func() {

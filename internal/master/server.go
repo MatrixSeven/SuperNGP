@@ -28,6 +28,7 @@ type Server struct {
 	wechat             *wechatLogin
 	passkeys           *passkeyService
 	db                 *sql.DB
+	reportDB           *sql.DB
 	opts               Options
 	mux                *http.ServeMux
 	ctx                context.Context
@@ -92,6 +93,11 @@ func New(opts Options) (*Server, error) {
 		db.Close()
 		return nil, err
 	}
+	defer func() {
+		if s.ctx.Err() != nil {
+			s.reportDB.Close()
+		}
+	}()
 	if s.passkeys, err = newPasskeyService(db, opts.PublicURL); err != nil {
 		cancel()
 		db.Close()
@@ -128,11 +134,11 @@ func (s *Server) Close() error {
 	s.cancel()
 	s.wg.Wait()
 	s.geoIP.close()
-	return s.db.Close()
+	return errors.Join(s.reportDB.Close(), s.db.Close())
 }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
 func (s *Server) bootstrap() error {
-	return transaction(s.db, func(tx *sql.Tx) error {
+	err := transaction(s.db, func(tx *sql.Tx) error {
 		admin, err := load[administrator](tx, "system", "admin")
 		if errors.Is(err, sql.ErrNoRows) {
 			admin.Username = s.opts.Username
@@ -153,6 +159,11 @@ func (s *Server) bootstrap() error {
 		}
 		return put(tx, consoleUserKind, owner.ID, owner)
 	})
+	if err != nil {
+		return err
+	}
+	s.reportDB, err = openReportReader(s.db)
+	return err
 }
 func (s *Server) routes() {
 	s.route("GET /healthz", false, func(http.ResponseWriter, *http.Request) (any, error) {
@@ -260,7 +271,7 @@ func sessionUserID(db queryer, r *http.Request) (string, error) {
 		return "", problem(401, "请先登录")
 	}
 	var id string
-	err = db.QueryRow("SELECT user_id FROM sessions WHERE hash=? AND expires>? AND user_id<>''",
+	err = db.QueryRow("SELECT user_id FROM sessions JOIN objects ON kind='console-user' AND id=user_id WHERE hash=? AND expires>? AND user_id<>'' AND COALESCE(json_extract(body,'$.disabled'),0)=0",
 		hash(cookie.Value), time.Now().Unix()).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = problem(401, "请先登录")
@@ -309,6 +320,10 @@ func (s *Server) clearLoginAttempts(key string) {
 }
 
 func (s *Server) startSession(w http.ResponseWriter, r *http.Request, userID string, verify func(*sql.Tx) error) error {
+	return s.startSessionAt(w, r, userID, time.Now(), verify)
+}
+
+func (s *Server) startSessionAt(w http.ResponseWriter, r *http.Request, userID string, started time.Time, verify func(*sql.Tx) error) error {
 	if userID == "" {
 		return problem(401, "请先登录")
 	}
@@ -316,6 +331,9 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, userID str
 	token := secret(32)
 	exp := now.Add(12 * time.Hour)
 	if err := transaction(s.db, func(tx *sql.Tx) error {
+		if err := checkMemberLogin(tx, userID, started); err != nil {
+			return err
+		}
 		if verify != nil {
 			if err := verify(tx); err != nil {
 				return err

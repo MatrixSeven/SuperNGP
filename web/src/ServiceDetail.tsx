@@ -107,7 +107,7 @@ export default function ServiceDetail({ site, nodes, allNodes = nodes, groups, c
     else setIssue(true)
   }
   const editorForm = editor.data?.id === site.id && <SiteForm key={clone ? 'clone' : site.id} embedded={edit && !clone} initial={clone
-    ? { ...editor.data, id: '', name: editor.data.name + ' 副本', domains: [], nodeIds: [], enabled: false, defaultHttp: false, defaultHttps: false }
+    ? { ...editor.data, id: '', draftVersion: undefined, name: editor.data.name + ' 副本', domains: [], nodeIds: [], enabled: false, defaultHttp: false, defaultHttps: false }
     : editor.data} nodes={allNodes} upstreams={groups} certs={certificates} policies={policies}
     close={clone ? () => setClone(false) : closeEditor} saved={(record, mode) => {
       refresh()
@@ -166,20 +166,21 @@ export default function ServiceDetail({ site, nodes, allNodes = nodes, groups, c
       publication={publishable} publish={publishNodes} />}
   </>
   return <>
-    <DetailLayout title={site.name} section="代理服务" description={site.domains.join(' · ')}
+    <DetailLayout title={site.name} section="代理服务" description={site.domains.length > 1
+      ? site.domains[0] + ' · 另有 ' + (site.domains.length - 1) + ' 个域名' : site.domains[0]}
       from={params.get('from')} fallback="#services" tabs={<PageTabs<WorkspaceTab | 'edit'> label="服务详情" value={edit ? 'edit' : tab}
         onChange={(next) => { if (next !== 'edit') open(next) }} items={[
         ['overview', '概览与流量'], ['routing', '域名与路由'], ['security', '证书与安全'], ['logs', '访问日志'], ['deploy', '发布与历史'],
         ...(edit ? [['edit', '编辑配置']] as const : []),
       ]} />} actions={<>
-        <Switch aria-label="启用服务" checked={site.enabled} onChange={setEnabled} />
+        <Switch aria-label="启用服务" checked={site.enabled} disabled={edit} onChange={setEnabled} />
         <Chip tone={site.enabled ? 'good' : 'neutral'}>{site.enabled ? '已启用' : '已停用'}</Chip>
         {!edit && <Button onClick={openEditor}>编辑配置</Button>}
         {sending ? <span className="actions" role="status"><Spin size={14} /> 发布中</span>
           : !edit && !!publishable.length && <Button type="primary" onClick={() => publishNodes()}>发布配置 · {publishable.length} 台</Button>}
         <RowMenu items={[
-          { label: '克隆服务', run: () => setClone(true) },
-          { label: '下线或删除…', danger: true, run: () => open('deploy') },
+          { label: '克隆服务（已保存版本）', disabled: edit, run: () => setClone(true) },
+          { label: '下线或删除…', disabled: edit, danger: true, run: () => open('deploy') },
         ]} />
       </>}>
       {(draftSaved && !revisions || !!pending.length) && <div className="health-banner warn" role="status">

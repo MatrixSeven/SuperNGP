@@ -12,9 +12,11 @@ import (
 )
 
 type logPosition struct {
-	Cursor string `json:"cursor,omitempty"`
-	Offset int    `json:"offset,omitempty"`
-	Done   bool   `json:"done,omitempty"`
+	CatchingUp bool   `json:"catchingUp,omitempty"`
+	Wait       uint8  `json:"wait,omitempty"`
+	Cursor     string `json:"cursor,omitempty"`
+	Offset     int    `json:"offset,omitempty"`
+	Done       bool   `json:"done,omitempty"`
 }
 
 type logQueryInput struct {
@@ -30,6 +32,7 @@ type logMissing struct {
 }
 
 type mergedLogs struct {
+	Starts       map[string]logPosition `json:"starts,omitempty"`
 	Entries      []protocol.LogEntry    `json:"entries"`
 	Positions    map[string]logPosition `json:"positions"`
 	More         bool                   `json:"more"`
@@ -122,7 +125,7 @@ func (s *Server) parseLogQuery(r *http.Request) (logQueryInput, []Node, error) {
 		}
 		if q.Follow {
 			// Older Master responses carried a history offset alongside the live cursor.
-			in.Positions[nodeID] = logPosition{Cursor: pos.Cursor}
+			in.Positions[nodeID] = logPosition{Cursor: pos.Cursor, CatchingUp: pos.CatchingUp, Wait: pos.Wait}
 		}
 	}
 	ids := in.NodeIDs
@@ -156,6 +159,33 @@ type machineLogPage struct {
 	err      error
 }
 
+// Preserve a polling slot for quiet machines. Redistribute the rest to readers
+// with backlog, never trimming rows after advancing their live cursors.
+func followLimits(limit int, ids []string, positions map[string]logPosition) map[string]int {
+	quotas := make(map[string]int, len(ids))
+	if len(ids) == 0 {
+		return quotas
+	}
+	if len(ids) > limit {
+		slices.SortStableFunc(ids, func(a, b string) int { return int(positions[b].Wait) - int(positions[a].Wait) })
+		ids = ids[:limit]
+	}
+	var hot []string
+	for _, id := range ids {
+		if positions[id].CatchingUp {
+			hot = append(hot, id)
+		}
+		quotas[id] = 1
+	}
+	if len(hot) == 0 {
+		hot = ids
+	}
+	for i := 0; i < limit-len(ids); i++ {
+		quotas[hot[i%len(hot)]]++
+	}
+	return quotas
+}
+
 func (s *Server) queryLogs(ctx context.Context, in logQueryInput, nodes []Node) mergedLogs {
 	result := mergedLogs{
 		Entries: []protocol.LogEntry{}, Positions: make(map[string]logPosition, len(nodes)),
@@ -166,12 +196,29 @@ func (s *Server) queryLogs(ctx context.Context, in logQueryInput, nodes []Node) 
 	done := make(chan machineLogPage, len(nodes))
 	var requests int
 	initialFollow := in.Follow && len(in.Positions) == 0
+	var limits map[string]int
+	if in.Follow && !initialFollow {
+		var ids []string
+		for _, n := range nodes {
+			if nodeStatus(n).Status == "online" && slices.Contains(n.Capabilities, protocol.LogFollowCapability) {
+				ids = append(ids, n.ID)
+			}
+		}
+		limits = followLimits(in.Limit, ids, in.Positions)
+	}
 	for _, node := range nodes {
 		pos := in.Positions[node.ID]
 		result.Positions[node.ID] = pos
 		if pos.Done {
 			continue
 		}
+		if limits != nil && nodeStatus(node).Status == "online" && slices.Contains(node.Capabilities, protocol.LogFollowCapability) && limits[node.ID] == 0 {
+			pos.Wait = uint8(min(int(pos.Wait)+1, 255))
+			result.Positions[node.ID] = pos
+			result.More = result.More || pos.CatchingUp
+			continue
+		}
+		pos.Wait = 0
 		requests++
 		go func() {
 			q := in.LogQuery
@@ -192,7 +239,7 @@ func (s *Server) queryLogs(ctx context.Context, in logQueryInput, nodes []Node) 
 			}
 			if q.Follow && !initialFollow {
 				// Preserve every returned row and advance each cursor only once.
-				q.Limit = max(1, (q.Limit+len(nodes)-1)/len(nodes))
+				q.Limit = limits[node.ID]
 			}
 			wait, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
@@ -226,6 +273,20 @@ func (s *Server) queryLogs(ctx context.Context, in logQueryInput, nodes []Node) 
 		result.Stats.Summarize()
 	}
 	result.merge(pages, in.Limit, in.Follow)
+	if !in.Follow && result.Starts != nil {
+		for node, pos := range result.Positions {
+			if _, ok := result.Starts[node]; !ok {
+				// Never introduce a live tail into a pinned history. Keep an
+				// existing cursor across temporary disconnects. A node absent
+				// at the start needs an explicit refresh to join the snapshot.
+				if pos.Cursor == "" {
+					pos.Done = true
+					result.Positions[node] = pos
+				}
+				result.Starts[node] = pos
+			}
+		}
+	}
 	if initialFollow && len(result.Entries) > in.Limit {
 		result.Entries = result.Entries[len(result.Entries)-in.Limit:]
 	}
@@ -242,6 +303,12 @@ func (out *mergedLogs) merge(pages []machineLogPage, limit int, follow bool) {
 		}
 		if page.Gap && !follow {
 			pos.Offset = 0
+		}
+		if !follow {
+			if out.Starts == nil {
+				out.Starts = make(map[string]logPosition, len(pages))
+			}
+			out.Starts[read.node] = *pos
 		}
 		out.Gap = out.Gap || page.Gap
 		out.ScanLimited = out.ScanLimited || page.ScanLimited
@@ -296,6 +363,7 @@ func (out *mergedLogs) merge(pages []machineLogPage, limit int, follow bool) {
 			// The live cursor already points past every row in the batch.
 			// Offsets only apply when replaying a partially consumed history page.
 			pos.Offset = 0
+			pos.CatchingUp = read.page.More
 			if read.page.Cursor != "" {
 				pos.Cursor = read.page.Cursor
 			}

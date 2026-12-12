@@ -262,7 +262,7 @@ func render(s protocol.Snapshot, revisionDir string, port int, instance string, 
 }
 
 // RenderServiceServers renders the same snapshot as the machine preview and
-// returns the server blocks generated for the selected service.
+// returns the service's ingress includes, shared body and server blocks.
 func RenderServiceServers(s protocol.Snapshot, revisionDir string, port int, siteID string) (string, error) {
 	var servers strings.Builder
 	_, err := renderConfig(s, revisionDir, port, "preview", true, localConfig{}, siteID, &servers)
@@ -346,6 +346,19 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 	}
 	if err := renderManagedShared(&b, s.Sites, local); err != nil {
 		return "", err
+	}
+	if servers != nil {
+		for _, site := range s.Sites {
+			if site.ID == siteID {
+				if err := renderIngressBundles(servers, []protocol.Site{site}, local); err != nil {
+					return "", err
+				}
+				if err := renderManagedShared(servers, []protocol.Site{site}, local); err != nil {
+					return "", err
+				}
+				break
+			}
+		}
 	}
 	up := map[string]protocol.Upstream{}
 	for _, u := range s.Upstreams {
@@ -624,10 +637,8 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 				if err != nil {
 					return "", fmt.Errorf("site %s: %w", site.Name, err)
 				}
-				fmt.Fprintf(&b, "%s\n  }\n", config)
-				continue
-			}
-			if site.LocalIngress != "" {
+				fmt.Fprintf(&b, "%s\n", config)
+			} else if site.LocalIngress != "" {
 				bundle, name, _ := ingressProfile(site.LocalIngress)
 				suffix := "-http"
 				if tlsPort {
@@ -637,10 +648,8 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 				if err != nil {
 					return "", err
 				}
-				fmt.Fprintf(&b, "    include %s;\n  }\n", path)
-				continue
-			}
-			if !tlsPort && site.RedirectHTTPS {
+				fmt.Fprintf(&b, "    include %s;\n", path)
+			} else if !tlsPort && site.RedirectHTTPS {
 				suffix := ""
 				if site.HTTPSPort != 443 {
 					suffix = fmt.Sprintf(":%d", site.HTTPSPort)

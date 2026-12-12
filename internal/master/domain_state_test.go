@@ -15,12 +15,12 @@ func TestSetDomainStateLeavesOtherDraftChangesUnpublished(t *testing.T) {
 	sibling := "sibling.test"
 	site.Domains = append(site.Domains, sibling)
 	path := "/api/services/" + site.ID
-	f.call("PUT", path, site, 200, "", nil)
+	f.call("PUT", path, site, 200, "", &site)
 	f.publish(node.NodeID)
 
 	draft := site
 	draft.Name = "new draft"
-	f.call("PUT", path, draft, 200, "", nil)
+	f.call("PUT", path, draft, 200, "", &draft)
 	var response struct{ Revisions map[string]int64 }
 	f.call("PUT", path+"/domain-state", map[string]any{"domain": sibling, "enabled": false}, 200, "", &response)
 	snap, err := revision(f.core.db, node.NodeID, response.Revisions[node.NodeID])
@@ -28,7 +28,7 @@ func TestSetDomainStateLeavesOtherDraftChangesUnpublished(t *testing.T) {
 		!slices.Equal(snap.Sites[0].DisabledDomains, []string{sibling}) {
 		t.Fatalf("published snapshot %v: %v", snap.Sites, err)
 	}
-	f.call("PUT", path, draft, 200, "", nil)
+	f.call("PUT", path, draft, 409, "", nil)
 	var saved protocol.Site
 	f.call("GET", path, nil, 200, "", &saved)
 	if saved.Name != draft.Name || !slices.Equal(saved.DisabledDomains, []string{sibling}) {

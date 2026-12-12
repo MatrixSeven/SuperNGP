@@ -8,6 +8,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -101,7 +102,7 @@ def smoke(args):
         wait_for(lambda: (logs / "access.log").exists() and "/probe" in (logs / "access.log").read_text(),
                  "custom Worker access log")
         subprocess.run([master, "backup", "--data-dir", original, "--output", restored], check=True, env=env)
-        request(site_path, "PUT", dict(site, routes=[{"path": "/", "target": backend + "/after/"}]))
+        request(site_path, "PUT", dict(request(site_path), routes=[{"path": "/", "target": backend + "/after/"}]))
         after = publish()
         assert after > before and proxy() == b"super-ngp upstream /after/probe"
         end_process(controller)
@@ -116,11 +117,17 @@ def smoke(args):
         wait_for(lambda: row()["recovery"]["state"] == "complete", "confirmed recovery")
         recovered = row()["appliedRevision"]
         assert recovered > after and proxy() == b"super-ngp upstream /probe"
-        request(site_path, "PUT", dict(site, routes=[{"path": "/", "target": backend + "/draft/"}]))
+        request(site_path, "PUT", dict(request(site_path), routes=[{"path": "/", "target": backend + "/draft/"}]))
         reapplied = request(node_path + "/reapply", "POST", {})["revision"]
         wait_for(lambda: row()["appliedRevision"] == reapplied, "forced reapply")
         assert reapplied > recovered and proxy() == b"super-ngp upstream /probe"
         assert request("/api/services")[0]["routes"][0]["target"].endswith("/draft/")
+        # After switching the data directory a fresh backup must include new records.
+        snapshot = root / "restored-backup"
+        subprocess.run([master, "backup", "--data-dir", restored, "--output", snapshot], check=True, env=env)
+        with sqlite3.connect(snapshot / "master.db") as db:
+            body, = db.execute("SELECT body FROM objects WHERE kind='site' AND id=?", (site["id"],)).fetchone()
+            assert json.loads(body)["routes"][0]["target"].endswith("/draft/")
         print("PASS online backup, restored Master reconciliation, Nginx continuity, force reapply and custom logs", flush=True)
 
 

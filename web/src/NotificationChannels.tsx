@@ -6,6 +6,7 @@ import { Chip, ErrorBox, Field, FormDialog, Panel } from './ui'
 
 export type ChannelType = 'bark' | 'feishu' | 'wecom' | 'dingtalk' | 'telegram' | 'webhook'
 export interface NotificationChannel {
+  oldestPendingSeconds?: number
   id: string
   name: string
   type: ChannelType
@@ -158,6 +159,7 @@ export default function NotificationChannels({ channels, loading, reload, tested
                 onChange={() => void act(channel, false)} />
             </header>
             <div className="actions notification-card-tags">
+              {channel.oldestPendingSeconds != null && <Chip tone="warn">最早待发已等待 {channel.oldestPendingSeconds} 秒</Chip>}
               {channel.isDefault && <Chip tone="blue">默认监控渠道</Chip>}
               {channel.systemAlerts && <Chip>系统告警</Chip>}
             </div>

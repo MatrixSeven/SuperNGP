@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Message } from '@arco-design/web-react'
 import { ident, request, useResource } from './api'
 import { providers } from './Dns'
@@ -56,6 +56,28 @@ export const certificateBusy = (cert: Cert) =>
 export const canReissue = (cert: Cert) =>
   ['http-01', 'dns-01'].includes(cert.challenge) && cert.status !== 'cancelled'
 
+function HTTPIngress({ names, siteId, selected }: { names: string[]; siteId?: string; selected?: string[] }) {
+  const payload = JSON.stringify({ domains: names, siteId, http01NodeIds: selected })
+  const [ready, setReady] = useState('')
+  useEffect(() => {
+    const timer = setTimeout(() => setReady(payload), 350)
+    return () => clearTimeout(timer)
+  }, [payload])
+  const candidates = useResource((signal) => ready && names.length && ready === payload
+    ? request<Record<string, string[]>>('/certificates/http01-ingress', 'POST', { domains: names, siteId, http01NodeIds: selected }, signal)
+    : Promise.resolve(undefined), [ready, payload])
+  return <div>
+    <div className="cert-ingress">
+      <b>HTTP-01 验证入口 · TCP 80</b>
+      <span>{selected?.length ? '按指定机器验证' : '按服务分配、目标配置和生效配置合并，排除已退出及凭据已撤销的机器'}</span>
+      {Object.entries(candidates.data || {}).map(([domain, nodes]) => <span key={domain}>{domain} → {nodes.join('、')}</span>)}
+      {!!names.length && !candidates.data && !candidates.error && <span>正在核对入口…</span>}
+    </div>
+    <ErrorBox error={candidates.error} />
+    <p className="hint">请核对公网 DNS 的 A 和 AAAA 记录。仍指向旧地址时，验证可能失败。</p>
+  </div>
+}
+
 export function ReissueCertificate({
   cert,
   close,
@@ -65,6 +87,7 @@ export function ReissueCertificate({
   close: () => void
   submitted: () => void
 }) {
+  const [automatic, setAutomatic] = useState(!cert.http01NodeIds?.length)
   return (
     <FormDialog
       title="重新签发证书"
@@ -72,7 +95,7 @@ export function ReissueCertificate({
       ok="确认重新签发"
       disabled={certificateBusy(cert)}
       submit={async () => {
-        await request('/certificates/' + ident(cert.id) + '/renew', 'POST', {})
+        await request('/certificates/' + ident(cert.id) + '/renew', 'POST', automatic && cert.http01NodeIds?.length ? { http01NodeIds: [] } : {})
         Message.success('已提交签发，签发成功后会同步至使用此证书的机器')
         submitted()
       }}
@@ -84,7 +107,11 @@ export function ReissueCertificate({
       <p>
         沿用 {cert.challenge.toUpperCase()} · {cert.staging ? 'Staging' : 'Production'} · {cert.email}
       </p>
-      <p className="hint">签发成功后，所有使用这张证书的机器会校验配置并热重载 Nginx。离线节点重连后同步。</p>
+      {cert.challenge === 'http-01' && <>
+        {!!cert.http01NodeIds?.length && <label className="check"><input type="checkbox" checked={automatic} onChange={(e) => setAutomatic(e.target.checked)} />改为自动选择入口，后续续期沿用</label>}
+        <HTTPIngress names={cert.domains} siteId={cert.siteId} selected={automatic ? undefined : cert.http01NodeIds} />
+      </>}
+      <p className="hint">签发后同步至在管机器，离线机器重连后同步。恢复对账中的机器暂缓同步。</p>
     </FormDialog>
   )
 }
@@ -94,14 +121,14 @@ export function AcmeFields({
   change,
   domains,
   names,
-  workerNames,
+  siteId,
   productionOnly = false,
 }: {
   value: AcmeOptions
   change: (v: AcmeOptions) => void
   domains: Domain[]
   names: string[]
-  workerNames?: string[]
+  siteId?: string
   productionOnly?: boolean
 }) {
   const matches = matchingDNSZones(domains, names)
@@ -149,14 +176,7 @@ export function AcmeFields({
           </select>
         </Field>
       ) : (
-        <div className="cert-ingress">
-          <b>验证入口</b>
-          <span>
-            {workerNames?.length
-              ? workerNames.join('、') + ' · TCP 80'
-              : '按域名使用服务绑定的机器 · TCP 80'}
-          </span>
-        </div>
+        <HTTPIngress names={names} siteId={siteId} />
       )}
       {!productionOnly && (
         <Field label="签发环境">
@@ -231,7 +251,7 @@ export function ServiceCertificate({
         })}
         domains={dns.data || []}
         names={site.domains}
-        workerNames={targets.map((n) => n.name)}
+        siteId={site.id}
         productionOnly
       />
       <p className="hint">

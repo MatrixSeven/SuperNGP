@@ -5,7 +5,7 @@ import { routeURL } from './router'
 import { certificateDates, certificateHealth, routeFlags } from './service-health'
 import { RowMenu } from './ui'
 
-type Traffic = Pick<HostReport, 'requests' | 'errors4xx' | 'errors5xx'>
+type Traffic = Pick<HostReport, 'firstSample' | 'incomplete' | 'requests' | 'errors4xx' | 'errors5xx'>
 
 export function entryServiceName(site: Site) {
   const imported = /^[^·]+ · (?:\d+ · )?(.+?)(?: · \d+)?$/.exec(site.name)
@@ -19,12 +19,12 @@ export function trafficSeverity(report?: Traffic) {
   return report.errors4xx ? 'warn' : 'neutral'
 }
 
-export function entryLogURL(site: Site, domain?: string, node?: string, fiveXX = false) {
-  return routeURL('logs', { service: site.id, host: domain, node, status: fiveXX ? '5xx' : undefined })
+export function entryLogURL(minutes: number, site: Site, domain?: string, node?: string, fiveXX = false) {
+  return routeURL('logs', { minutes, service: site.id, host: domain, node, status: fiveXX ? '5xx' : undefined })
 }
 
 export function EntryTraffic({ report, errorsURL }: { report?: Traffic; errorsURL: string }) {
-  if (!report?.requests) return <span className="entry-list-secondary">暂无流量</span>
+  if (!report?.requests) return <span className="entry-list-secondary">{report?.firstSample ? report.incomplete ? '采样不完整' : '无流量' : '暂无采样'}</span>
   const rate = (report.errors4xx + report.errors5xx) * 100 / report.requests
   const tone = trafficSeverity(report)
   const label = fmt(rate, 2) + '%' + (report.errors5xx ? ' · 5xx ' + fmt(report.errors5xx) : '')

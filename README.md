@@ -45,10 +45,10 @@ Master 通过专用的应用接入微信扫码与微信内授权。为 Master �
 
 ## 登记 Worker
 
-1. 在「机器与 Worker」手动添加节点。接入弹窗按 Bash 和 PowerShell 提供命令。默认命令显示下载进度，注册后安装后台服务，并等到 Master 确认心跳再返回。可选择「前台调试」观察进程输出。接入口令成功登记后即失效。
+1. 在「机器管理」手动添加节点。接入弹窗按 Bash 和 PowerShell 提供命令。默认命令显示下载进度，注册后安装后台服务，并等到 Master 确认心跳再返回。可选择「前台调试」观察进程输出。接入口令成功登记后即失效。
 2. Worker 优先使用已有 Nginx，也可传 `--nginx /absolute/path/to/nginx`。缺少 Nginx 时，适配的系统优先从 HTTPS Master 获取已上架的包，校验后只解压所需文件。接入窗口同时提供包的下载入口。其他 Debian/Ubuntu 可使用 APT。Rocky、CentOS Stream 等 RPM 系使用本机 dnf/yum 签名源安装对应的 Nginx 包。Windows 可以下载官方 ZIP。端口权限需要与本机服务账号匹配。
 3. Linux 在 root Shell 安装系统级 systemd 服务，普通账户需要可用的用户 systemd 及 lingering。Windows 请用管理员 PowerShell。手动加入时也可先 `join --register-only`，再执行 `worker install-service --data-dir <dir> --wait-online=45s`。若已注册而服务启动失败，可在原目录重试。Linux 多实例可用 `--bind-ip <IPv4>` 指定各自的监听地址，并准备独立的数据目录和服务配置。
-4. 进入「服务与路由」添加站点、绑定 Worker，再发布。以节点页的已生效版本和站点请求结果确认。已发布站点在 Master 离线时可以继续服务，Worker 冷启动从本地已有配置恢复。
+4. 进入「服务与域名」添加站点、绑定 Worker，再发布。以节点页的已生效版本和站点请求结果确认。已发布站点在 Master 离线时可以继续服务，Worker 冷启动从本地已有配置恢复。
 
 例如在安装命令之外单独接入已准备好的 Worker 二进制时，可使用下面的参数。接入口令由面板生成。
 
@@ -69,8 +69,8 @@ Master 通过专用的应用接入微信扫码与微信内授权。为 Master �
 - **迁移**。选择源 Worker 和新 Worker，生成目标修订，等待生效并通过探测后，提交绑定迁移。随后在解析页或入口负载均衡切换流量，确认后退役源配置。旧机损坏时依然可以用 Master 存储的配置派发给新节点。
 - **服务下线与退出机器管理**。可先撤下服务并等待生效回执。解除管理会清除接入凭据、保留本机 Nginx 和最后生效的配置，可从原目录重新接入。彻底移除需先清理服务引用，再在机器执行卸载命令，最后从 Master 撤销权限并归档记录。
 - **Worker 升级**。在「版本与升级」上传目标平台的 Worker 二进制，版本号与该二进制 `version` 输出一致，然后选择目标节点。Worker 下载并验证签名和摘要，启动候选进程，成功后回报版本。Nginx 仍由现有实例服务。确认一个节点升级成功后可继续发布给其他节点。
-- **日志和统计**。日志可按 Worker、服务、类型、关键字、状态码查阅。为每个日志文件设置大小和保留份数，设置后通过配置发布到 Worker。Worker 持久化尚未确认的样本，重连后回补。指标保留默认 7 天，可配置为 1–90 天。统计按 Worker、机器或服务聚合，可导出 CSV。
-- **强制重应用**。在 Worker 页重新同步已发布目标配置，Worker 生成新的本地配置并执行 `nginx -t`。热重载与版本校验通过后回报生效。当前草稿用常规发布，回退在历史修订内选择。
+- **日志和统计**。日志可按 Worker、服务、类型、关键字、状态码查阅。为每个日志文件设置大小和保留份数，设置后通过配置发布到 Worker。Worker 持久化尚未确认的样本，重连后回补。指标保留默认 7 天，可配置为 1–90 天。报表按服务或机器聚合，域名按实际 Host 归集。采样不完整时会标注缺口。
+- **强制重应用**。在「机器管理」重新同步已发布目标配置，Worker 生成新的本地配置并执行 `nginx -t`。热重载与版本校验通过后回报生效。当前草稿用常规发布，回退在历史修订内选择。
 - **备份**。用 `master backup --data-dir <现有目录> --output <新备份目录>` 对正在运行的 Master 备份。恢复旧备份时在 Master 启动参数加入新的 `--restore-id`，逐节点完成恢复对账。
 
 Linux 推荐在已支持的发行版和架构使用原生 Nginx。Windows 官方版是控制台程序，由 Worker 服务包装，官方限制为一个 Nginx 工作进程处理请求。Windows ARM64 的 Go 二进制是原生的，官方 Windows Nginx 为 x86，运行依赖目标 Windows 的模拟支持。 [Nginx Windows 说明](https://nginx.org/en/docs/windows.html)
@@ -78,6 +78,10 @@ Linux 推荐在已支持的发行版和架构使用原生 Nginx。Windows 官方
 ## 验收命令
 
 ```sh
+# 控制台回归需要 Node 22.18+ 与 Python Playwright
+npm --prefix web ci
+python3 -m pip install playwright
+python3 -m playwright install chromium
 make test
 NGP_TEST_NGINX=/absolute/path/to/nginx go test ./internal/worker
 NGP_TEST_PEBBLE=/absolute/path/to/pebble go test -run TestACMEHTTPPebble ./internal/certificates

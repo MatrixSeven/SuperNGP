@@ -34,6 +34,7 @@ type passkeyService struct {
 }
 
 type passkeyFlow struct {
+	started                 time.Time
 	path, sessionHash, name string
 	session                 webauthn.SessionData
 }
@@ -276,6 +277,7 @@ func (s *Server) passkeyRegisterFinish(w http.ResponseWriter, r *http.Request) (
 }
 
 func (s *Server) passkeyLoginOptions(w http.ResponseWriter, r *http.Request) (any, error) {
+	started := time.Now()
 	p := s.passkeys
 	if err := s.checkPasskeyLogin(r); err != nil {
 		return nil, err
@@ -295,7 +297,7 @@ func (s *Server) passkeyLoginOptions(w http.ResponseWriter, r *http.Request) (an
 	if err != nil {
 		return nil, err
 	}
-	return options, p.saveFlow(w, r, passkeyFlow{path: passkeyLoginPath, session: *session})
+	return options, p.saveFlow(w, r, passkeyFlow{path: passkeyLoginPath, started: started, session: *session})
 }
 
 func (s *Server) checkPasskeyLogin(r *http.Request) error {
@@ -335,7 +337,7 @@ func (s *Server) passkeyLoginFinish(w http.ResponseWriter, r *http.Request) (any
 		return nil, problem(401, "通行密钥验证失败，请重试或使用其他登录方式")
 	}
 	var username string
-	err = s.startSession(w, r, previous.owner(), func(tx *sql.Tx) error {
+	err = s.startSessionAt(w, r, previous.owner(), flow.started, func(tx *sql.Tx) error {
 		current, err := load[passkeyRecord](tx, passkeyKind, previous.ID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return problem(401, "通行密钥已移除")

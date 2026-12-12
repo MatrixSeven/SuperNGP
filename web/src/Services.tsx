@@ -10,6 +10,7 @@ import SiteForm from './SiteForm'
 import ServiceDetail, { type ServiceDetailTab } from './ServiceDetail'
 import { routeURL, useHashRoute } from './router'
 import { CertSheet } from './Certificates'
+import { readReportRange, reportMinutes, reportWindows } from './report-windows'
 import ServiceInventory from './ServiceInventory'
 import DomainEntries, { AddDomain } from './DomainEntries'
 import DomainDetail from './DomainDetail'
@@ -30,8 +31,7 @@ export default function Services() {
   const tag = params.get('tag') || ''
   const filterTag = (id: string) => setParams({ tag: id || undefined })
   const rowTags = { catalog: tags, filter: filterTag }
-  const requestedRange = params.get('range')
-  const range = requestedRange === '24h' || requestedRange === '7d' ? requestedRange : '1h'
+  const range = readReportRange(params.get('range'))
   const selection = params.get(page === 'services/detail' ? 'id' : 'site') || ''
   const workerFilter = params.get('worker') || ''
   const policyFilter = params.get('policy') || ''
@@ -50,14 +50,14 @@ export default function Services() {
   const openNode = (id: string) => navigate('nodes/detail', { id, from: location.hash })
   const openSite = (site: Site, serviceTab: ServiceDetailTab = 'overview', certificateAction?: 'issue' | 'switch') =>
     navigate('services/detail', {
-      id: site.id,
+      id: site.id, range,
       tab: serviceTab === 'edit' ? 'routing' : serviceTab === 'routes' ? 'security' : serviceTab,
       edit: serviceTab === 'edit' ? '1' : undefined,
       from: location.hash,
       certificateAction,
     })
   const openDomain = (site: Site, host: string, added = false) =>
-    navigate('domains/detail', { site: site.id, host, from: location.hash, added: added ? '1' : undefined })
+    navigate('domains/detail', { site: site.id, host, range, from: location.hash, added: added ? '1' : undefined })
   const publication = usePublication()
   const publicationPlans = publication.error ? [] : publication.data || []
   const openPublish = (nodeIds: string[], title: string, siteId?: string) => {
@@ -210,9 +210,7 @@ export default function Services() {
               ['all', '全部'], ['static', '静态资源'], ['proxy', '反向代理'],
             ]} />
             <select className="compact-select" aria-label="流量时间窗" value={range} onChange={(e) => setParams({ range: e.target.value })}>
-              <option value="1h">近 1 小时</option>
-              <option value="24h">近 24 小时</option>
-              <option value="7d">近 7 天</option>
+              {reportWindows.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
           </FilterBar>
           <div className="panel-toolbar entry-status-filters">
@@ -238,10 +236,10 @@ export default function Services() {
               : routeURL('security', { tab: 'policies' })}>{workerFilter ? '返回机器管理' : '返回来源页'}</a>
           </div>}
           {tab === 'domains'
-            ? <DomainEntries key={listKey} entries={visibleDomains} upstreams={upstreams} reports={byDomain}
+            ? <DomainEntries minutes={reportMinutes[range]} key={listKey} entries={visibleDomains} upstreams={upstreams} reports={byDomain}
                 certs={certById} edit={(s) => openSite(s, 'edit')} switchCert={(s) => openSite(s, 'routes', 'switch')}
                 inspect={setCertFocus} saved={refresh} loading={loading || !!tag && tags.loading} inspectNode={openNode} open={openDomain} worker={workerFilter} tags={rowTags} />
-            : <ServiceInventory key={listKey} services={visibleServices} nodes={nodes} reports={byService} hostReports={byDomain}
+            : <ServiceInventory minutes={reportMinutes[range]} key={listKey} services={visibleServices} nodes={nodes} reports={byService} hostReports={byDomain}
                 certificates={certById} upstreams={upstreams} plans={plans} select={openSite} inspect={setCertFocus} inspectNode={openNode}
                 loading={loading || !!tag && tags.loading} publication={publicationPlans} publish={startService} expanded={expanded} tags={rowTags}
                 toggle={(id) => setExpanded((current) => {

@@ -32,7 +32,7 @@ function SyncCell({ site, nodes, deployments = [], pending }: {
 type InventoryRow = { site: Site; domain?: string }
 
 export default function ServiceInventory({
-  services, nodes, reports, hostReports, certificates, upstreams, plans, select, inspect, inspectNode, publication, publish, loading,
+  minutes, services, nodes, reports, hostReports, certificates, upstreams, plans, select, inspect, inspectNode, publication, publish, loading,
   expanded, toggle, openDomain, saved, worker, tags,
 }: {
   services: Site[]; nodes: NodeRow[]; reports: Map<string, Report>; hostReports: Map<string, HostReport>
@@ -47,6 +47,7 @@ export default function ServiceInventory({
   toggle: (siteId: string) => void
   openDomain: (site: Site, domain: string) => void
   saved: () => void
+  minutes: number
   worker: string
   tags: RowTags
 }) {
@@ -119,13 +120,13 @@ export default function ServiceInventory({
         } },
         { title: '流量 / 错误', width: '13%', cell: ({ site, domain }) => <EntryTraffic
           report={domain ? hostReports.get(hostReportKey(site.id, domain)) : reports.get(site.id)}
-          errorsURL={entryLogURL(site, domain, worker, true)} /> },
+          errorsURL={entryLogURL(minutes, site, domain, worker, true)} /> },
         { title: '目标机器', width: '11%', cell: ({ site, domain }) => domain ? null
           : <EntryMachines machines={targets(site)} inspect={inspectNode} fallback="未分配" /> },
         { title: '操作', width: 110, cell: ({ site, domain }) => {
           if (domain) return <div className="row-actions entry-list-actions">
             <LinkButton onClick={() => openDomain(site, domain)}>域名详情</LinkButton>
-            <a className="link-button" href={entryLogURL(site, domain, worker)}>查日志</a>
+            <a className="link-button" href={entryLogURL(minutes, site, domain, worker)}>查日志</a>
           </div>
           const cert = certificates.get(site.certificateId || '')
           const plan = plans.get(site.id)
@@ -135,7 +136,7 @@ export default function ServiceInventory({
             <RowMenu items={[
               { label: '服务详情', run: () => select(site) },
               { label: '设置标签', run: () => tags.catalog.setTarget(site) },
-              { label: '查看日志', run: () => { location.hash = entryLogURL(site, undefined, worker) } },
+              { label: '查看日志', run: () => { location.hash = entryLogURL(minutes, site, undefined, worker) } },
               ...(site.httpsPort ? [{ label: '切换证书', run: () => select(site, 'routes', 'switch') }] : []),
               { label: plan?.autoPublish === 'pending' ? '签发进度' : cert ? '证书续签' : '申请证书', run: () => select(site, 'routes', 'issue') },
               ...(available.length > 0 ? [{ label: available.length === 1 ? publicationAction(available[0]) : '待发布项',

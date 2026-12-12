@@ -247,23 +247,15 @@ func (s *Server) nodeMetrics(_ http.ResponseWriter, r *http.Request) (any, error
 	if _, e := load[Node](s.db, "node", node); e != nil {
 		return nil, e
 	}
-	rows, e := s.db.Query("SELECT body FROM samples WHERE worker=? AND time>=? ORDER BY time", node, time.Now().Add(-d).UnixMilli())
-	if e != nil {
-		return nil, e
-	}
-	defer rows.Close()
+	now := time.Now()
 	// Merge into 600 chart buckets. Counters add, while gauges use their latest reading.
 	samples := []protocol.Metrics{}
 	var prev int64 = -1
 	var bucket map[string]int
-	for rows.Next() {
-		var b []byte
+	e = s.scanSamples(r.Context(), now.Add(-d).UnixMilli(), now.UnixMilli(), node, func(_ string, _ int64, b []byte) error {
 		var m protocol.Metrics
-		if e = rows.Scan(&b); e != nil {
-			return nil, e
-		}
-		if e = json.Unmarshal(b, &m); e != nil {
-			return nil, e
+		if e := json.Unmarshal(b, &m); e != nil {
+			return e
 		}
 		k := m.Time.UnixMilli() / max(int64(1), d.Milliseconds()/600)
 		if k != prev {
@@ -288,8 +280,9 @@ func (s *Server) nodeMetrics(_ http.ResponseWriter, r *http.Request) (any, error
 			sm.Bytes += v.Bytes
 			sm.SumLatencyMS += v.SumLatencyMS
 		}
-	}
-	return samples, rows.Err()
+		return nil
+	})
+	return samples, e
 }
 
 type seriesPoint struct {
@@ -355,18 +348,16 @@ func (s *Server) metricsSeries(_ http.ResponseWriter, r *http.Request) (any, err
 		}
 	}
 
-	since := time.Now().Add(-d).UnixMilli()
-	var rows *sql.Rows
-	if group == "node" && targetID != "" {
-		rows, e = s.db.QueryContext(r.Context(), "SELECT worker,body FROM samples WHERE worker=? AND time>=? ORDER BY time", targetID, since)
-	} else {
-		rows, e = s.db.QueryContext(r.Context(), "SELECT worker,body FROM samples WHERE time>=? ORDER BY time", since)
+	now := time.Now()
+	worker := ""
+	if group == "node" {
+		worker = targetID
 	}
-	if e != nil {
-		return nil, e
+	policy, err := retention(s.db)
+	if err != nil {
+		return nil, err
 	}
-	defer rows.Close()
-
+	d = min(d, time.Duration(policy.Days)*24*time.Hour)
 	bucketMS := max(int64(1000), d.Milliseconds()/180)
 	type agg struct {
 		t           int64
@@ -383,18 +374,13 @@ func (s *Server) metricsSeries(_ http.ResponseWriter, r *http.Request) (any, err
 	}
 	buckets := map[int64]*agg{}
 	var keys []int64
-	for rows.Next() {
-		var workerID string
-		var b []byte
+	e = s.scanSamples(r.Context(), now.Add(-d).UnixMilli(), now.UnixMilli(), worker, func(workerID string, _ int64, b []byte) error {
 		var m protocol.Metrics
-		if e = rows.Scan(&workerID, &b); e != nil {
-			return nil, e
-		}
 		if len(allowedWorkers) > 0 && !allowedWorkers[workerID] {
-			continue
+			return nil
 		}
-		if e = json.Unmarshal(b, &m); e != nil {
-			return nil, e
+		if e := json.Unmarshal(b, &m); e != nil {
+			return e
 		}
 		ts := m.Time.UnixMilli()
 		k := ts / bucketMS
@@ -441,8 +427,9 @@ func (s *Server) metricsSeries(_ http.ResponseWriter, r *http.Request) (any, err
 				a.latencyReqs += sm.Requests
 			}
 		}
-	}
-	if e = rows.Err(); e != nil {
+		return nil
+	})
+	if e != nil {
 		return nil, e
 	}
 	slices.Sort(keys)
@@ -474,6 +461,8 @@ func (s *Server) metricsSeries(_ http.ResponseWriter, r *http.Request) (any, err
 }
 
 type reportRow struct {
+	reportCoverage
+	sources           map[string]bool
 	ID                string  `json:"id"`
 	Name              string  `json:"name"`
 	Requests          int64   `json:"requests"`
@@ -498,8 +487,14 @@ func (s *Server) reports(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if group == "" {
 		group = "node"
 	}
+	policy, err := retention(s.db)
+	if err != nil {
+		return nil, err
+	}
+	window := min(d, time.Duration(policy.Days)*24*time.Hour)
+	now := time.Now()
 	if group == "host" {
-		return s.hostReports(d)
+		return s.hostReports(r.Context(), d, window, now)
 	}
 	if group != "node" && group != "machine" && group != "service" {
 		return nil, problem(400, "分组无效")
@@ -524,7 +519,7 @@ func (s *Server) reports(_ http.ResponseWriter, r *http.Request) (any, error) {
 			if name == "" {
 				name = id
 			}
-			v = &reportRow{ID: id, Name: name}
+			v = &reportRow{ID: id, Name: name, sources: map[string]bool{}}
 			out[id] = v
 		}
 		return v
@@ -532,31 +527,34 @@ func (s *Server) reports(_ http.ResponseWriter, r *http.Request) (any, error) {
 	for _, n := range nodes {
 		workers[n.ID] = n
 		if group == "node" {
-			get(n.ID, n.Name)
+			get(n.ID, n.Name).sources[n.ID] = true
 		} else if group == "machine" {
-			get(machineID(n), machineID(n))
+			get(machineID(n), machineID(n)).sources[n.ID] = true
 		}
 	}
 	if group == "service" {
 		for _, site := range sites {
-			get(site.ID, site.Name)
+			row := get(site.ID, site.Name)
+			for _, nid := range site.NodeIDs {
+				row.sources[nid] = true
+			}
 		}
 	}
-	rows, e := s.db.Query("SELECT worker,body FROM samples WHERE time>=?", time.Now().Add(-d).UnixMilli())
-	if e != nil {
-		return nil, e
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var node string
-		var b []byte
-		var m protocol.Metrics
-		if e = rows.Scan(&node, &b); e != nil {
-			return nil, e
+	spans := sampleSpans{}
+	e = s.scanSamples(r.Context(), now.Add(-window).UnixMilli(), now.UnixMilli(), "", func(node string, ms int64, b []byte) error {
+		var m struct {
+			LogSkippedBytes int64                  `json:"logSkippedBytes"`
+			LogPendingBytes int64                  `json:"logPendingBytes"`
+			CPUPercent      float64                `json:"cpuPercent"`
+			MemoryPercent   float64                `json:"memoryPercent"`
+			Connections     int64                  `json:"connections"`
+			Requests        int64                  `json:"requests"`
+			Sites           []protocol.SiteMetrics `json:"sites"`
 		}
-		if e = json.Unmarshal(b, &m); e != nil {
-			return nil, e
+		if err := json.Unmarshal(b, &m); err != nil {
+			return err
 		}
+		spans.record(node, ms, m.LogSkippedBytes, m.LogPendingBytes)
 		var target *reportRow
 		if group != "service" {
 			n := workers[node]
@@ -565,6 +563,7 @@ func (s *Server) reports(_ http.ResponseWriter, r *http.Request) (any, error) {
 				key, label = machineID(n), machineID(n)
 			}
 			target = get(key, label)
+			target.sources[node] = true
 			target.Requests += m.Requests
 			target.CPUPercent += m.CPUPercent
 			target.MemoryPercent += m.MemoryPercent
@@ -575,6 +574,7 @@ func (s *Server) reports(_ http.ResponseWriter, r *http.Request) (any, error) {
 			row := target
 			if group == "service" {
 				row = get(sm.SiteID, names[sm.SiteID])
+				row.sources[node] = true
 				row.Requests += sm.Requests
 				row.SampleCount++
 			}
@@ -584,8 +584,9 @@ func (s *Server) reports(_ http.ResponseWriter, r *http.Request) (any, error) {
 			row.AvgLatencyMS += sm.SumLatencyMS
 			row.latencyCount += sm.Requests
 		}
-	}
-	if e := rows.Err(); e != nil {
+		return nil
+	})
+	if e != nil {
 		return nil, e
 	}
 	res := make([]reportRow, 0, len(out))
@@ -598,7 +599,8 @@ func (s *Server) reports(_ http.ResponseWriter, r *http.Request) (any, error) {
 		if row.latencyCount > 0 {
 			row.AvgLatencyMS /= float64(row.latencyCount)
 		}
-		row.RequestsPerSecond = float64(row.Requests) / d.Seconds()
+		row.reportCoverage = spans.coverage(row.sources, now.UnixMilli(), d, window)
+		row.RequestsPerSecond = float64(row.Requests) / window.Seconds()
 		res = append(res, *row)
 	}
 	slices.SortFunc(res, func(a, b reportRow) int {

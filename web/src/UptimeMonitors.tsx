@@ -10,7 +10,7 @@ import type { NotificationChannel } from './NotificationChannels'
 import { checkNames, HeartbeatBar, LatencyChart, latency, rate, uptimeTime } from './UptimeCharts'
 import type { UptimeHistory } from './UptimeCharts'
 import { ImportMonitors, MonitorForm } from './UptimeForms'
-import { monitorStates, monitorTarget, monitorTypes } from './uptime-models'
+import { monitorStates, monitorTarget, monitorTypes, probeTargetKey } from './uptime-models'
 import type { Monitor, MonitorStatus } from './uptime-models'
 import './uptime.css'
 
@@ -89,7 +89,7 @@ function MonitorDetail({ monitor, site, channels, edit, clone, remove, refresh }
   const selectedChannels = channels.filter((channel) => monitor.channelIds.includes(channel.id))
   const historyData = history.data
   const url = monitorTarget(monitor)
-  const from = routeURL('monitors', { id: monitor.id })
+  const from = location.hash
   return <div className="uptime-detail">
     <header className="uptime-detail-header">
       <Panel>
@@ -169,8 +169,9 @@ function MonitorDetail({ monitor, site, channels, edit, clone, remove, refresh }
 
 export default function UptimeMonitors() {
   const { params, setParams } = useHashRoute()
-  const [filter, setFilter] = useState<MonitorFilter>('all')
-  const [search, setSearch] = useState('')
+  const state = params.get('state')
+  const filter: MonitorFilter = state === 'up' || state === 'down' || state === 'paused' ? state : 'all'
+  const search = params.get('q') || ''
   const [editor, setEditor] = useState<{ current?: Monitor; copy?: boolean }>()
   const [importing, setImporting] = useState(false)
   const [removing, setRemoving] = useState<Monitor>()
@@ -195,11 +196,22 @@ export default function UptimeMonitors() {
   const items = monitors.data || []
   const channelRows = channels.data || []
   const siteRows = sites.data || []
-  const searched = search.trim().toLowerCase()
-  const visible = items.filter((row) => (filter === 'all' || row.status === filter) &&
-    (!searched || (row.name + ' ' + monitorTarget(row)).toLowerCase().includes(searched)))
+  const matches = (row: Monitor, status: MonitorFilter, value: string) =>
+    (status === 'all' || row.status === status) &&
+    (row.name + ' ' + monitorTarget(row)).toLowerCase().includes(value.trim().toLowerCase())
+  const visible = items.filter((row) => matches(row, filter, search))
     .sort((a, b) => Number(b.status === 'down') - Number(a.status === 'down') || a.name.localeCompare(b.name, 'zh-CN'))
-  const active = items.find((row) => row.id === selected) || (!selected && desktop ? visible[0] : undefined)
+  const active = visible.find((row) => row.id === selected)
+  const initialized = useRef(false)
+  useEffect(() => {
+    if (initialized.current || !monitors.data) return
+    initialized.current = true
+    if (desktop && !selected && visible.length) setParams({ id: visible[0].id }, { replace: true })
+  }, [monitors.data, desktop, selected, visible, setParams])
+  function setFilter(status: MonitorFilter, value = search) {
+    setParams({ q: value, state: status === 'all' ? undefined : status,
+      id: active && matches(active, status, value) ? active.id : undefined }, { replace: true })
+  }
   const healthy = items.filter((row) => row.status === 'up').length
   const failed = items.filter((row) => row.status === 'down').length
   const paused = items.filter((row) => row.status === 'paused').length
@@ -230,8 +242,8 @@ export default function UptimeMonitors() {
     <div className="uptime-workspace">
       <aside className="uptime-list" aria-label="监控列表">
         <FilterBar className="uptime-search"><input type="search" className="compact-select" placeholder="搜索名称 / URL" aria-label="搜索名称或 URL"
-          value={search} onChange={(e) => setSearch(e.target.value)} /></FilterBar>
-        <FilterPills label="监控状态" value={filter} onChange={setFilter} items={[
+          value={search} onChange={(e) => setFilter(filter, e.target.value)} /></FilterBar>
+        <FilterPills label="监控状态" value={filter} onChange={(value) => setFilter(value)} items={[
           ['all', '全部 ' + items.length], ['down', '故障 ' + failed, { danger: failed > 0 }], ['up', '正常'], ['paused', '暂停'],
         ]} />
         <div className="uptime-groups" role="region" aria-label="监控列表结果" tabIndex={0}>
@@ -246,10 +258,11 @@ export default function UptimeMonitors() {
       <div className="uptime-selected">
         {active ? <>
           <div className="uptime-mobile-back"><Button onClick={() => open('')}>← 返回监控列表</Button></div>
-          <MonitorDetail key={active.id} monitor={active} site={siteRows.find((row) => row.id === active.siteId)}
+          <MonitorDetail key={active.id + probeTargetKey(active)} monitor={active} site={siteRows.find((row) => row.id === active.siteId)}
             channels={channelRows} refresh={monitors.reload} edit={() => setEditor({ current: active })}
             clone={() => setEditor({ current: active, copy: true })} remove={() => setRemoving(active)} />
-        </> : <Panel><p className="hint">{items.length ? '请选择监控查看详情' : '添加监控或从受管服务导入域名'}</p></Panel>}
+        </> : <Panel><p className="hint" role="status">{selected && monitors.data ? '原监控已不在筛选结果中，请重新选择。'
+          : items.length ? '请选择监控查看详情' : '添加监控或从受管服务导入域名'}</p></Panel>}
       </div>
     </div>
     {editor && <MonitorForm current={editor.current} copy={editor.copy} close={() => setEditor(undefined)} channels={channelRows}

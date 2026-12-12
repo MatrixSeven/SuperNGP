@@ -73,7 +73,7 @@ func collectAccessPolicies(db queryer, snap *protocol.Snapshot, site protocol.Si
 		if seen[id] {
 			continue
 		}
-		policy, err := load[protocol.AccessPolicy](db, accessPolicyKind, id)
+		policy, err := snapshotRef[protocol.AccessPolicy](db, accessPolicyKind, id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return problem(400, "服务 %s 引用的访问控制策略不存在", site.Name)
 		}

@@ -266,7 +266,12 @@ func (u *uptimeService) record(e *uptimeEntry, result uptimeResult) (uptimeResul
 			return nil
 		}
 		if kind == "uptime_recovered" {
-			if err := cancelUptimeReminders(tx, m.ID); err != nil {
+			if err := cancelUptimeNotices(tx, m.ID, incidentID, "关联故障已恢复"); err != nil {
+				return err
+			}
+		}
+		if kind == "uptime_down" {
+			if err := cancelUptimeNotices(tx, m.ID, "", "已发生新的故障"); err != nil {
 				return err
 			}
 		}
@@ -383,8 +388,9 @@ func (s *Server) saveUptime(_ http.ResponseWriter, r *http.Request) (any, error)
 		return nil, err
 	}
 	monitor := entry.monitor
-	if monitor.Type != config.Type || monitor.URL != config.URL {
-		monitor.CertExpiresAt = 0
+	targetChanged := !creating && !sameProbeTarget(monitor.uptimeConfig, config)
+	if targetChanged {
+		monitor = uptimeMonitor{ID: monitor.ID, Paused: monitor.Paused, Status: "unknown"}
 	}
 	monitor.uptimeConfig = config
 	err := transaction(s.db, func(tx *sql.Tx) error {
@@ -394,12 +400,20 @@ func (s *Server) saveUptime(_ http.ResponseWriter, r *http.Request) (any, error)
 		if err := setUptimeChannels(tx, &monitor.uptimeConfig, creating); err != nil {
 			return err
 		}
+		if targetChanged {
+			if err := resetUptimeHistory(tx, monitor.ID, "监控目标已变化"); err != nil {
+				return err
+			}
+		}
 		return put(tx, uptimeKind, monitor.ID, monitor)
 	})
 	if err != nil {
 		return nil, err
 	}
 	entry.invalidateFlight()
+	if targetChanged {
+		entry = &uptimeEntry{minutes: map[int64]uptimeMinute{}}
+	}
 	entry.monitor, entry.next = monitor, time.Now()
 	u.entries[monitor.ID] = entry
 	if !monitor.Paused {
@@ -425,13 +439,7 @@ func (s *Server) deleteUptime(_ http.ResponseWriter, r *http.Request) (any, erro
 		return nil, sql.ErrNoRows
 	}
 	err := transaction(s.db, func(tx *sql.Tx) error {
-		if _, err := tx.Exec("DELETE FROM uptime_beats WHERE monitor_id=?", id); err != nil {
-			return err
-		}
-		if _, err := tx.Exec("DELETE FROM uptime_incidents WHERE monitor_id=?", id); err != nil {
-			return err
-		}
-		if _, err := tx.Exec("DELETE FROM notification_outbox WHERE json_extract(body,'$.event.resource')='monitor' AND json_extract(body,'$.event.resourceId')=?", id); err != nil {
+		if err := resetUptimeHistory(tx, id, "监控已删除"); err != nil {
 			return err
 		}
 		return remove(tx, uptimeKind, id)
@@ -466,7 +474,7 @@ func (s *Server) pauseUptime(_ http.ResponseWriter, r *http.Request) (any, error
 		}
 		if err := transaction(s.db, func(tx *sql.Tx) error {
 			if m.Paused {
-				if err := cancelUptimeReminders(tx, m.ID); err != nil {
+				if err := cancelUptimeNotices(tx, m.ID, "", "监控已暂停"); err != nil {
 					return err
 				}
 			}
@@ -483,9 +491,33 @@ func (s *Server) pauseUptime(_ http.ResponseWriter, r *http.Request) (any, error
 	return entry.view(time.Now().Add(-uptimeDay).Unix()), nil
 }
 
-func cancelUptimeReminders(tx *sql.Tx, monitorID string) error {
-	_, err := tx.Exec(`DELETE FROM notification_outbox WHERE json_extract(body,'$.event.type')='uptime_reminder'
-		AND json_extract(body,'$.event.resourceId')=?`, monitorID)
+func sameProbeTarget(a, b uptimeConfig) bool {
+	if a.Type != b.Type {
+		return false
+	}
+	switch a.Type {
+	case "tcp":
+		return a.Host == b.Host && a.Port == b.Port
+	case "dns":
+		return a.Host == b.Host && a.RecordType == b.RecordType && a.Resolver == b.Resolver && a.Expected == b.Expected
+	case "keyword":
+		if a.Keyword != b.Keyword || a.KeywordAbsent != b.KeywordAbsent {
+			return false
+		}
+	}
+	return a.URL == b.URL && a.Method == b.Method
+}
+
+// Leave the immutable notices and delivery receipts for audit. Probe history
+// belongs to the old endpoint and must not warm the new monitor on restart.
+func resetUptimeHistory(tx *sql.Tx, id, reason string) error {
+	if err := cancelUptimeNotices(tx, id, "", reason); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM uptime_beats WHERE monitor_id=?", id); err != nil {
+		return err
+	}
+	_, err := tx.Exec("DELETE FROM uptime_incidents WHERE monitor_id=?", id)
 	return err
 }
 

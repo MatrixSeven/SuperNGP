@@ -1071,9 +1071,11 @@ pre {
     inset: 0 auto 0 0;
     width: 224px;
     transform: translateX(-110%);
+    visibility: hidden;
   }
   .sidebar.open {
     transform: translateX(0);
+    visibility: visible;
   }
   .scrim {
     display: block;
@@ -2148,6 +2150,7 @@ pre {
   border-bottom: 1px solid var(--line); border-radius: 0 0 8px 8px;
   box-shadow: 0 2px 8px #0f1d240d;
 }
+.sticky-detail-header.scroll-with-content { position: static; }
 .sticky-detail-header > .page-tabs { margin-bottom: 0; background: none; }
 .sticky-detail-header > .page-heading { margin-bottom: 0; padding-bottom: 8px; }
 .sticky-detail-header .publish-drawer-actions { padding: 6px 0; }

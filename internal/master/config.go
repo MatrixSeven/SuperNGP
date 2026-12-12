@@ -2,6 +2,7 @@ package master
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"regexp"
@@ -35,6 +36,7 @@ func (s *Server) configRoutes() {
 		rows := make([]serviceRow, 0, len(sites))
 		summary := r.URL.Query().Get("view") == "summary"
 		for _, site := range sites {
+			site = siteDraft(site)
 			kinds := worker.RouteKinds(site)
 			if summary {
 				site.ManagedIngress = nil
@@ -48,7 +50,8 @@ func (s *Server) configRoutes() {
 		return rows, nil
 	})
 	s.route("GET /api/services/{id}", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
-		return load[protocol.Site](s.db, "site", r.PathValue("id"))
+		site, err := load[protocol.Site](s.db, "site", r.PathValue("id"))
+		return siteDraft(site), err
 	})
 	s.conditionalRoute("GET /api/upstreams", func(http.ResponseWriter, *http.Request) (any, error) {
 		return list[protocol.Upstream](s.db, "upstream")
@@ -62,6 +65,7 @@ func (s *Server) configRoutes() {
 		s.route(method+" /api/upstreams"+suffix, true, s.saveUpstream)
 	}
 	s.lifecycleRoutes()
+	s.route("PATCH /api/services/{id}", true, s.renameSite)
 	s.route("POST /api/services/switch-certificate", true, s.switchServiceCertificates)
 	s.route("GET /api/services/{id}/certificate-options", true, s.serviceCertificateOptions)
 	s.route("GET /api/services/{id}/preview", true, s.servicePreview)
@@ -214,6 +218,7 @@ func previewPort(snap protocol.Snapshot) int {
 func (s *Server) servicePreview(_ http.ResponseWriter, r *http.Request) (any, error) {
 	nodeID, siteID := r.URL.Query().Get("node"), r.PathValue("id")
 	var snap, applied, desired protocol.Snapshot
+	var warnings []string
 	err := transaction(s.db, func(tx *sql.Tx) error {
 		item, err := load[protocol.Site](tx, "site", siteID)
 		if err != nil {
@@ -230,10 +235,16 @@ func (s *Server) servicePreview(_ http.ResponseWriter, r *http.Request) (any, er
 			return err
 		}
 		if node.AppliedRevision != 0 {
-			applied, _ = revision(tx, nodeID, node.AppliedRevision)
+			applied, err = revision(tx, nodeID, node.AppliedRevision)
+			if err != nil {
+				warnings = append(warnings, "无法读取生效版本，内容不可比")
+			}
 		}
 		if node.DesiredRevision != 0 {
-			desired, _ = revision(tx, nodeID, node.DesiredRevision)
+			desired, err = revision(tx, nodeID, node.DesiredRevision)
+			if err != nil {
+				warnings = append(warnings, "无法读取目标版本，内容不可比")
+			}
 		}
 		snap, err = build(tx, nodeID, nil)
 		return err
@@ -245,6 +256,14 @@ func (s *Server) servicePreview(_ http.ResponseWriter, r *http.Request) (any, er
 		if len(view.Sites) == 0 {
 			return "", nil
 		}
+		if slices.ContainsFunc(view.Sites, func(site protocol.Site) bool {
+			return site.ID == siteID && site.LocalIngress != ""
+		}) {
+			const warning = "本地引用仅展示 include 路径，机器上的文件内容不可比"
+			if !slices.Contains(warnings, warning) {
+				warnings = append(warnings, warning)
+			}
+		}
 		view.Revision, view.Challenges = 1, nil
 		return worker.RenderServiceServers(view, "/managed/revisions/1", previewPort(view), siteID)
 	}
@@ -252,9 +271,15 @@ func (s *Server) servicePreview(_ http.ResponseWriter, r *http.Request) (any, er
 	if err != nil {
 		return nil, problem(400, "Nginx 配置无效：%s", err)
 	}
-	current, _ := render(applied)
-	target, _ := render(desired)
-	return map[string]string{"config": cfg, "desiredConfig": target, "appliedConfig": current}, nil
+	current, err := render(applied)
+	if err != nil {
+		warnings = append(warnings, "无法渲染生效版本，内容不可比")
+	}
+	target, err := render(desired)
+	if err != nil {
+		warnings = append(warnings, "无法渲染目标版本，内容不可比")
+	}
+	return map[string]string{"config": cfg, "desiredConfig": target, "appliedConfig": current, "comparisonWarning": strings.Join(warnings, "。")}, nil
 }
 func checkRuntimeCapabilities(n Node, snap protocol.Snapshot) error {
 	if snap.LogPolicy.HTTPExtra != "" && !slices.Contains(n.Capabilities, protocol.HTTPExtraCapability) {
@@ -303,6 +328,9 @@ func (s *Server) saveSite(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	site.Name = strings.TrimSpace(site.Name)
+	version := site.DraftVersion
+	site.DraftVersion = ""
+	normalizeRoutes(&site)
 	if site.Name == "" || len(site.Name) > 128 || len(site.Domains) == 0 || len(site.Domains) > 100 || len(site.Routes) > 100 || len(site.NodeIDs) > 1024 {
 		return nil, problem(400, "服务名称、域名、路由或节点数量无效")
 	}
@@ -316,6 +344,9 @@ func (s *Server) saveSite(_ http.ResponseWriter, r *http.Request) (any, error) {
 		if r.Method == http.MethodPut {
 			current, err := load[protocol.Site](tx, "site", site.ID)
 			if err != nil {
+				return err
+			}
+			if err := checkDraftVersion(current, version); err != nil {
 				return err
 			}
 			site.IPAccess = current.IPAccess
@@ -359,7 +390,7 @@ func (s *Server) saveSite(_ http.ResponseWriter, r *http.Request) (any, error) {
 		}
 		return put(tx, "site", site.ID, site)
 	})
-	return site, err
+	return siteDraft(site), err
 }
 func (s *Server) saveUpstream(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var u protocol.Upstream
@@ -429,7 +460,7 @@ func resolveSnapshot(db queryer, node string, include func(protocol.Site) bool) 
 		}
 	}
 	snap.LogPolicy = p
-	sites, e := list[protocol.Site](db, "site")
+	sites, e := snapshotSites(db)
 	if e != nil {
 		return snap, e
 	}
@@ -455,7 +486,7 @@ func resolveSnapshot(db queryer, node string, include func(protocol.Site) bool) 
 			}
 		}
 		if site.HTTPSPort > 0 {
-			c, e := load[certRecord](db, "certificate", site.CertificateID)
+			c, e := snapshotRef[certRecord](db, "certificate", site.CertificateID)
 			if e != nil {
 				return snap, e
 			}
@@ -477,6 +508,10 @@ func (s *Server) preview(_ http.ResponseWriter, r *http.Request) (any, error) {
 	node := r.PathValue("id")
 	var cfg, desiredCfg, appliedCfg string
 	var sites []protocol.Site
+	var warnings []string
+	hasLocal := func(snap protocol.Snapshot) bool {
+		return slices.ContainsFunc(snap.Sites, func(site protocol.Site) bool { return site.LocalIngress != "" })
+	}
 	err := transaction(s.db, func(tx *sql.Tx) error {
 		n, e := activeNode(tx, node)
 		if e != nil {
@@ -491,19 +526,29 @@ func (s *Server) preview(_ http.ResponseWriter, r *http.Request) (any, error) {
 		if e != nil {
 			return e
 		}
-		if n.DesiredRevision > 0 {
-			if desired, err := revision(tx, node, n.DesiredRevision); err == nil {
-				desiredCfg, _ = renderPublishPreview(desired)
+		local := hasLocal(snap)
+		renderHistory := func(rev int64, label string) string {
+			if rev == 0 {
+				return ""
 			}
+			history, err := revision(tx, node, rev)
+			if err == nil {
+				local = local || hasLocal(history)
+				if text, err := renderPublishPreview(history); err == nil {
+					return text
+				}
+			}
+			warnings = append(warnings, "无法预览"+label+"版本，内容不可比")
+			return ""
 		}
-		if n.AppliedRevision > 0 {
-			if applied, err := revision(tx, node, n.AppliedRevision); err == nil {
-				appliedCfg, _ = renderPublishPreview(applied)
-			}
+		desiredCfg = renderHistory(n.DesiredRevision, "目标")
+		appliedCfg = renderHistory(n.AppliedRevision, "生效")
+		if local {
+			warnings = append(warnings, "本地引用仅展示 include 路径，机器上的文件内容不可比")
 		}
 		return nil
 	})
-	return map[string]any{"config": cfg, "desiredConfig": desiredCfg, "appliedConfig": appliedCfg, "sites": sites}, err
+	return map[string]any{"config": cfg, "desiredConfig": desiredCfg, "appliedConfig": appliedCfg, "sites": sites, "comparisonWarning": strings.Join(warnings, "。")}, err
 }
 func (s *Server) publish(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var in struct {
@@ -640,7 +685,7 @@ func (s *Server) revisions(_ http.ResponseWriter, r *http.Request) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query("SELECT id,created FROM revisions WHERE worker=? ORDER BY id DESC LIMIT 100", node)
+	rows, err := s.reportDB.QueryContext(r.Context(), "SELECT id,created,json_extract(CAST(body AS TEXT),'$.certificates') FROM revisions WHERE worker=? ORDER BY id DESC LIMIT 100", node)
 	if err != nil {
 		return nil, err
 	}
@@ -648,7 +693,8 @@ func (s *Server) revisions(_ http.ResponseWriter, r *http.Request) (any, error) 
 	result := []map[string]any{}
 	for rows.Next() {
 		var rev, stamp int64
-		if err = rows.Scan(&rev, &stamp); err != nil {
+		var certs []byte
+		if err = rows.Scan(&rev, &stamp, &certs); err != nil {
 			return nil, err
 		}
 		status := "historical"
@@ -660,7 +706,22 @@ func (s *Server) revisions(_ http.ResponseWriter, r *http.Request) (any, error) 
 		case rev == n.DesiredRevision:
 			status = "pending"
 		}
-		result = append(result, map[string]any{"revision": rev, "createdAt": time.Unix(stamp, 0).UTC(), "status": status})
+		row := map[string]any{"revision": rev, "createdAt": time.Unix(stamp, 0).UTC(), "status": status}
+		if len(certs) != 0 {
+			var snap protocol.Snapshot
+			if err := json.Unmarshal(certs, &snap.Certificates); err != nil {
+				row["certificateError"] = "历史证书无法读取"
+			} else {
+				expiry, err := snapshotCertificates(snap)
+				if !expiry.IsZero() {
+					row["certificateExpiresAt"] = expiry
+				}
+				if err != nil {
+					row["certificateError"] = err.Error()
+				}
+			}
+		}
+		result = append(result, row)
 	}
 	return result, rows.Err()
 }
@@ -683,7 +744,8 @@ func checkExistingSites(tx *sql.Tx, snap protocol.Snapshot) error {
 			return err
 		}
 	}
-	return nil
+	_, err := snapshotCertificates(snap)
+	return err
 }
 
 func (s *Server) reapplyNode(_ http.ResponseWriter, r *http.Request) (any, error) {

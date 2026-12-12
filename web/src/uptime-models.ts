@@ -56,6 +56,15 @@ export function monitorTarget(m: MonitorInput) {
   if (m.type === 'dns') return m.host + ' · ' + m.recordType
   return m.url || ''
 }
+// Keep this in sync with sameProbeTarget on the Master.
+export function probeTargetKey(m: MonitorInput) {
+  switch (m.type) {
+    case 'tcp': return JSON.stringify([m.type, m.host?.trim(), m.port])
+    case 'dns': return JSON.stringify([m.type, m.host?.trim(), m.recordType, m.resolver?.trim() || '', m.expected?.trim() || ''])
+    case 'keyword': return JSON.stringify([m.type, m.url?.trim(), m.method, m.keyword, !!m.keywordAbsent])
+    case 'http': return JSON.stringify([m.type, m.url?.trim(), m.method])
+  }
+}
 export function importMonitorURL(site: Site, host: string) {
   const regular = domainURL(site, host)
   if (regular) return regular

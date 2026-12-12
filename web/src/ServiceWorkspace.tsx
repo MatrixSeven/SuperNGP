@@ -124,7 +124,7 @@ export default function ServiceWorkspace({
           {shown.routes.length ? (
             <ul>
               {shown.routes.map((route, index) => {
-                const upstream = groups.find((item) => item.id === route.upstreamId)
+                const upstream = (selected ? selected.appliedUpstreams : groups)?.find((item) => item.id === route.upstreamId)
                 const backend = route.type === 'static'
                   ? (selected && route.staticPaths?.[selected.nodeId]) || route.staticPath || '由机器指定目录'
                   : route.upstreamId
@@ -142,7 +142,7 @@ export default function ServiceWorkspace({
                 )
               })}
             </ul>
-          ) : <p className="workspace-empty">此配置没有路由</p>}
+          ) : <p className="workspace-empty">没有常规路由。自定义入口请在发布与历史中查看实际配置。</p>}
         </div>}
         {section === 'security' && <div className="service-tls">
           <header>

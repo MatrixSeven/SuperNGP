@@ -62,12 +62,11 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
   const releases = useResource((signal) => tracking
     ? Promise.resolve(undefined)
     : request<Release[]>('/releases', 'GET', undefined, signal), [tracking])
-  const current = (live.data && (!result || live.data.upgradeAttempt === result.upgradeAttempt) ? live.data : result) || node
+  const current = (tracking && live.data) || result || node
   const transfer = current.upgradeTransfer
   useEffect(() => {
-    if (!tracking || !live.data || (result && live.data.upgradeAttempt !== result.upgradeAttempt)) return
-    if (!upgradeActive(live.data)) setSettled(true)
-  }, [tracking, live.data, result])
+    if (tracking && live.data) setSettled(!upgradeActive(live.data))
+  }, [tracking, live.data])
   const options = (releases.data || []).filter((release) => matchesWorker(release, current) &&
     normalizeVersion(release.version) !== normalizeVersion(current.version))
     .sort((a, b) => compareVersion(b.version, a.version) ?? 0)
@@ -75,6 +74,22 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
   const release = chosen !== undefined ? options.find((option) => option.id === chosen) : recommended
   const direction = release ? compareVersion(release.version, current.version) : undefined
   const disabled = !release || busy || upgradeActive(current) || !hasUpgradePlatform(current)
+  async function chooseAgain() {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const latest = await request<NodeRow>('/nodes/' + ident(node.id))
+      setResult(latest)
+      if (upgradeActive(latest) || !hasUpgradePlatform(latest)) {
+        live.reload()
+        return
+      }
+      setChosen(latest.upgradeStatus === 'failed' ? latest.releaseId : undefined)
+      setTracking(false)
+    } catch (err) { setError(message(err)) }
+    finally { setBusy(false) }
+  }
   async function submit() {
     if (disabled || !release) return
     setBusy(true)
@@ -104,17 +119,16 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
             ['Nginx', current.nginxVersion || '尚未上报'],
             ['最近心跳', time(current.lastSeen)],
           ]} />
-          <ErrorBox error={current.upgradeError || live.error} />
+          {result && current.upgradeAttempt !== result.upgradeAttempt &&
+            <p className="note">机器任务已变更，当前显示最新任务。</p>}
+          <ErrorBox error={error || live.error || current.upgradeError} />
           {upgradeActive(current) && (
             <p className="hint">{current.status === 'offline'
               ? '任务已保存，机器重连后会继续。不必重复下发。'
               : '下载期间机器继续发心跳。完成校验和正在执行的 HTTP-01 签发后切换，收到新版回报后标记为已升级。'}</p>
           )}
           {!upgradeActive(current) && hasUpgradePlatform(current) && (
-            <Button onClick={() => {
-              setChosen(current.upgradeStatus === 'failed' ? current.releaseId : undefined)
-              setTracking(false)
-            }}>
+            <Button loading={busy} onClick={chooseAgain}>
               {current.upgradeStatus === 'failed' ? '重试或改选版本' : '选择其他版本'}
             </Button>
           )}
@@ -127,7 +141,7 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
       <div className="upgrade-version-pair">
         <div>
           <small>当前版本</small>
-          <strong>{node.version || '尚未上报'}</strong>
+          <strong>{current.version || '尚未上报'}</strong>
         </div>
         <IconArrowRight aria-hidden="true" />
         <div>
@@ -138,7 +152,7 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
       <ErrorBox error={releases.error} />
       {!!options.length && (
         <fieldset className="upgrade-choices">
-          <legend>可选版本 <span>{node.os} / {node.arch}</span></legend>
+          <legend>可选版本 <span>{current.os} / {current.arch}</span></legend>
           <div className="upgrade-choice-list">
             {options.map((option) => (
               <label key={option.id} className={'upgrade-choice' + (release?.id === option.id ? ' selected' : '')}>
@@ -156,7 +170,7 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
       )}
       <p className="hint">匹配到基线时优先下载差分包，其他情况使用完整包。</p>
       {!options.length && releases.loading && <p className="hint">正在读取版本包…</p>}
-      {node.status !== 'online' && <p className="hint">机器当前离线，重连后开始处理此任务。</p>}
+      {current.status !== 'online' && <p className="hint">机器当前离线，重连后开始处理此任务。</p>}
       {!options.length && !releases.loading && (
         <div className="actions">
           <span className="hint">没有可切换的兼容版本。</span>
@@ -170,7 +184,7 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
               <Button status="warning" disabled={disabled} loading={busy}>确认回退</Button>
             </Popconfirm>
           : <Button type="primary" disabled={disabled} loading={busy} onClick={submit}>
-              {node.status === 'online' ? '确认下发' : '确认排队'}
+              {current.status === 'online' ? '确认下发' : '确认排队'}
             </Button>}
       </div>
     </Panel>

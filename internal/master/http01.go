@@ -92,13 +92,21 @@ func matchesIngressDomain(pattern, domain string) bool {
 
 func challengeIngress(db queryer, c certRecord, nodes []Node) (map[string][]string, error) {
 	registered := map[string]bool{}
+	exited := map[string]bool{}
 	for _, n := range nodes {
-		registered[n.ID] = n.OS != "" && n.RetiredAt == nil && !n.DetachPending && !n.recovering()
+		exited[n.ID] = n.RetiredAt != nil || n.Detached || n.recoveryRevoked()
+		registered[n.ID] = n.OS != "" && !exited[n.ID] && !n.DetachPending && !n.recovering()
 	}
 	selected := map[string][]string{}
 	add := func(domain, node string) error {
+		if len(c.HTTP01NodeIDs) == 0 && exited[node] {
+			return nil
+		}
 		if !registered[node] {
-			return problem(409, "域名 %s 的入口 Worker %s 尚未接入", domain, node)
+			if len(c.HTTP01NodeIDs) > 0 {
+				return problem(409, "指定的 HTTP-01 入口 %s 已退出、未接入或正在恢复，请重新指定或改为自动选择", node)
+			}
+			return problem(409, "域名 %s 的入口 Worker %s 尚未接入或正在恢复", domain, node)
 		}
 		if !slices.Contains(selected[domain], node) {
 			selected[domain] = append(selected[domain], node)
@@ -148,6 +156,9 @@ func challengeIngress(db queryer, c certRecord, nodes []Node) (map[string][]stri
 	// The applied and desired revisions can differ during rollout or DNS drain.
 	// Both may receive real challenge requests even after a draft assignment moves.
 	for _, n := range nodes {
+		if exited[n.ID] {
+			continue
+		}
 		revs := []int64{n.DesiredRevision}
 		if n.AppliedRevision != n.DesiredRevision {
 			revs = append(revs, n.AppliedRevision)
@@ -173,6 +184,51 @@ func challengeIngress(db queryer, c certRecord, nodes []Node) (map[string][]stri
 		}
 	}
 	return selected, nil
+}
+
+// Use the same assignment and rollout rules as signing. This is a local
+// candidate list only, never a claim that public DNS points to these nodes.
+func (s *Server) previewHTTPIngress(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var in struct {
+		Domains []string `json:"domains"`
+		SiteID  string   `json:"siteId"`
+		Nodes   []string `json:"http01NodeIds"`
+	}
+	if err := read(r, &in); err != nil {
+		return nil, err
+	}
+	if len(in.Domains) == 0 || len(in.Domains) > 100 {
+		return nil, problem(400, "请指定 1–100 个验证域名")
+	}
+	for i, domain := range in.Domains {
+		in.Domains[i] = protocol.CanonicalHost(domain)
+		if !protocol.HostIP(in.Domains[i]).IsValid() && !domainOK(in.Domains[i], false) {
+			return nil, problem(400, "域名或 IP 地址无效")
+		}
+	}
+	c := certRecord{Domains: uniqueCertificateNames(in.Domains), SiteID: in.SiteID, HTTP01NodeIDs: in.Nodes}
+	result := map[string][]string{}
+	err := transaction(s.db, func(tx *sql.Tx) error {
+		nodes, err := list[Node](tx, "node")
+		if err != nil {
+			return err
+		}
+		selected, err := challengeIngress(tx, c, nodes)
+		if err != nil {
+			return err
+		}
+		names := map[string]string{}
+		for _, node := range nodes {
+			names[node.ID] = node.Name
+		}
+		for domain, ids := range selected {
+			for _, id := range ids {
+				result[domain] = append(result[domain], names[id])
+			}
+		}
+		return nil
+	})
+	return result, err
 }
 
 func nextHTTPJob(db queryer, node string) (*protocol.CertificateJob, error) {

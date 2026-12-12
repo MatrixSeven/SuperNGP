@@ -28,14 +28,10 @@ import {
 } from './ui'
 
 type QuickPreset = 'all' | 'errors' | '5xx' | 'slow'
-const logWindows = [
-  [15, '近 15 分钟'], [60, '近 1 小时'], [1440, '近 24 小时'],
-  [10080, '近 7 天'], [43200, '近 30 天'],
-] as const
 const logsPerPage = 100
 import type { Column } from './ui'
 import { routeURL, useHashRoute } from './router'
-const logRange = (query: URLSearchParams) => logWindows.find(([n]) => n === Number(query.get('minutes')))?.[0] || 60
+import { clearLogFilters, logRange, logWindows, normalizeLogFilters } from './report-windows'
 
 function logQueryKey(params: URLSearchParams, nodeIds: string[]) {
   const filters = new URLSearchParams(params)
@@ -95,7 +91,13 @@ export interface LogScope {
 }
 
 export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
-  const { params, setParams: updateParams } = useHashRoute()
+  const { params: raw, setParams: updateParams } = useHashRoute()
+  const params = normalizeLogFilters(raw, !!embedded)
+  const incompatible = (values: URLSearchParams) => Object.fromEntries(
+    [...raw.keys()].filter((key) => !values.has(key)).map((key) => [key, undefined]))
+  useEffect(() => {
+    if (raw.size !== params.size) updateParams(incompatible(params), { replace: true })
+  }, [raw])
   const [submittedKey, setSubmittedKey] = useState<string>()
   const setParams = (patch: Parameters<typeof updateParams>[0]) => {
     setSubmittedKey(undefined)
@@ -116,7 +118,11 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
   const requestPath = params.get('logPath') || ''
   const preset = (exactStatus ? 'all' : status === '5xx' ? '5xx' : params.get('preset') || 'all') as QuickPreset
   const viewMode = params.get('view') === 'stream' ? 'stream' : 'table'
-  const setKind = (kind: string) => setParams({ kind, preset: undefined, status: undefined })
+  const setKind = (kind: string) => {
+    const next = new URLSearchParams(params)
+    next.set('kind', kind)
+    setParams({ kind, ...incompatible(normalizeLogFilters(next, !!embedded)) })
+  }
   const setService = (id: string) => setParams({ service: undefined, scope: id ? 'service:' + id : undefined,
     logHost: undefined, host: undefined, node: undefined, logNodes: undefined })
   const setStatus = (status: string) => setParams({ status, preset: undefined, logClasses: undefined })
@@ -213,9 +219,10 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
   if (since) filters.set('since', since)
   if (until) filters.set('until', until)
   const usingMerged = canPage && (!followMode || structured || queriedNodes.length > 1)
-  const canQuery = online && (usingMerged || !!path)
+  const incompatibleObject = (kind === 'worker' && !!service) || (object === 'upstream' && kind !== 'access')
+  const canQuery = online && !incompatibleObject && (usingMerged || !!path)
   const querying = submitted && canQuery && validRange
-  const merged: LogQuery | undefined = querying && usingMerged ? {
+  const merged: LogQuery | undefined = submitted && validRange && !incompatibleObject && usingMerged ? {
     nodeIds: queryNodes, kind, siteId: service || undefined,
     limit: logsPerPage, since, until, currentFile: scope === 'current',
     search: searchValue || undefined, preset: kind === 'access' && preset !== 'all' ? preset : undefined,
@@ -231,7 +238,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
     blocked: blocked || undefined,
   } : undefined
   const recent = useLogRows(querying && !usingMerged ? path : '', filters.toString(), range, logsPerPage, online, following)
-  const pages = useLogPages(merged, scope === 'range' ? range : undefined, following)
+  const pages = useLogPages(merged, scope === 'range' ? range : undefined, following, online)
   const logs = usingMerged ? pages : recent
   const upstreams = useResource((signal) => object === 'upstream'
     ? request<Upstream[]>('/upstreams', 'GET', undefined, signal) : Promise.resolve([]), [object])
@@ -310,6 +317,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
     : awaitingObject ? '请选择日志查询对象'
     : !queriedNodes.length ? (service ? '该服务尚未分配机器' : '先登记并接入机器')
     : !online ? '机器尚未在线，无法读取本机日志'
+    : incompatibleObject ? '当前对象不支持此日志类型，请切换到机器或选择访问日志'
     : !canQuery ? '请选择一台机器查询日志'
     : !validRange ? '填写开始和结束时间后查询'
     : !submitted ? (followMode ? '选好条件后点击开始跟随' : '选好条件后点击查询')
@@ -340,7 +348,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
     const custom = scope === 'custom' ? { logFrom: from, logTo: to } : {}
     updateParams({ ...custom, q: value,
       ...(requestedStatus !== exactStatus ? { status: requestedStatus, preset: undefined, logClasses: undefined } : {}),
-      ...(value !== filter && value && !structured ? { logHost: undefined, host: undefined, logPath: undefined } : {}),
+      ...(value !== filter && value && !structured ? { logHost: undefined, ...(!embedded && { host: undefined }), logPath: undefined } : {}),
     })
     const nextKey = logQueryKey(new URLSearchParams(location.hash.split('?', 2)[1]), queryNodes)
     setSubmittedKey(nextKey)
@@ -374,12 +382,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
   function reset() {
     setSearch('')
     setCode('')
-    setParams({ node: undefined, kind: undefined, service: undefined, scope: undefined, logObject: undefined,
-      minutes: undefined, logScope: undefined, logHost: undefined, logPath: undefined, host: undefined,
-      logFrom: undefined, logTo: undefined, status: undefined, q: undefined, preset: undefined,
-      pageSize: undefined, limit: undefined, follow: undefined, view: undefined, logNodes: undefined,
-      logClasses: undefined, logIP: undefined, logMethods: undefined, logRequestID: undefined,
-      logDuration: undefined, logUpstream: undefined, logBlocked: undefined, upstreamId: undefined })
+    setParams(clearLogFilters(!!embedded))
   }
 
   function pageControls(position: 'top' | 'bottom') {
@@ -570,7 +573,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
           </Field>}
           <Field label="日志类型">
             <select value={kind} onChange={(e) => setKind(e.target.value)}>
-              <option value="access">访问日志</option><option value="error">错误日志</option><option value="worker">接入程序日志</option>
+              <option value="access">访问日志</option><option value="error" disabled={object === 'upstream'}>错误日志</option><option value="worker" disabled={!!service || object === 'upstream'}>接入程序日志（按机器）</option>
             </select>
           </Field>
           <Field label="时间范围">
@@ -639,10 +642,12 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
               </label>)}
             </div>
           </Field>}
+          {kind !== 'worker' && <>
           {!embedded?.host && <LogFilterInput label="域名" value={host} save={(v) => applyField('logHost', v)} />}
           <LogFilterInput label="路径前缀" value={requestPath} save={(v) => applyField('logPath', v)} />
           <LogFilterInput label="客户端 IP / CIDR" value={client} save={(logIP) => setParams({ logIP })} />
           <LogFilterInput label="Request ID" value={requestID} save={(logRequestID) => setParams({ logRequestID })} />
+          </>}
           {kind === 'access' && <>
             <LogFilterInput label="耗时 ≥（ms）" value={minDuration ? String(minDuration) : ''} number save={(logDuration) => setParams({ logDuration })} />
             <label className="check"><input type="checkbox" checked={blocked}
@@ -656,6 +661,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
             onKeyDown={(e) => { if (e.key === 'Enter') runQuery() }} /></Field>
         </div>}
         {scope === 'retained' && pages.earliest && <p className="hint">可回溯到 {time(pages.earliest)}</p>}
+        {scope === 'range' && <p className="hint">按所选时间查找，仅能读取机器上仍保留的日志。已轮转清理的记录无法回溯。</p>}
       </Panel>
 
       <Panel
@@ -757,7 +763,9 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
         <div ref={resultsStart} className="log-results-start" />
         {querying && paged && pageControls('top')}
         {following && <div className="log-page-bar">
-          <span className="hint">实时跟随 · 显示最近 {logsPerPage} 条</span>
+          <span className="hint" role="status">{usingMerged && pages.more ? '追赶中' : '实时跟随'} · 显示最近 {logsPerPage} 条
+            {!!logs.data?.length && ' · 最新记录 ' + time(logs.data[logs.data.length - 1].time)}</span>
+          {usingMerged && pages.more && <LinkButton onClick={pages.jumpToLatest}>跳到最新（跳过积压记录）</LinkButton>}
           <LinkButton onClick={() => setParams({ follow: undefined })}>查看历史并翻页</LinkButton>
         </div>}
 

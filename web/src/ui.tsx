@@ -4,6 +4,8 @@ import { IconCheck, IconCopy, IconLaunch, IconMore, IconRefresh } from '@arco-de
 import { cloneElement, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ComponentProps, FormEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { message, time } from './api'
+import { computeLineDiff } from './config-diff'
+import type { ConfigPreview } from './models'
 
 export function ErrorBox({ error, updatedAt, retry }: { error?: string; updatedAt?: number; retry?: () => void }) {
   return error ? <Alert type={updatedAt ? 'warning' : 'error'} content={updatedAt
@@ -125,11 +127,21 @@ export function StickyHeader({ children }: { children: ReactNode }) {
     const header = ref.current
     const section = header?.parentElement
     if (!header || !section) return
-    const measure = () => section.style.setProperty('--sticky-header-height', header.offsetHeight + 'px')
+    const measure = () => {
+      const height = header.offsetHeight
+      const sticky = height <= (window.visualViewport?.height ?? window.innerHeight) * 0.4
+      header.classList.toggle('scroll-with-content', !sticky)
+      section.style.setProperty('--sticky-header-height', (sticky ? height : 0) + 'px')
+    }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(header)
-    return () => { observer.disconnect(); section.style.removeProperty('--sticky-header-height') }
+    window.visualViewport?.addEventListener('resize', measure)
+    return () => {
+      observer.disconnect()
+      window.visualViewport?.removeEventListener('resize', measure)
+      section.style.removeProperty('--sticky-header-height')
+    }
   }, [])
   return <div className="sticky-detail-header" ref={ref}>{children}</div>
 }
@@ -351,14 +363,14 @@ export function FormDialog({
   const [edited, setEdited] = useState(false)
   const dirty = useRef(false)
   const unsaved = changed ?? edited
-  dirty.current = unsaved
+  useLayoutEffect(() => { dirty.current = unsaved }, [unsaved])
   const clearDirty = () => { dirty.current = false; setEdited(false) }
   const closing = useRef<() => void>()
   const formRef = useRef<HTMLFormElement>(null)
   const id = useId()
   useLayoutEffect(() => {
-    if (embedded) formRef.current?.scrollIntoView({ block: 'start' })
-  }, [embedded])
+    if ((embedded || error) && formRef.current) formRef.current.scrollIntoView({ block: 'start' })
+  }, [embedded, error])
   async function save(action: () => Promise<void>) {
     if (busy || disabled) return
     setBusy(true)
@@ -583,51 +595,24 @@ export function LinkButton({ children, onClick, danger = false }: { children: Re
   )
 }
 
-type DiffRow = { kind: 'ctx' | 'add' | 'del'; text: string }
-
-function computeLineDiff(before: string, after: string): DiffRow[] {
-  const a = before ? before.split('\n') : []
-  const b = after ? after.split('\n') : []
-  if (a.length * b.length > 250000) {
-    // Fallback for very large configs: simple set-based diff
-    const aSet = new Set(a)
-    const bSet = new Set(b)
-    return [
-      ...a.filter((l) => !bSet.has(l)).map((text): DiffRow => ({ kind: 'del', text })),
-      ...b.map((text): DiffRow => ({ kind: aSet.has(text) ? 'ctx' : 'add', text })),
-    ]
-  }
-  const m = a.length,
-    n = b.length
-  const dp = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1))
-  for (let i = m - 1; i >= 0; i--) {
-    for (let j = n - 1; j >= 0; j--) {
-      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1])
-    }
-  }
-  const rows: DiffRow[] = []
-  let i = 0,
-    j = 0
-  while (i < m && j < n) {
-    if (a[i] === b[j]) {
-      rows.push({ kind: 'ctx', text: a[i] })
-      i++
-      j++
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      rows.push({ kind: 'del', text: a[i++] })
-    } else {
-      rows.push({ kind: 'add', text: b[j++] })
-    }
-  }
-  while (i < m) rows.push({ kind: 'del', text: a[i++] })
-  while (j < n) rows.push({ kind: 'add', text: b[j++] })
-  return rows
-}
-
-export function DiffView({ before, after, empty = '这两个版本的 Nginx 配置文本一致。' }: { before: string; after: string; empty?: string }) {
+export function DiffView({ preview, applied, empty = '这两个版本的 Nginx 配置文本一致。' }: {
+  preview: ConfigPreview; applied?: boolean; empty?: string
+}) {
+  if (preview.comparisonWarning) return <>
+    <p role="alert" className="note">{preview.comparisonWarning}</p>
+    <KVCode label="发布目标" value={preview.desiredConfig || ''} />
+    <KVCode label="当前草稿" value={preview.config} />
+    {preview.appliedConfig && <KVCode label="最近生效" value={preview.appliedConfig} />}
+  </>
+  const before = (applied ? preview.appliedConfig : preview.desiredConfig) || ''
+  const after = applied ? preview.desiredConfig || '' : preview.config
   const rows = computeLineDiff(before, after)
-  const changed = rows.some((r) => r.kind !== 'ctx')
-  if (!changed) {
+  if (!rows) return <>
+    <p className="note gap-top">有变更，已折叠大段差异。展开查看两侧原文。</p>
+    <details><summary>变更前原文</summary><KVCode label="变更前" value={before} /></details>
+    <details><summary>变更后原文</summary><KVCode label="变更后" value={after} /></details>
+  </>
+  if (!rows.length) {
     return <p className="note gap-top">{empty}</p>
   }
   return (

@@ -16,10 +16,11 @@ const pendingAlertLimit = 2000
 var deliveryBackoff = []time.Duration{15 * time.Second, time.Minute, 5 * time.Minute, 20 * time.Minute}
 
 type notificationJob struct {
-	Event      alertEvent      `json:"event"`
-	TargetHash string          `json:"targetHash"`
-	Created    time.Time       `json:"created"`
-	Receipt    deliveryReceipt `json:"receipt"`
+	Event        alertEvent      `json:"event"`
+	TargetHash   string          `json:"targetHash"`
+	Created      time.Time       `json:"created"`
+	Receipt      deliveryReceipt `json:"receipt"`
+	CancelReason string          `json:"cancelReason,omitempty"`
 }
 
 func recordDelivery(tx *sql.Tx, receipt deliveryReceipt) error {
@@ -66,12 +67,17 @@ func (s *Server) wakeNotifications() {
 	}
 }
 
+const notificationConcurrency = 8
+
+// One dispatcher owns all in-flight channel IDs. Network calls never hold a
+// database transaction. A slow destination occupies at most one of the slots.
 func (s *Server) startNotificationOutbox() {
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.wg.Go(func() {
 		ticker := time.NewTicker(3 * time.Second)
 		defer ticker.Stop()
+		finished := make(chan string, notificationConcurrency)
+		busy := map[string]bool{}
+		last := ""
 		s.wakeNotifications()
 		for {
 			select {
@@ -79,78 +85,169 @@ func (s *Server) startNotificationOutbox() {
 				return
 			case <-ticker.C:
 			case <-s.deliveryWake:
+			case channel := <-finished:
+				delete(busy, channel)
 			}
-			// One dispatcher owns the oldest due jobs. Bound concurrent requests
-			// during bursts and avoid requiring a network call in an API handler.
-			for range 8 {
-				if s.ctx.Err() != nil {
-					return
-				}
-				worked, err := s.processNotification(time.Now().UTC())
-				if err != nil {
-					log.Printf("master: notification outbox: %v", err)
-					break
-				}
-				if !worked {
-					break
-				}
+			if len(busy) >= notificationConcurrency || s.ctx.Err() != nil {
+				continue
+			}
+			now := time.Now().UTC()
+			jobs, err := s.dueNotifications(now, last, busy, notificationConcurrency-len(busy))
+			if err != nil {
+				log.Printf("master: notification outbox: %v", err)
+				continue
+			}
+			for _, job := range jobs {
+				last = job.channel
+				busy[job.channel] = true
+				s.wg.Go(func() {
+					defer func() { finished <- job.channel }()
+					if _, err := s.deliverNotification(now, job.id); err != nil {
+						log.Printf("master: notification outbox: %v", err)
+						// A malformed row or storage failure must not spin the dispatcher.
+						select {
+						case <-time.After(time.Second):
+						case <-s.ctx.Done():
+						}
+					}
+				})
 			}
 		}
-	}()
+	})
 }
 
-func (s *Server) processNotification(now time.Time) (bool, error) {
-	var body []byte
-	if err := s.db.QueryRow("SELECT body FROM notification_outbox WHERE next_at<=? ORDER BY next_at,id LIMIT 1", now.UnixMilli()).Scan(&body); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
-		}
-		return false, err
+type dueNotification struct{ channel, id string }
+
+// Round-robin across channels. Only an earlier item of this incident can
+// hold up a retry, so unrelated notices on the same channel may continue.
+func (s *Server) dueNotifications(now time.Time, after string, busy map[string]bool, limit int) ([]dueNotification, error) {
+	rows, err := s.db.Query(`SELECT channel,id,next_at,COALESCE(json_extract(body,'$.event.incidentId'),'')
+ FROM notification_outbox ORDER BY channel<=?,channel,rowid`, after)
+	if err != nil {
+		return nil, err
 	}
+	defer rows.Close()
+	var jobs []dueNotification
+	seen := map[string]bool{}
+	for rows.Next() {
+		var job dueNotification
+		var next int64
+		var incident string
+		if err := rows.Scan(&job.channel, &job.id, &next, &incident); err != nil {
+			return nil, err
+		}
+		if busy[job.channel] || len(jobs) > 0 && jobs[len(jobs)-1].channel == job.channel {
+			continue
+		}
+		if incident != "" {
+			key := job.channel + "/" + incident
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+		}
+		if next <= now.UnixMilli() {
+			jobs = append(jobs, job)
+			if len(jobs) == limit {
+				break
+			}
+		}
+	}
+	return jobs, rows.Err()
+}
+
+func (s *Server) deliverNotification(now time.Time, jobID string) (bool, error) {
 	var job notificationJob
-	if err := json.Unmarshal(body, &job); err != nil {
-		return false, err
-	}
-	channel, err := load[notificationChannel](s.db, notificationChannelKind, job.Receipt.Channel)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, err
-	}
-	switch {
-	case now.Sub(job.Created) >= 24*time.Hour:
-		job.Receipt.State, job.Receipt.Error = "cancelled", "投递已超过保留时限"
-	case errors.Is(err, sql.ErrNoRows) || channelTargetHash(channel) != job.TargetHash:
-		job.Receipt.State, job.Receipt.Error = "cancelled", "渠道已删除或配置已变更，可核对后重试"
-	case !channel.Enabled:
-		job.Receipt.State, job.Receipt.Error = "cancelled", "通知渠道已停用，可启用后重试"
-	default:
-		r := sendNotification(s.ctx, job.Event, channel, job.Receipt.ID)
-		if s.ctx.Err() != nil {
-			// On shutdown retain the original queue entry and idempotency key.
-			return false, nil
+	var channel notificationChannel
+	err := transaction(s.db, func(tx *sql.Tx) error {
+		var body []byte
+		if err := tx.QueryRow("SELECT body FROM notification_outbox WHERE id=? AND next_at<=?", jobID, now.UnixMilli()).Scan(&body); err != nil {
+			return err
 		}
-		r.Attempt = job.Receipt.Attempt + 1
+		if err := json.Unmarshal(body, &job); err != nil {
+			return err
+		}
+		reason, err := obsoleteUptimeNotice(tx, job.Event)
+		if err != nil {
+			return err
+		}
+		channel, err = load[notificationChannel](tx, notificationChannelKind, job.Receipt.Channel)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		switch {
+		case job.CancelReason != "":
+			job.Receipt.State, job.Receipt.Error = "cancelled", job.CancelReason
+		case reason != "":
+			job.Receipt.State, job.Receipt.Error = "cancelled", reason
+		case now.Sub(job.Created) >= 24*time.Hour:
+			job.Receipt.State, job.Receipt.Error = "cancelled", "投递已超过保留时限"
+		case errors.Is(err, sql.ErrNoRows) || channelTargetHash(channel) != job.TargetHash:
+			job.Receipt.State, job.Receipt.Error, job.Receipt.CanRetry = "cancelled", "渠道已删除或配置已变更，可核对后重试", true
+		case !channel.Enabled:
+			job.Receipt.State, job.Receipt.Error, job.Receipt.CanRetry = "cancelled", "通知渠道已停用，可启用后重试", true
+		case job.Event.Resource == "monitor":
+			// Recovery can cancel future attempts, but the channel owns the
+			// outcome of an HTTP request we have already started.
+			_, err := tx.Exec(`UPDATE notification_outbox SET body=json_set(body,'$.receipt.state','sending',
+				'$.receipt.nextAttemptAt',NULL) WHERE id=?`, jobID)
+			return err
+		}
+		return nil
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if job.Receipt.State == "cancelled" {
+		return true, transaction(s.db, func(tx *sql.Tx) error { return finishDelivery(tx, job.Receipt) })
+	}
+	r := sendNotification(s.ctx, job.Event, channel, job.Receipt.ID)
+	if !r.OK && s.ctx.Err() != nil {
+		return false, nil
+	}
+	r.Attempt = job.Receipt.Attempt + 1
+	return true, transaction(s.db, func(tx *sql.Tx) error {
+		if !r.OK && job.Event.Resource == "monitor" {
+			var reason string
+			if err := tx.QueryRow(`SELECT coalesce(json_extract(body,'$.cancelReason'),'')
+				FROM notification_outbox WHERE id=?`, r.ID).Scan(&reason); err != nil {
+				return err
+			}
+			if reason != "" {
+				r.Error += "，" + reason + "，不再重试"
+				return finishDelivery(tx, r)
+			}
+		}
 		if !r.OK && r.Attempt <= len(deliveryBackoff) && retryableNotification(r.Status) {
 			next := r.Time.Add(deliveryBackoff[r.Attempt-1])
 			r.State, r.NextAttemptAt = "retrying", &next
 			job.Receipt = r
 			b, err := json.Marshal(job)
 			if err != nil {
-				return false, err
+				return err
 			}
-			_, err = s.db.Exec("UPDATE notification_outbox SET body=?,next_at=? WHERE id=?", b, next.UnixMilli(), r.ID)
-			return true, err
-		}
-		job.Receipt = r
-	}
-	job.Receipt.Time, job.Receipt.NextAttemptAt = time.Now().UTC(), nil
-	job.Receipt.CanRetry = !job.Receipt.OK
-	return true, transaction(s.db, func(tx *sql.Tx) error {
-		if err := recordDelivery(tx, job.Receipt); err != nil {
+			_, err = tx.Exec("UPDATE notification_outbox SET body=?,next_at=? WHERE id=?", b, next.UnixMilli(), r.ID)
 			return err
 		}
-		_, err := tx.Exec("DELETE FROM notification_outbox WHERE id=?", job.Receipt.ID)
-		return err
+		r.CanRetry = !r.OK
+		return finishDelivery(tx, r)
 	})
+}
+
+// Only the job's owner in SQLite can append the terminal receipt.
+func finishDelivery(tx *sql.Tx, r deliveryReceipt) error {
+	result, err := tx.Exec("DELETE FROM notification_outbox WHERE id=?", r.ID)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	r.Time, r.NextAttemptAt = time.Now().UTC(), nil
+	return recordDelivery(tx, r)
 }
 
 func retryableNotification(status int) bool {
@@ -245,6 +342,11 @@ func (s *Server) retryNotification(_ http.ResponseWriter, r *http.Request) (any,
 		var event alertEvent
 		if err := json.Unmarshal(body, &event); err != nil {
 			return err
+		}
+		if reason, err := obsoleteUptimeNotice(tx, event); err != nil {
+			return err
+		} else if reason != "" {
+			return problem(409, "%s", reason)
 		}
 		var existing int
 		err := tx.QueryRow(`SELECT 1 FROM notification_outbox WHERE event_id=? AND channel=?

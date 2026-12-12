@@ -14,23 +14,24 @@ import (
 )
 
 type serviceDeployment struct {
-	NodeID              string         `json:"nodeId"`
-	NodeName            string         `json:"nodeName"`
-	NodeStatus          string         `json:"nodeStatus"`
-	Assigned            bool           `json:"assigned"`
-	Status              string         `json:"status"`
-	DesiredRevision     int64          `json:"desiredRevision"`
-	AppliedRevision     int64          `json:"appliedRevision"`
-	AttemptedRevision   int64          `json:"attemptedRevision"`
-	ApplyError          string         `json:"applyError,omitempty"`
-	DesiredPresent      bool           `json:"desiredPresent"`
-	AppliedPresent      bool           `json:"appliedPresent"`
-	Unconfirmed         bool           `json:"unconfirmed"`
-	DraftMatchesDesired bool           `json:"draftMatchesDesired"`
-	DraftMatchesApplied bool           `json:"draftMatchesApplied"`
-	DraftError          string         `json:"draftError,omitempty"`
-	DesiredSite         *protocol.Site `json:"desiredSite,omitempty"`
-	AppliedSite         *protocol.Site `json:"appliedSite,omitempty"`
+	NodeID              string              `json:"nodeId"`
+	NodeName            string              `json:"nodeName"`
+	NodeStatus          string              `json:"nodeStatus"`
+	Assigned            bool                `json:"assigned"`
+	Status              string              `json:"status"`
+	DesiredRevision     int64               `json:"desiredRevision"`
+	AppliedRevision     int64               `json:"appliedRevision"`
+	AttemptedRevision   int64               `json:"attemptedRevision"`
+	ApplyError          string              `json:"applyError,omitempty"`
+	DesiredPresent      bool                `json:"desiredPresent"`
+	AppliedPresent      bool                `json:"appliedPresent"`
+	Unconfirmed         bool                `json:"unconfirmed"`
+	DraftMatchesDesired bool                `json:"draftMatchesDesired"`
+	DraftMatchesApplied bool                `json:"draftMatchesApplied"`
+	DraftError          string              `json:"draftError,omitempty"`
+	DesiredSite         *protocol.Site      `json:"desiredSite,omitempty"`
+	AppliedSite         *protocol.Site      `json:"appliedSite,omitempty"`
+	AppliedUpstreams    []protocol.Upstream `json:"appliedUpstreams,omitempty"`
 }
 type serviceStatus struct {
 	ServiceID   string              `json:"serviceId"`
@@ -259,6 +260,7 @@ func (s *Server) deploymentSummaries(w http.ResponseWriter, r *http.Request) (an
 			rows := make([]rowSummary, 0, len(status.Deployments))
 			for _, row := range status.Deployments {
 				if row.Assigned || row.DesiredPresent || row.AppliedPresent || row.Unconfirmed {
+					row.AppliedUpstreams = nil
 					rows = append(rows, rowSummary{row, deploymentDomainState(row.AppliedSite), deploymentDomainState(row.DesiredSite)})
 				}
 			}
@@ -310,6 +312,7 @@ func serviceDeploymentStatus(db queryer, id string, workers []deploymentWorker) 
 		}
 		if row.AppliedPresent {
 			row.AppliedSite = &a.Sites[0]
+			row.AppliedUpstreams = a.Upstreams
 		}
 		if !row.DesiredPresent && !row.AppliedPresent {
 			row.Unconfirmed, e = outstandingRevision(db, n, id)
@@ -450,7 +453,7 @@ func retirementStatus(db queryer, n Node) (retirement, error) {
 	if n.DetachPending {
 		res.Blockers = append(res.Blockers, "请先等待机器解除管理完成")
 	}
-	if n.recovering() {
+	if n.recovering() && !n.recoveryRevoked() {
 		res.Blockers = append(res.Blockers, "Worker 正在恢复对账，实际运行配置尚未确认")
 	}
 	sites, e := list[protocol.Site](db, "site")
@@ -467,7 +470,7 @@ func retirementStatus(db queryer, n Node) (retirement, error) {
 			}
 		}
 	}
-	if !n.Detached {
+	if !n.Detached && !n.recoveryRevoked() {
 		d, a, e := revisionsForNode(db, n)
 		if e != nil {
 			return res, e
@@ -571,8 +574,8 @@ func (s *Server) retireNode(_ http.ResponseWriter, r *http.Request) (any, error)
 		if n.RetiredAt != nil && !n.Detached {
 			return nil
 		}
-		if n.Detached && !in.LocalUninstalled {
-			return problem(409, "请先在已解除管理的机器上完成本机卸载")
+		if (n.Detached || n.recoveryRevoked()) && !in.LocalUninstalled {
+			return problem(409, "请先确认机器已停止托管服务并完成本机卸载")
 		}
 		res, e := retirementStatus(tx, n)
 		if e != nil {
@@ -587,6 +590,9 @@ func (s *Server) retireNode(_ http.ResponseWriter, r *http.Request) (any, error)
 		at := time.Now().UTC()
 		n.RetiredAt = &at
 		n.Detached = false
+		if n.recoveryRevoked() {
+			n.Recovery = nil
+		}
 		n.Status = "retired"
 		return put(tx, "node", n.ID, n)
 	})

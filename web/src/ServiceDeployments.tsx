@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Button, Message } from '@arco-design/web-react'
 import { ident, request, useResource } from './api'
-import type { Site } from './models'
+import type { ConfigPreview, Site, Upstream } from './models'
 import { Chip, Details, DiffView, ErrorBox, FormDialog, Grid, LinkButton, Panel, Refresh, Sheet } from './ui'
 import { routeURL } from './router'
 import { rev, stateNames } from './node-ui'
@@ -26,6 +26,7 @@ export interface Deployment {
   draftError?: string
   desiredSite?: Site
   appliedSite?: Site
+  appliedUpstreams?: Upstream[]
 }
 type DomainState = Pick<Site, 'domains' | 'disabledDomains' | 'enabled'>
 export type DeploymentSummary = Omit<Deployment, 'desiredSite' | 'appliedSite'> & {
@@ -100,7 +101,7 @@ function Config({ title, site }: { title: string; site?: Site }) {
                       ? r.staticPath || '静态目录'
                       : r.target || '上游 ' + r.upstreamId),
                 )
-                .join('、'),
+                .join('、') || (site.localIngress ? '本地引用 ' + site.localIngress : '无常规路由'),
             ],
             ['证书 ID', site.certificateId || '—'],
           ]}
@@ -112,7 +113,7 @@ function Config({ title, site }: { title: string; site?: Site }) {
   )
 }
 function ServiceConfigDiff({ site, deployment, revision }: { site: string; deployment: Deployment; revision?: string }) {
-  const preview = useResource((signal) => request<{ config: string; desiredConfig?: string; appliedConfig?: string }>(
+  const preview = useResource((signal) => request<ConfigPreview>(
     '/services/' + ident(site) + '/preview?node=' + ident(deployment.nodeId), 'GET', undefined, signal),
   [site, deployment.nodeId, deployment.desiredRevision, deployment.appliedRevision, revision])
   const revisions = useResource((signal) => request<{ revision: number; createdAt: string; status: string }[]>(
@@ -121,9 +122,7 @@ function ServiceConfigDiff({ site, deployment, revision }: { site: string; deplo
   return <>
     <ErrorBox error={preview.error || revisions.error} />
     {preview.loading && <p className="hint">正在读取服务配置预览…</p>}
-    {preview.data && (preview.data.desiredConfig !== undefined
-      ? <DiffView before={preview.data.desiredConfig} after={preview.data.config} />
-      : <pre>{preview.data.config}</pre>)}
+    {preview.data && <DiffView preview={preview.data} />}
     <section className="form-block">
       <h3>机器配置历史</h3>
       <Grid rows={revisions.data} rowKey={(row) => String(row.revision)} loading={revisions.loading} columns={[

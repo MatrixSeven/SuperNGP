@@ -84,7 +84,7 @@ func TestPublicationIgnoresServiceDisplayName(t *testing.T) {
 	ackActiveConfig(t, f, node, revision, "")
 
 	site.Name = "App production"
-	f.call("PUT", "/api/services/"+site.ID, site, 200, "", nil)
+	f.call("PUT", "/api/services/"+site.ID, site, 200, "", &site)
 	var plans []publicationPlan
 	f.call("GET", "/api/publish/status?nodeId="+node.NodeID, nil, 200, "", &plans)
 	if len(plans) != 1 || plans[0].Action != "unchanged" || plans[0].Token != "" {
@@ -102,4 +102,61 @@ func TestPublicationIgnoresServiceDisplayName(t *testing.T) {
 	if plans[0].Action != "publish" || len(plans[0].Changes) != 1 {
 		t.Fatalf("listener changes should remain publishable: %+v", plans)
 	}
+}
+
+func TestPublicationSummaryReadsFreshProjectedDependencies(t *testing.T) {
+	f := newFixture(t)
+	a, b := f.joined("one"), f.joined("two")
+	u := protocol.Upstream{Name: "shared", Algorithm: "round_robin", Servers: []protocol.UpstreamServer{{Address: "old.test:8080"}}}
+	f.call("POST", "/api/upstreams", u, 200, "", &u)
+	site := f.site(a.NodeID, "shared", 8080)
+	site.NodeIDs = append(site.NodeIDs, b.NodeID)
+	site.Routes[0].Target, site.Routes[0].UpstreamID = "", u.ID
+	f.call("PUT", "/api/services/"+site.ID, site, 200, "", nil)
+	for _, node := range []protocol.JoinResponse{a, b} {
+		publicationAck(f, node, f.publish(node.NodeID))
+	}
+	summary := func(syncing, offline, failed int) {
+		t.Helper()
+		var counts struct{ Syncing, Offline, Failed int }
+		f.call("GET", "/api/publish/status?view=summary", nil, 200, "", &counts)
+		if counts.Syncing != syncing || counts.Offline != offline || counts.Failed != failed {
+			t.Fatalf("stale summary: %+v", counts)
+		}
+	}
+	summary(0, 0, 0)
+	u.Name = "display only"
+	f.call("PUT", "/api/upstreams/"+u.ID, u, 200, "", nil)
+	summary(0, 0, 0)
+	change := func(address string) string {
+		u.Servers[0].Address = address
+		f.call("PUT", "/api/upstreams/"+u.ID, u, 200, "", nil)
+		var plans []publicationPlan
+		f.call("GET", "/api/publish/status", nil, 200, "", &plans)
+		if len(plans) != 2 || len(plans[0].Changes) != 1 || plans[0].Changes[0].Fingerprint == "" {
+			t.Fatalf("bad plans: %+v", plans)
+		}
+		return plans[0].Changes[0].Fingerprint
+	}
+	if change("new.test:8080") == change("new.test:8081") {
+		t.Fatal("same category upstream edits did not change the per-service fingerprint")
+	}
+	summary(2, 0, 0)
+	n := storedNode(f, b.NodeID)
+	n.LastSeen = time.Now().Add(-time.Hour)
+	if err := put(f.core.db, "node", n.ID, n); err != nil {
+		t.Fatal(err)
+	}
+	summary(2, 1, 0)
+	var deployments serviceStatus
+	f.call("GET", "/api/services/"+site.ID+"/deployments", nil, 200, "", &deployments)
+	for _, d := range deployments.Deployments {
+		if len(d.AppliedUpstreams) != 1 || d.AppliedUpstreams[0].Servers[0].Address != "old.test:8080" {
+			t.Fatal("deployment used the draft upstream")
+		}
+	}
+	if err := remove(f.core.db, "upstream", u.ID); err != nil {
+		t.Fatal(err)
+	}
+	summary(0, 0, 2)
 }

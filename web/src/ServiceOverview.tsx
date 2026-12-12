@@ -2,7 +2,7 @@ import { fmt, request, time, useResource } from './api'
 import { DetailTrends } from './DetailTrends'
 import { domainEnabled } from './domains'
 import type { HostReport, LogRow, NodeRow, Report, Site } from './models'
-import { readReportRange, reportMinutes, reportWindows } from './report-windows'
+import { readReportRange, recentServerErrors, reportMinutes, reportWindows } from './report-windows'
 import { routeURL, useHashRoute } from './router'
 import ReportTotals from './ReportTotals'
 import TrafficDetail from './TrafficDetail'
@@ -47,12 +47,15 @@ export function ServiceOverview({ site, nodes }: { site: Site; nodes: NodeRow[] 
     <DetailTrends id={site.id} range={range} />
     <Panel title="域名访问排行" flush>
       <Grid rows={rows.map((host) => ({ host }))} rowKey={(row) => row.host} loading={reports.loading} empty="还没有绑定域名" columns={[
-        { title: '域名', cell: ({ host }) => <a className="link-button mono" href={routeURL('domains/detail', { site: site.id, host, from: location.hash })}>{host}</a> },
+        { title: '域名', cell: ({ host }) => <a className="link-button mono" href={routeURL('domains/detail', { site: site.id, host, range, from: location.hash })}>{host}</a> },
         { title: '入口状态', cell: ({ host }) => domainEnabled(site, host) ? <Chip tone="good">已启用</Chip> : <Chip>已停用</Chip> },
-        { title: '请求', cell: ({ host }) => fmt(reports.data?.hosts.get(host.toLowerCase())?.requests) },
+        { title: '请求', cell: ({ host }) => {
+          const row = reports.data?.hosts.get(host.toLowerCase())
+          return row?.requestedSeconds && !row.firstSample ? '未采集' : fmt(row?.requests)
+        } },
         { title: '4xx / 5xx', cell: ({ host }) => {
           const row = reports.data?.hosts.get(host.toLowerCase())
-          return row ? fmt(row.errors4xx) + ' / ' + fmt(row.errors5xx) : '—'
+          return row && (!row.requestedSeconds || row.firstSample) ? fmt(row.errors4xx) + ' / ' + fmt(row.errors5xx) : '—'
         } },
       ]} />
     </Panel>
@@ -65,7 +68,7 @@ function RecentFailures({ site, minutes }: { site: string; minutes: number }) {
   const result = useResource((signal) => request<{ entries: LogRow[]; partial?: boolean }>('/logs/query', 'POST', {
     siteId: site, kind: 'access', preset: '5xx', limit: 8, since: new Date(Date.now() - minutes * 60000).toISOString(),
   }, signal), [site, minutes])
-  return <Panel title="最近 5xx" tools={<button type="button" className="link-button" onClick={() => setParams({ tab: 'logs', status: '5xx', minutes })}>查看日志</button>} flush>
+  return <Panel title="最近 5xx" tools={<button type="button" className="link-button" onClick={() => setParams(recentServerErrors(minutes))}>查看日志</button>} flush>
     <ErrorBox error={result.error} />
     {result.data?.partial && <p className="panel-toolbar hint">部分机器日志未返回。</p>}
     <Grid rows={result.data?.entries.map((row, index) => ({ ...row, index }))} rowKey={(row) => String(row.index)}

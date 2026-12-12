@@ -1,4 +1,7 @@
 export interface Metric {
+  logSkippedBytes?: number
+  logPendingBytes?: number
+  logLagSeconds?: number
   time: string
   cpuPercent: number
   memoryPercent: number
@@ -79,7 +82,15 @@ export interface IPAccess {
   sourceHeader?: string
   trustedProxies?: string[]
 }
+export interface ConfigPreview {
+  config: string
+  desiredConfig?: string
+  appliedConfig?: string
+  comparisonWarning?: string
+}
+
 export interface Site {
+  draftVersion?: string
   accessPolicyId?: string
   id: string
   name: string
@@ -131,6 +142,7 @@ export interface Cert {
   email: string
   siteId?: string
   issuerWorkerId?: string
+  http01NodeIds?: string[]
   autoPublish?: string
   autoPublishError?: string
   challenge: string
@@ -147,14 +159,23 @@ export interface Cert {
   serial?: string
   updatedAt?: string
 }
-export interface HostReport {
+export interface ReportCoverage {
+  requestedSeconds?: number
+  windowSeconds?: number
+  firstSample?: number
+  lastSample?: number
+  pendingBytes?: number
+  skippedBytes?: number
+  incomplete?: boolean
+}
+export interface HostReport extends ReportCoverage {
   siteId: string
   host: string
   requests: number
   errors4xx: number
   errors5xx: number
 }
-export interface Report {
+export interface Report extends ReportCoverage {
   sampleCount: number
   id: string
   name: string

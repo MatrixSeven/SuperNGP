@@ -6,7 +6,7 @@ import { rootDomain } from './domains'
 import type { NodeRow, Site } from './models'
 import { channelNames } from './NotificationChannels'
 import type { NotificationChannel } from './NotificationChannels'
-import { importMonitorURL, monitorIntervals, monitorTypes, newMonitor } from './uptime-models'
+import { importMonitorURL, monitorIntervals, monitorTypes, newMonitor, probeTargetKey } from './uptime-models'
 import type { Monitor, MonitorInput, MonitorType } from './uptime-models'
 
 export function ChannelPicker({ channels, ids, onChange }: {
@@ -39,6 +39,7 @@ export function MonitorForm({ current, copy, channels, sites, groups, close, sav
     <Field label={label}><input type="number" required min={min} max={max} value={form[field] ?? ''}
       onChange={(e) => change({ [field]: Number(e.target.value) })} /></Field>
   const web = form.type === 'http' || form.type === 'keyword'
+  const changedTarget = edit && probeTargetKey(form) !== probeTargetKey(current)
   const bound = sites.find((row) => row.id === form.siteId)
   return <FormDialog title={edit ? '编辑监控' : copy ? '复制监控' : '新建监控'} drawer close={close} submit={async () => {
     let headers: Record<string, string> | undefined
@@ -80,6 +81,9 @@ export function MonitorForm({ current, copy, channels, sites, groups, close, sav
           {input('resolver', '解析器（可选）', false, '系统 DNS')}
         </>}
       </section>
+      {changedTarget && <div className="note" role="status">
+        探测目标已改变。保存将结束原事件，取消待发通知，清空探测历史并重新统计可用率。原告警及投递回执仍可查看。如需保留原监控，请取消并使用「复制」。
+      </div>}
       <section><h3>调度与告警</h3>
         <div className="uptime-form-grid">
           <Field label="探测间隔"><select value={form.interval} onChange={(e) => {

@@ -51,6 +51,11 @@ func statusRanges(text string) ([]statusRange, error) {
 
 func siteMigrationProbes(site protocol.Site, check *migrationHealthCheck) ([]migrationProbe, error) {
 	if check == nil {
+		// A custom ingress may have no structured routes. Probe its origin,
+		// without adding a synthetic route to the draft or delivered snapshot.
+		if len(site.Routes) == 0 && (site.ManagedIngress != nil || site.LocalIngress != "") {
+			return []migrationProbe{{http.MethodHead, "/", "200-399", []statusRange{{200, 399}}}}, nil
+		}
 		probes := make([]migrationProbe, 0, len(site.Routes))
 		for _, r := range site.Routes {
 			probes = append(probes, migrationProbe{http.MethodHead, r.Path, "200-399", []statusRange{{200, 399}}})

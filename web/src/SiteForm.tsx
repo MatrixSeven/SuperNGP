@@ -9,8 +9,12 @@ import { usable } from './upstream-editor'
 import { RouteEditor } from './route-editor'
 import { PolicySelect } from './AccessPolicies'
 
+function editorDefaults(site: Site) {
+  return { ...site, maxBodyMiB: site.maxBodyMiB || (site.localIngress || site.managedIngress ? 0 : 1) }
+}
+
 export default function SiteForm({
-  initial,
+  initial: loaded,
   nodes,
   upstreams,
   certs,
@@ -28,9 +32,8 @@ export default function SiteForm({
   saved: (site: Site, mode: 'details' | 'draft' | 'review') => void
   embedded?: boolean
 }) {
-  const original = {
-    ...initial, maxBodyMiB: initial.maxBodyMiB || (initial.localIngress || initial.managedIngress ? 0 : 1),
-  }
+  const [initial, setInitial] = useState(loaded)
+  const original = editorDefaults(initial)
   const [site, setSite] = useState(original),
     [domains, setDomains] = useState(initial.domains.join('\n')),
     [domainPatterns, setDomainPatterns] = useState((initial.serverNamePatterns || []).join('\n')),
@@ -91,6 +94,19 @@ export default function SiteForm({
     (site.maxBodyMiB && site.maxBodyMiB !== 1)
   )
   async function save(reviewPublication: boolean) {
+    if (site.id && !site.draftVersion) throw Error('缺少草稿版本，请重新打开编辑器后再保存。')
+    const path = '/services' + (site.id ? '/' + ident(site.id) : '')
+    const result = configChanged
+      ? await saveConfig(path)
+      : await request<Site>(path, 'PATCH', { name: site.name, draftVersion: site.draftVersion })
+    setInitial(result)
+    setSite(editorDefaults(result))
+    setDomains(result.domains.join('\n'))
+    setDomainPatterns((result.serverNamePatterns || []).join('\n'))
+    Message.success(configChanged ? '配置已保存' : '服务资料已保存')
+    saved(result, reviewPublication ? 'review' : configChanged ? 'draft' : 'details')
+  }
+  async function saveConfig(path: string) {
     const payload = {
       ...site,
       routes: site.routes.map((route) => route.staticPaths ? {
@@ -102,7 +118,7 @@ export default function SiteForm({
         .filter(Boolean),
       serverNamePatterns: custom ? domainPatterns.split('\n').map((pattern) => pattern.trim()).filter(Boolean) : [],
     }
-    if (!payload.domains.length || !site.routes.length && !site.managedIngress) throw Error('请至少添加一个域名和一条路由')
+    if (!payload.domains.length || !site.routes.length && !custom) throw Error('请至少添加一个域名和一条路由')
     if (site.managedIngress && (
       site.httpPort > 0 && !automaticHTTP && !hasCustomHTTP ||
       site.httpsPort > 0 && !site.managedIngress.https?.trim()
@@ -117,9 +133,7 @@ export default function SiteForm({
       const restriction = certificateRestriction(certificate)
       if (restriction) throw Error(restriction)
     }
-    const result = await request<Site>('/services' + (site.id ? '/' + ident(site.id) : ''), site.id ? 'PUT' : 'POST', payload)
-    Message.success(configChanged ? '配置已保存' : '服务资料已保存')
-    saved(result, reviewPublication ? 'review' : configChanged ? 'draft' : 'details')
+    return request<Site>(path, site.id ? 'PUT' : 'POST', payload)
   }
   return (
     <FormDialog

@@ -390,11 +390,16 @@ func (r *Runtime) rotate() (err error) {
 	return nil
 }
 
+const sampleReadBudget int64 = 4 << 20
+
 type fileCursor struct {
-	Offset   int64 `json:"offset"`
-	Skipping bool  `json:"skipping,omitempty"`
+	PendingBytes int64 `json:"pendingBytes,omitempty"`
+	PendingSince int64 `json:"pendingSince,omitempty"`
+	Offset       int64 `json:"offset"`
+	Skipping     bool  `json:"skipping,omitempty"`
 }
 type sampler struct {
+	catchUp                          bool
 	previousRequests, previousProbes int64
 	hasRequests                      bool
 	busy, total                      uint64
@@ -466,7 +471,12 @@ func (s *sampler) collect(r *Runtime) (*protocol.Metrics, error) {
 	stats := map[string]*protocol.SiteMetrics{}
 	hosts := map[protocol.HostKey]protocol.HostMetrics{}
 	hits := map[string]int64{}
-	budget := int64(4 << 20)
+	// Limit both work per pass and backlog. Prefer the newest segments and
+	// discard only statistics, never the underlying log. Keep at most two
+	// additional passes queued even when input outpaces sampling.
+	slices.Reverse(segments)
+	budget, keep := sampleReadBudget, 3*sampleReadBudget
+	s.catchUp = false
 	positions := map[string]fileCursor{}
 	for _, seg := range segments {
 		f, err := os.Open(seg.path)
@@ -484,7 +494,22 @@ func (s *sampler) collect(r *Runtime) (*protocol.Metrics, error) {
 		}
 		pos := s.cursors[id]
 		if pos.Offset > size {
+			m.LogSkippedBytes += pos.PendingBytes
 			pos = fileCursor{}
+		}
+		if discard := size - pos.Offset - keep; discard > 0 {
+			m.LogSkippedBytes += discard
+			pos, err = followStart(f, size-keep)
+			if err != nil {
+				f.Close()
+				return nil, err
+			}
+		}
+		keep -= size - pos.Offset
+		previousEnd := pos.Offset + pos.PendingBytes
+		since := pos.PendingSince
+		if since != 0 {
+			m.LogLagSeconds = max(m.LogLagSeconds, m.Time.Unix()-since)
 		}
 		if budget > 0 && size > pos.Offset {
 			n := min(size-pos.Offset, budget)
@@ -495,8 +520,24 @@ func (s *sampler) collect(r *Runtime) (*protocol.Metrics, error) {
 		if err != nil {
 			return nil, err
 		}
+		pos.PendingBytes = size - pos.Offset
+		pos.PendingSince = 0
+		if pos.PendingBytes > 0 && budget == 0 {
+			if since == 0 || pos.Offset >= previousEnd {
+				since = m.Time.Unix()
+			}
+			pos.PendingSince = since
+			m.LogPendingBytes += pos.PendingBytes
+		}
 		positions[id] = pos
 	}
+	for id, old := range s.cursors {
+		if _, exists := positions[id]; !exists {
+			m.LogSkippedBytes += old.PendingBytes
+		}
+	}
+	// Also schedule an early pass before a steady busy stream builds up.
+	s.catchUp = budget < sampleReadBudget/2
 	s.cursors = positions
 	var loggedRequests int64
 	for _, v := range stats {

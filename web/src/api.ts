@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import type { Site } from './models'
 
 export class ApiError extends Error {
   constructor(
@@ -15,6 +16,11 @@ let sessionGeneration = 0
 function resetValidators() {
   validators.clear()
   sessionGeneration++
+}
+
+// Older snapshots and custom ingress drafts can omit the ordinary routes.
+function normalizeRoutes(site?: Site) {
+  if (site) site.routes ??= []
 }
 
 export async function request<T>(
@@ -52,6 +58,16 @@ export async function request<T>(
       if (!signIn && path !== '/session') window.dispatchEvent(new Event('session-ended'))
     }
     throw new ApiError(response.status, result?.error || response.statusText)
+  }
+  if (/^\/services(?:\?|$)/.test(path) && Array.isArray(result)) {
+    result.forEach(normalizeRoutes)
+  } else if (/^\/services\/[^/?]+\/deployments(?:\?|$)/.test(path)) {
+    for (const row of result?.deployments || []) {
+      normalizeRoutes(row.appliedSite)
+      normalizeRoutes(row.desiredSite)
+    }
+  } else if (/^\/services(?:\/[^/?]+)?$/.test(path) && result?.domains) {
+    normalizeRoutes(result)
   }
   if (method === 'GET' && generation === sessionGeneration && !signal?.aborted) {
     const tag = response.headers.get('ETag')

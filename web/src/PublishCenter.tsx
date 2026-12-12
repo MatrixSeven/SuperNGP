@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Button } from '@arco-design/web-react'
 import { ident, request, useResource } from './api'
-import type { NodeRow } from './models'
+import type { ConfigPreview, NodeRow } from './models'
 import { NodeStatus, rev } from './node-ui'
 import { DiffView, ErrorBox, FloatingBulkBar, Grid, Heading, LinkButton, Panel, Refresh, Sheet, StickyHeader, TaskProgress } from './ui'
 import { canPublish, PublicationChanges, PublicationState, publicationAction, PublishDialog, usePublication } from './Publishing'
@@ -56,13 +56,13 @@ export default function PublishCenter({ nodes, publication, inspect, publish, ba
 }
 
 function PublicationDiff({ node, token }: { node: string; token?: string }) {
-  const view = useResource((signal) => request<{ config: string; desiredConfig?: string }>(
+  const view = useResource((signal) => request<ConfigPreview>(
     '/nodes/' + ident(node) + '/preview', 'GET', undefined, signal,
   ), [node, token])
   return <>
     <ErrorBox error={view.error} />
     {view.loading && <p className="hint">正在读取配置差异…</p>}
-    {view.data && <DiffView before={view.data.desiredConfig || ''} after={view.data.config} />}
+    {view.data && <DiffView preview={view.data} />}
   </>
 }
 

@@ -36,6 +36,7 @@ import (
 )
 
 type Request struct {
+	DNSJournal       DNSJournal
 	Domains          []string
 	Email            string
 	Challenge        string
@@ -100,7 +101,7 @@ func issueAt(ctx context.Context, stateDir, endpoint string, req Request, httpPr
 		if err := validateProvider(req.DNSProvider, req.Credentials); err != nil {
 			return "", "", err
 		}
-		provider = &dnsChallenge{ctx: ctx, provider: req.DNSProvider, creds: req.Credentials, records: map[string]DNSRecord{}}
+		provider = &dnsChallenge{ctx: ctx, provider: req.DNSProvider, creds: req.Credentials, journal: req.DNSJournal, records: map[string]DNSCleanup{}}
 	default:
 		return "", "", errors.New("choose HTTP-01 or DNS-01")
 	}

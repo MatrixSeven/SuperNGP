@@ -555,8 +555,8 @@ func acceptRevisionReport(tx *sql.Tx, n *Node, in protocol.SyncRequest) error {
 			n.ApplyError = err.Error()
 		}
 	}
-	if n.DesiredRevision != 0 {
-		if err := checkCapabilities(*n, previous[n.DesiredRevision]); err != nil {
+	if n.DesiredRevision != 0 && n.AppliedRevision != n.DesiredRevision {
+		if err := checkDispatch(tx, *n, previous[n.DesiredRevision]); err != nil {
 			n.AttemptedRevision = n.DesiredRevision
 			n.ApplyError = "Master 暂缓下发配置：" + err.Error()
 		}
@@ -585,8 +585,8 @@ func (s *Server) response(node string, in protocol.SyncRequest) (protocol.SyncRe
 			return out, err
 		}
 		// Use capabilities from this connection even if a newer Worker sync overlaps it.
-		n.Capabilities = in.Capabilities
-		if checkCapabilities(n, snap) == nil {
+		n.Capabilities, n.AppliedRevision = in.Capabilities, in.AppliedRevision
+		if checkDispatch(s.db, n, snap) == nil {
 			out.Snapshot = &snap
 		}
 	}
@@ -608,6 +608,9 @@ func (s *Server) response(node string, in protocol.SyncRequest) (protocol.SyncRe
 		}
 	}
 	out.LogQuery = s.nextLog(node, in.ReadingLogPage)
+	if err := fitSyncCommands(&out); err != nil {
+		return protocol.SyncResponse{}, err
+	}
 	return out, nil
 }
 func revision(db queryer, node string, rev int64) (protocol.Snapshot, error) {
@@ -616,7 +619,13 @@ func revision(db queryer, node string, rev int64) (protocol.Snapshot, error) {
 	if e := db.QueryRow("SELECT body FROM revisions WHERE worker=? AND id=?", node, rev).Scan(&b); e != nil {
 		return snap, e
 	}
-	return snap, json.Unmarshal(b, &snap)
+	if err := json.Unmarshal(b, &snap); err != nil {
+		return snap, err
+	}
+	for i := range snap.Sites {
+		normalizeRoutes(&snap.Sites[i])
+	}
+	return snap, nil
 }
 func saveRevision(tx *sql.Tx, n *Node, snap protocol.Snapshot) error {
 	if n.DetachPending {
@@ -647,6 +656,9 @@ func insertRevision(tx *sql.Tx, n *Node, snap protocol.Snapshot, floor int64) er
 	}
 	b, e := json.Marshal(snap)
 	if e != nil {
+		return e
+	}
+	if e = checkSyncSize(syncBytes(len(b))); e != nil {
 		return e
 	}
 	if _, e = tx.Exec("UPDATE revisions SET body=? WHERE id=?", b, snap.Revision); e != nil {

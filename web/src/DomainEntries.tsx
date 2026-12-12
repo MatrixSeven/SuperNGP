@@ -14,7 +14,7 @@ const pageSize = 20
 
 type DomainEntry = ReturnType<typeof domainEntries>[number]
 
-export default function DomainEntries({ entries, upstreams, reports, certs, edit, switchCert, inspect, inspectNode, saved, open, loading, worker, tags }: {
+export default function DomainEntries({ minutes, entries, upstreams, reports, certs, edit, switchCert, inspect, inspectNode, saved, open, loading, worker, tags }: {
   entries: DomainEntry[]
   upstreams: Upstream[]
   reports: Map<string, HostReport>
@@ -26,6 +26,7 @@ export default function DomainEntries({ entries, upstreams, reports, certs, edit
   loading: boolean
   inspect: (id: string) => void
   saved: () => void
+  minutes: number
   worker: string
   tags: RowTags
 }) {
@@ -62,18 +63,24 @@ export default function DomainEntries({ entries, upstreams, reports, certs, edit
         deployments={data?.get(site.id)} saved={() => { saved(); reload() }} /> },
       { title: '协议', width: '13%', cell: ({ site }) => <EntryProtocol site={site} compact /> },
       { title: '证书', width: '10%', cell: ({ site }) => <EntryCertificate site={site} cert={certs.get(site.certificateId || '')} inspect={inspect} /> },
-      { title: '生效机器 / 目标', width: '17%', cell: ({ site, domain }) => {
+      { title: '生效机器 / 草稿目标', width: '17%', cell: ({ site, domain }) => {
         const machines = applied(site, domain)
         return <div className="entry-list-stack">
           <EntryMachines machines={machines.map((row) => ({ id: row.nodeId, name: row.nodeName, status: row.nodeStatus }))}
             inspect={inspectNode} fallback={!domainEnabled(site, domain) ? '已关闭' : data?.get(site.id) ? '待生效' : '暂无回报'} />
-          <EntryRoute site={site} groups={upstreams} node={machines[0]?.nodeId} compact />
+          <div className="entry-list-inline"><small className="entry-list-mini">草稿目标</small>
+            <EntryRoute site={site} groups={upstreams} node={worker} compact />
+          </div>
+          {machines.length ? <a className="link-button"
+            href={routeURL('domains/detail', { site: site.id, host: domain, from: location.hash })}>
+            {machines.some((row) => !row.draftMatchesApplied) ? '有差异 · ' : ''}逐机查看生效目标
+          </a> : <small className="hint">未获取生效目标</small>}
         </div>
       } },
       { title: '流量 / 错误', width: '13%', cell: ({ id, site, domain }) => <EntryTraffic report={reports.get(id)}
-        errorsURL={entryLogURL(site, domain, worker, true)} /> },
+        errorsURL={entryLogURL(minutes, site, domain, worker, true)} /> },
       { title: '操作', width: 110, cell: (row) => <div className="row-actions entry-list-actions">
-        <a className="link-button" href={entryLogURL(row.site, row.domain, worker)}>日志</a>
+        <a className="link-button" href={entryLogURL(minutes, row.site, row.domain, worker)}>日志</a>
         <RowMenu items={[
           { label: '设置服务标签', run: () => tags.catalog.setTarget(row.site) },
           { label: '编辑所属服务', run: () => edit(row.site) },

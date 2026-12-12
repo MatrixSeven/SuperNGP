@@ -6,8 +6,10 @@ After=super-ngp-master.service
 Type=oneshot
 User=super-ngp
 Group=super-ngp
+Environment=NGP_DATA_DIR=/var/lib/super-ngp
+EnvironmentFile=-/etc/super-ngp/data.env
 UMask=0077
 StateDirectory=super-ngp-backups
 StateDirectoryMode=0700
 LoadCredential=deployment.env:/etc/super-ngp/master.env
-ExecStart=/bin/sh -c 'exec /opt/super-ngp/current/master backup --data-dir /var/lib/super-ngp --output "/var/lib/super-ngp-backups/$$(date -u +%%Y%%m%%dT%%H%%M%%SZ)" --environment-file "${CREDENTIALS_DIRECTORY}/deployment.env"'
+ExecStart=/bin/sh -c 'exec /opt/super-ngp/current/master backup --data-dir "$${NGP_DATA_DIR}" --output "/var/lib/super-ngp-backups/$$(date -u +%%Y%%m%%dT%%H%%M%%SZ)" --environment-file "${CREDENTIALS_DIRECTORY}/deployment.env"'

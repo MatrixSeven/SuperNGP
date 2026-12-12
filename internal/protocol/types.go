@@ -9,6 +9,7 @@ import (
 )
 
 const (
+	MaxResponseBytes            = 16 << 20 // decoded JSON, independent of transfer compression
 	JoinPath                    = "/api/worker/join"
 	RejoinPath                  = "/api/worker/rejoin"
 	SyncPath                    = "/api/worker/sync"
@@ -98,6 +99,7 @@ type Upstream struct {
 }
 
 type Site struct {
+	DraftVersion        string          `json:"draftVersion,omitempty"` // Master API only, never persisted or delivered.
 	LocalIngress        string          `json:"localIngress,omitempty"`
 	ManagedIngress      *ManagedIngress `json:"managedIngress,omitempty"`
 	DefaultHTTP         bool            `json:"defaultHttp,omitempty"`
@@ -223,14 +225,17 @@ type Snapshot struct {
 }
 
 type Metrics struct {
-	Time          time.Time        `json:"time"`
-	CPUPercent    float64          `json:"cpuPercent"`
-	MemoryPercent float64          `json:"memoryPercent"`
-	Connections   int64            `json:"connections"`
-	Requests      int64            `json:"requests"`
-	Sites         []SiteMetrics    `json:"sites,omitempty"`
-	Hosts         []HostMetrics    `json:"hosts,omitempty"`
-	BlocklistHits map[string]int64 `json:"blocklistHits,omitempty"`
+	LogPendingBytes int64            `json:"logPendingBytes,omitempty"`
+	LogSkippedBytes int64            `json:"logSkippedBytes,omitempty"`
+	LogLagSeconds   int64            `json:"logLagSeconds,omitempty"`
+	Time            time.Time        `json:"time"`
+	CPUPercent      float64          `json:"cpuPercent"`
+	MemoryPercent   float64          `json:"memoryPercent"`
+	Connections     int64            `json:"connections"`
+	Requests        int64            `json:"requests"`
+	Sites           []SiteMetrics    `json:"sites,omitempty"`
+	Hosts           []HostMetrics    `json:"hosts,omitempty"`
+	BlocklistHits   map[string]int64 `json:"blocklistHits,omitempty"`
 }
 
 // Counts describe the time window ending at Metrics.Time, rather than process lifetime totals.

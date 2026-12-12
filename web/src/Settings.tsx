@@ -18,7 +18,7 @@ interface AlertEvent {
 }
 
 const stateNames: Record<string, string> = {
-  pending: '等待投递', retrying: '等待自动重试', delivered: '已送达', failed: '投递失败', cancelled: '已取消',
+  pending: '等待投递', sending: '投递中', retrying: '等待自动重试', delivered: '已送达', failed: '投递失败', cancelled: '已取消',
 }
 const types: Record<string, string> = { uptime_down: '服务故障', uptime_recovered: '服务恢复', uptime_reminder: '持续故障' }
 function alertLink(event: AlertEvent) {

@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import type { ReactNode } from 'react'
 import { IconLeft } from '@arco-design/web-react/icon'
 import { Heading, StickyHeader } from './ui'
+import { returnURL } from './router'
 
 export function DetailLayout({ title, section, from, fallback, description, actions, tabs, children }: {
   title: string
@@ -13,7 +14,7 @@ export function DetailLayout({ title, section, from, fallback, description, acti
   tabs?: ReactNode
   children: ReactNode
 }) {
-  const back = from && /^#[a-z]+(?:\/[a-z]+)?(?:\?|$)/.test(from) ? from : fallback
+  const back = returnURL(from, fallback)
   useEffect(() => {
     const previous = document.title
     document.title = title + ' · Super NGP'

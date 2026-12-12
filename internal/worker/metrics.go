@@ -44,38 +44,48 @@ func (m *metricsMaintenance) run(ctx context.Context) {
 	var box *metricsOutbox
 	var lastCapture time.Time
 	var lastError string
+	var work metricsWork
+	var catchUp <-chan time.Time
+	const interval = 3 * time.Second
 	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
 			return
-		case work := <-m.work:
-			r := &work.runtime
-			var err error
-			if box != nil {
-				if head := box.first(); head != nil && head.Time.Equal(work.ack) {
-					err = box.acknowledge(work.ack)
-					m.head.Store(box.first())
-				}
+		case work = <-m.work:
+		case <-catchUp:
+			catchUp = nil
+			work.ack = time.Time{}
+		}
+		r := &work.runtime
+		var err error
+		if box != nil {
+			if head := box.first(); head != nil && head.Time.Equal(work.ack) {
+				err = box.acknowledge(work.ack)
+				m.head.Store(box.first())
 			}
-			if time.Since(lastCapture) >= 3*time.Second {
-				lastCapture = time.Now()
-				if box == nil {
-					box, err = openMetrics(r)
-				}
-				if box != nil && err == nil {
-					err = box.capture(r)
-					m.head.Store(box.first())
-				}
-				err = errors.Join(err, r.rotate())
+		}
+		if time.Since(lastCapture) >= interval {
+			lastCapture = time.Now()
+			if box == nil {
+				box, err = openMetrics(r)
 			}
-			if err != nil {
-				if err.Error() != lastError {
-					lastError = err.Error()
-					r.note("warn", "metrics/log maintenance: "+lastError)
-				}
-			} else {
-				lastError = ""
+			if box != nil && err == nil {
+				err = box.capture(r)
+				m.head.Store(box.first())
 			}
+			catchUp = nil
+			if box != nil && err == nil && box.sampler.catchUp {
+				catchUp = time.After(interval)
+			}
+			err = errors.Join(err, r.rotate())
+		}
+		if err != nil {
+			if err.Error() != lastError {
+				lastError = err.Error()
+				r.note("warn", "metrics/log maintenance: "+lastError)
+			}
+		} else {
+			lastError = ""
 		}
 	}
 }
@@ -264,6 +274,8 @@ func mergeMetrics(a, b protocol.Metrics) (protocol.Metrics, bool) {
 		return b.Hosts[i].Host < b.Hosts[j].Host
 	})
 	b.Requests += a.Requests
+	b.LogSkippedBytes += a.LogSkippedBytes
+	b.LogLagSeconds = max(a.LogLagSeconds, b.LogLagSeconds)
 	b.Sites = slices.Collect(maps.Values(bySite))
 	sort.Slice(b.Sites, func(i, j int) bool { return b.Sites[i].SiteID < b.Sites[j].SiteID })
 	return b, true

@@ -11,6 +11,8 @@ import { readReportRange, reportMinutes, reportWindows } from './report-windows'
 import type { ReportRange } from './report-windows'
 import { freshMetrics } from './service-health'
 
+import { coverageLabel } from './ReportTotals'
+
 type SortKey = 'requests' | 'qps' | 'errorRate' | 'bytes' | 'latency'
 
 function errorRate(r: Report) {
@@ -183,6 +185,9 @@ export default function Overview() {
       >
         <div className="report-period">
           <Chip tone="blue">{reportWindows.find(([id]) => id === range)?.[1]}</Chip>
+          {!!sortedReports.length && (sortedReports[0].windowSeconds || 0) < (sortedReports[0].requestedSeconds || 0) &&
+            <Chip tone="warn">仅覆盖最近 {(sortedReports[0].windowSeconds || 0) / 86400} 天</Chip>}
+          {sortedReports.some((r) => r.incomplete) && <span className="hint">按机器判断采样覆盖，缺失时隐藏均 QPS</span>}
         </div>
         <Grid
           rows={sortedReports}
@@ -200,7 +205,7 @@ export default function Overview() {
                   请求总数{sortMark('requests')}
                 </button>
               ),
-              cell: (r) => <span className="num-cell">{r.sampleCount ? fmt(r.requests) : '—'}</span>,
+              cell: (r) => <span className="num-cell">{r.firstSample || r.sampleCount ? fmt(r.requests) : '—'}</span>,
             },
             {
               title: (
@@ -209,7 +214,7 @@ export default function Overview() {
                 </button>
               ),
               cell: (r) => (
-                <span className="num-cell">{r.sampleCount ? fmt(r.requestsPerSecond, 2) : '—'}</span>
+                <span className="num-cell" title={coverageLabel(r)}>{r.incomplete ? r.firstSample ? '不完整' : '未采集' : r.firstSample || r.sampleCount ? fmt(r.requestsPerSecond, 2) : '—'}</span>
               ),
             },
             {

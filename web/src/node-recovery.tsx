@@ -38,6 +38,7 @@ export function RecoveryPanel({ node, saved }: { node: RecoveryNode; saved: () =
   const canApply = info.state === 'observed' || (info.state === 'reconciling' && !!info.error)
   return (
     <Panel title="备份恢复对账">
+      <p className="note">恢复批次初始化时已作废旧邀请和会话。请复核控制台成员、登录开关和通知渠道的接收地址。</p>
       <Details
         items={[
           ['恢复批次', info.restoreId],
@@ -55,6 +56,7 @@ export function RecoveryPanel({ node, saved }: { node: RecoveryNode; saved: () =
           ['本次恢复版本', version(info.revision)],
         ]}
       />
+      {info.state === 'revoked' && <p className="hint">证书同步已暂停。可重新生成接入命令并恢复对账，或移除分配并完成本机卸载后，在机器列表选择「彻底移除」。</p>}
       {info.error && <p className="danger-text">{info.error}</p>}
       {info.state !== 'complete' && (
         <div className="actions gap-top">
@@ -103,7 +105,7 @@ export function RecoveryPanel({ node, saved }: { node: RecoveryNode; saved: () =
         >
           <p>
             确认原 Master 已停止，且该机器仍应受管。机器
-            将用备份快照替换当前站点配置，新版本生效后才会更新生效回执。
+            将用备份快照替换当前站点配置，证书使用证书库中同一 ID 的现行材料。新版本生效后才会更新生效回执。
           </p>
           {empty && (
             <p className="danger-text">

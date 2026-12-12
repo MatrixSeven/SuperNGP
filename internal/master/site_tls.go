@@ -21,6 +21,7 @@ type siteTLSPlan struct {
 }
 
 func siteFingerprint(site protocol.Site) [32]byte {
+	site.DraftVersion = ""
 	data, _ := json.Marshal(site)
 	return sha256.Sum256(data)
 }

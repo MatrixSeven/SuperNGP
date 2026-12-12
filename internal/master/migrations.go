@@ -20,6 +20,9 @@ import (
 )
 
 type migration struct {
+	RetirementRevision  int64                           `json:"retirementRevision,omitempty"`
+	SourceConfirmed     bool                            `json:"sourceConfirmed,omitempty"`
+	DomainRules         []migrationDomainRule           `json:"domainRules,omitempty"`
 	HealthChecks        map[string]migrationHealthCheck `json:"healthChecks,omitempty"`
 	ProbeVersion        uint64                          `json:"probeVersion,omitempty"`
 	ID                  string                          `json:"id"`
@@ -39,7 +42,7 @@ type migration struct {
 }
 
 func (s *Server) migrationRoutes() {
-	s.route("GET /api/migrations", true, func(http.ResponseWriter, *http.Request) (any, error) { return list[migration](s.db, "migration") })
+	s.route("GET /api/migrations", true, s.listMigrations)
 	s.route("POST /api/migrations", true, s.stageMigration)
 	s.route("PUT /api/migrations/{id}/health-checks", true, s.editMigrationHealth)
 	s.route("POST /api/migrations/{id}/verify", true, s.verifyMigration)
@@ -63,29 +66,28 @@ func guardMigration(db queryer, node string) error {
 	}
 	return nil
 }
-func sameConfig(a, b protocol.Snapshot) bool {
-	return equivalentConfig(a, b, false)
-}
-
 func sameRuntimeConfig(a, b protocol.Snapshot) bool {
-	return equivalentConfig(a, b, true)
-}
-
-func equivalentConfig(a, b protocol.Snapshot, ignoreNames bool) bool {
 	normalize := func(s protocol.Snapshot) []byte {
 		s.Revision, s.Challenges = 0, nil
 		s.Sites = append([]protocol.Site(nil), s.Sites...)
 		s.Upstreams = append([]protocol.Upstream(nil), s.Upstreams...)
-		if ignoreNames {
-			// The generated listeners and upstreams use IDs.
-			for i := range s.Sites {
-				s.Sites[i].Name = ""
-			}
-			for i := range s.Upstreams {
-				s.Upstreams[i].Name = ""
-			}
+		// Nginx addresses listeners, upstreams and policies by ID.
+		for i := range s.Sites {
+			s.Sites[i].Name = ""
+			normalizeRoutes(&s.Sites[i])
+		}
+		for i := range s.Upstreams {
+			s.Upstreams[i].Name = ""
 		}
 		s.AccessPolicies = slices.Clone(s.AccessPolicies)
+		for i := range s.AccessPolicies {
+			p := &s.AccessPolicies[i]
+			p.Name, p.UpdatedAt = "", ""
+			p.Entries = slices.Clone(p.Entries)
+			for j := range p.Entries {
+				p.Entries[j].Note = ""
+			}
+		}
 		slices.SortFunc(s.AccessPolicies, func(a, b protocol.AccessPolicy) int { return strings.Compare(a.ID, b.ID) })
 		s.Certificates = append([]protocol.Certificate(nil), s.Certificates...)
 		slices.SortFunc(s.Sites, func(a, b protocol.Site) int { return strings.Compare(a.ID, b.ID) })
@@ -176,7 +178,7 @@ func (s *Server) stageMigration(_ http.ResponseWriter, r *http.Request) (any, er
 		if e != nil {
 			return e
 		}
-		if !sameConfig(draft, old) {
+		if !sameRuntimeConfig(draft, old) {
 			return problem(409, "来源节点有未发布的编辑，请先发布或还原")
 		}
 		current, e := build(tx, dst.ID, nil)
@@ -188,7 +190,7 @@ func (s *Server) stageMigration(_ http.ResponseWriter, r *http.Request) (any, er
 			if e != nil {
 				return e
 			}
-			if !sameConfig(current, installed) {
+			if !sameRuntimeConfig(current, installed) {
 				return problem(409, "目标节点有未发布的编辑，请先发布或还原")
 			}
 		} else if len(current.Sites) > 0 {
@@ -210,6 +212,12 @@ func (s *Server) stageMigration(_ http.ResponseWriter, r *http.Request) (any, er
 		if e != nil {
 			return e
 		}
+		if e = stageMigrationRules(tx, src, m, &snap, s.controlHosts(r)); e != nil {
+			return e
+		}
+		if e = checkCapabilities(dst, snap); e != nil {
+			return e
+		}
 		if e = validateHealthChecks(m.HealthChecks, m.SiteIDs, snap); e != nil {
 			return e
 		}
@@ -224,7 +232,10 @@ func (s *Server) stageMigration(_ http.ResponseWriter, r *http.Request) (any, er
 			return e
 		}
 		m.TargetRevision = dst.DesiredRevision
-		return put(tx, "migration", m.ID, m)
+		if e = put(tx, "migration", m.ID, m); e != nil {
+			return e
+		}
+		return migrationReceipts(tx, &m)
 	})
 	if err == nil {
 		s.wake(m.TargetID)
@@ -251,11 +262,14 @@ func checkStaged(db queryer, m migration) (Node, protocol.Snapshot, error) {
 	if e != nil {
 		return dst, snap, e
 	}
+	if e = requireMigrationRules(db, src, m, snap); e != nil {
+		return dst, snap, e
+	}
 	curr, e := build(db, dst.ID, m.SiteIDs)
 	if e != nil {
 		return dst, snap, e
 	}
-	if !sameConfig(curr, snap) {
+	if !sameRuntimeConfig(curr, snap) {
 		return dst, snap, problem(409, "准备后编辑了服务，请取消并重新准备迁移")
 	}
 	sites, e := list[protocol.Site](db, "site")
@@ -290,11 +304,16 @@ func (s *Server) verifyMigration(_ http.ResponseWriter, r *http.Request) (any, e
 		if err != nil {
 			return err
 		}
-		if !activeMigration(m) {
+		if m.Status == "committed" {
+			// Keep source protection in place while re-probing the new destination.
+			m.invalidateProbes()
+			m.Status = "committed"
+		} else if activeMigration(m) {
+			m.invalidateProbes()
+		} else {
 			return problem(409, "迁移状态不允许验证")
 		}
-		m.invalidateProbes()
-		n, snap, precheckErr = checkStaged(tx, m)
+		n, snap, precheckErr = checkMigrationProbe(tx, m)
 		if precheckErr != nil {
 			var reason *apiError
 			if !errors.As(precheckErr, &reason) {
@@ -318,22 +337,26 @@ func (s *Server) verifyMigration(_ http.ResponseWriter, r *http.Request) (any, e
 		if err != nil {
 			return err
 		}
-		if !activeMigration(latest) || latest.ProbeVersion != m.ProbeVersion {
+		if latest.Status != m.Status || latest.ProbeVersion != m.ProbeVersion {
 			return problem(409, "迁移状态或健康检查已变化，请重新验证")
 		}
-		checked, _, err := checkStaged(tx, m)
+		checked, _, err := checkMigrationProbe(tx, m)
 		if err != nil {
 			return err
 		}
-		if checked.Address != n.Address {
-			return problem(409, "目标探测地址在验证时已变更")
+		if checked.Address != n.Address || checked.AppliedRevision != n.AppliedRevision {
+			return problem(409, "目标探测地址或生效配置在验证时已变更，请重新验证")
 		}
 		m.Probes = probes
 		if probeErr != nil {
 			m.LastError = probeErr.Error()
 		} else {
 			m.VerifiedAddress = n.Address
-			m.Status = "verified"
+			if m.Status == "committed" {
+				m.TargetRevision = n.AppliedRevision
+			} else {
+				m.Status = "verified"
+			}
 			m.VerifiedAt = time.Now().UTC()
 		}
 		return put(tx, "migration", key, m)
@@ -365,6 +388,9 @@ func migrationProbes(ctx context.Context, n Node, snap protocol.Snapshot, m migr
 			return probes, err
 		}
 		for _, host := range site.Domains {
+			if slices.Contains(site.DisabledDomains, host) {
+				continue
+			}
 			host = probeHost(host)
 			for _, port := range []int{site.HTTPPort, site.HTTPSPort} {
 				if port == 0 {
@@ -475,12 +501,11 @@ func (s *Server) cancelMigration(_ http.ResponseWriter, r *http.Request) (any, e
 			}
 		}
 		// Keep newly issued certificate versions and any inflight challenges when cancelling a stage.
-		for i, c := range snap.Certificates {
-			current, e := load[certRecord](tx, "certificate", c.ID)
-			if e != nil {
-				return e
-			}
-			snap.Certificates[i] = protocol.Certificate{ID: c.ID, ChainPEM: current.ChainPEM, KeyPEM: current.KeyPEM}
+		if err = refreshSnapshotCertificates(tx, &snap); err != nil {
+			return err
+		}
+		if _, err = snapshotCertificates(snap); err != nil {
+			return err
 		}
 		if err = preserveChallenges(tx, dst, &snap); err != nil {
 			return err
@@ -511,12 +536,8 @@ func (s *Server) retireMigration(_ http.ResponseWriter, r *http.Request) (any, e
 		if e != nil {
 			return e
 		}
-		dst, e := load[Node](tx, "node", m.TargetID)
-		if e != nil {
-			return e
-		}
-		if nodeStatus(dst).Status != "online" || dst.AppliedRevision != dst.DesiredRevision || dst.ApplyError != "" {
-			return problem(409, "目标节点运行配置尚未确认")
+		if _, _, err := checkCommitted(tx, m, false); err != nil {
+			return err
 		}
 		snap, e := revision(tx, src.ID, src.DesiredRevision)
 		if e != nil {
@@ -527,6 +548,7 @@ func (s *Server) retireMigration(_ http.ResponseWriter, r *http.Request) (any, e
 			return e
 		}
 		m.Status = "retired"
+		m.RetirementRevision = src.DesiredRevision
 		return put(tx, "migration", m.ID, m)
 	})
 	if e == nil {

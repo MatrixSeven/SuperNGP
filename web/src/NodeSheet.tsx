@@ -3,13 +3,16 @@ import { useEffect, useState } from 'react'
 import { Button } from '@arco-design/web-react'
 import { fmt, ident, message, request, time, useResource } from './api'
 import { Chip, Copy, Details, DiffView, ErrorBox, FormDialog, Grid, LinkButton, PageTabs, Panel, Refresh, Segments, TaskProgress } from './ui'
-import type { Join, Site } from './models'
+import type { ConfigPreview, Join, Site } from './models'
 import type { RecoveryNode } from './node-recovery'
 import { hasUpgradePlatform, upgradeActive, WorkerUpgradeDialog } from './worker-upgrade'
 import { NodeStatus, Revisions, rev } from './node-ui'
 import { RetirementDialog, type ExitMode } from './node-dialogs'
 import { navigate, routeURL, useHashRoute } from './router'
 import Logs from './Logs'
+import { bytes } from './models'
+import { readReportRange, reportMinutes, reportWindows } from './report-windows'
+import TrafficDetail from './TrafficDetail'
 import { DetailLayout } from './DetailLayout'
 import { DetailTrends } from './DetailTrends'
 import { NodeTasks } from './NodeTasks'
@@ -33,6 +36,8 @@ export function NodeDetail({
   initialAction?: 'reapply'
 }) {
   const router = useHashRoute()
+  const range = readReportRange(router.params.get('range') || '24h')
+  const traffic = router.params.get('view') === 'traffic'
   const visibleTab = router.params.get('tab') as NodeTab | null
   const unavailable = node.status === 'retired' || !!node.detachPending
   const tabs: [NodeTab, string][] = [['overview', '概览']]
@@ -76,7 +81,7 @@ export function NodeDetail({
   const plan = publication.data?.find((item) => item.nodeId === node.id)
   const history = useResource(
     (signal) =>
-      tab === 'history' ? request<{ revision: number; createdAt: string; status: string }[]>(
+      tab === 'history' ? request<{ revision: number; createdAt: string; status: string; certificateExpiresAt?: string; certificateError?: string }[]>(
         '/nodes/' + ident(node.id) + '/revisions',
         'GET',
         undefined,
@@ -91,7 +96,7 @@ export function NodeDetail({
   const config = useResource(
     (signal) =>
       tab === 'publish' && previewMode !== 'none'
-        ? request<{ config: string; desiredConfig?: string; appliedConfig?: string }>(
+        ? request<ConfigPreview>(
             '/nodes/' + ident(node.id) + '/preview',
             'GET',
             undefined,
@@ -130,6 +135,12 @@ export function NodeDetail({
       )}
       {tab === 'overview' && (
         <>
+          {traffic && <>
+            <Panel title="响应流量明细" tools={<LinkButton onClick={() => router.setParams({ view: undefined })}>返回机器概览</LinkButton>}>
+              <Segments items={reportWindows} value={range} onChange={(range) => router.setParams({ range })} />
+            </Panel>
+            <TrafficDetail node={node} minutes={reportMinutes[range]} />
+          </>}
           <Panel title="机器详情" tools={
             <>
               <NodeStatus node={node} />
@@ -188,7 +199,7 @@ export function NodeDetail({
               ]}
             />
           </Panel>
-          <DetailTrends id={node.id} range="24h" machine />
+          <DetailTrends id={node.id} range={range} machine />
           {(node.status === 'pending' || node.status === 'offline') && <Panel title="接入向导">
             <p>① 命名完成　② 复制命令　③ 等待上线</p>
             <Button type="primary" onClick={() => setRejoin(true)}>生成接入命令</Button>
@@ -197,6 +208,9 @@ export function NodeDetail({
             <Details
               items={[
                 ['采样时间', time(node.metrics?.time)],
+                ['日志采集', node.metrics?.logLagSeconds == null && !node.metrics?.logPendingBytes && !node.metrics?.logSkippedBytes
+                  ? '未报告积压' : '积压 ' + bytes(node.metrics?.logPendingBytes || 0) + ' · 等待 ' + (node.metrics?.logLagSeconds || 0) +
+                    ' 秒 · 本次跳过 ' + bytes(node.metrics?.logSkippedBytes || 0)],
                 [
                   'CPU / 内存',
                   node.metrics
@@ -284,11 +298,8 @@ export function NodeDetail({
                     value={configSearch} onChange={(event) => setConfigSearch(event.target.value)} />
                   <pre className="gap-top">{(config.data.appliedConfig || '').split('\n').filter((line) => !configSearch || line.includes(configSearch)).join('\n') || '无匹配配置'}</pre>
                 </> : previewMode === 'full' ? <pre className="gap-top">{config.data.config}</pre>
-                  : previewMode === 'applied' ? <DiffView before={config.data.appliedConfig || ''} after={config.data.desiredConfig || ''} />
-                  : plan?.action === 'unchanged' || plan?.action === 'sync' || plan?.action === 'retry'
-                    ? <p className="note gap-top">{plan.reason || '草稿与已发布目标一致。'}</p>
-                    : <DiffView before={config.data.desiredConfig || ''} after={config.data.config}
-                      empty="Nginx 文本一致。证书内容或服务信息的变更见上方。" />
+                  : <DiffView preview={config.data} applied={previewMode === 'applied'}
+                    empty={previewMode === 'applied' ? undefined : 'Nginx 文本一致。证书内容或服务信息的变更见上方。'} />
               ) : null}
             </>
           )}
@@ -329,6 +340,10 @@ export function NodeDetail({
             columns={[
               { title: '版本', cell: (r) => <span className="mono">{rev(r.revision)}</span> },
               { title: '创建时间', cell: (r) => time(r.createdAt) },
+              { title: '快照证书最早到期', cell: (r) => <>
+                {time(r.certificateExpiresAt)}
+                {r.certificateError && <div><Chip tone="bad">{r.certificateError}</Chip></div>}
+              </> },
               {
                 title: '状态',
                 cell: (r) => (
@@ -352,7 +367,7 @@ export function NodeDetail({
               {
                 title: '操作',
                 cell: (r) =>
-                  unavailable || recovering ? (
+                  unavailable || recovering || !!r.certificateError ? (
                     '—'
                   ) : (
                     <LinkButton onClick={() => setRollback(r.revision)}>回退至此版</LinkButton>
@@ -430,6 +445,8 @@ export function NodeDetail({
           }}
         >
           <p>使用此版快照内容重新发布到 {node.name}。</p>
+          {history.data?.find((item) => item.revision === rollback)?.certificateExpiresAt &&
+            <p>使用历史证书，最早到期时间为 {time(history.data.find((item) => item.revision === rollback)?.certificateExpiresAt)}。提交时会再次校验证书。</p>}
         </FormDialog>
       )}
       {rejoin && !unavailable && (

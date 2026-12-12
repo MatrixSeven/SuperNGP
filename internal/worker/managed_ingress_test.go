@@ -117,3 +117,32 @@ func TestManagedIngressRejectsUnmanagedFilesAndListeners(t *testing.T) {
 		}
 	}
 }
+
+func TestServicePreviewCollectsEveryIngressListener(t *testing.T) {
+	site := protocol.Site{ID: "preview", Enabled: true, Domains: []string{"preview.test"}, HTTPPort: 8080, HTTPSPort: 8443, CertificateID: "leaf"}
+	site.ManagedIngress = &protocol.ManagedIngress{Shared: "map $scheme $checked { default off; }", HTTP: "return 301 https://$host$request_uri;", HTTPS: "return 204;"}
+	for _, local := range []bool{false, true} {
+		want := []string{site.ManagedIngress.Shared, site.ManagedIngress.HTTP, site.ManagedIngress.HTTPS}
+		if local {
+			site.ManagedIngress, site.LocalIngress = nil, "group/front"
+			want = []string{"group/http.conf", "front-http.conf", "front-https.conf"}
+		}
+		snap := protocol.Snapshot{Revision: 1, Sites: []protocol.Site{site}, Certificates: []protocol.Certificate{{ID: "leaf"}}}
+		full, err := Render(snap, "/revisions/1", 18188, "preview", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		part, err := RenderServiceServers(snap, "/revisions/1", 18188, site.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, snippet := range want {
+			if !strings.Contains(full, snippet) || strings.Count(part, snippet) != 1 {
+				t.Fatalf("missing or duplicate snippet %q: %s", snippet, part)
+			}
+		}
+		if strings.Count(part, "server_name preview.test;") != 2 {
+			t.Fatalf("missing dual listener: %s", part)
+		}
+	}
+}

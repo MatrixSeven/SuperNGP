@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -52,7 +51,7 @@ type wechatLogin struct {
 type wechatFlow struct {
 	kind, nonce, address, host, qrKey, hash string
 	inviteKey, userID                       string
-	expires, pollAfter                      time.Time
+	started, expires, pollAfter             time.Time
 	busy                                    bool
 }
 
@@ -147,7 +146,7 @@ func (a *wechatLogin) cookie(w http.ResponseWriter, r *http.Request, nonce strin
 func (a *wechatLogin) begin(r *http.Request, kind, hash string, ttl time.Duration) (string, wechatFlow) {
 	now := time.Now()
 	old, _ := r.Cookie(wechatCookie)
-	addr, _, _ := net.SplitHostPort(r.RemoteAddr)
+	addr := consoleClientIP(r).String()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	active := 0
@@ -162,7 +161,7 @@ func (a *wechatLogin) begin(r *http.Request, kind, hash string, ttl time.Duratio
 		return "", wechatFlow{}
 	}
 	id := rand.Text()
-	flow := wechatFlow{kind: kind, nonce: rand.Text(), address: addr, host: r.Host, hash: hash, expires: now.Add(ttl), busy: true}
+	flow := wechatFlow{kind: kind, started: now, nonce: rand.Text(), address: addr, host: r.Host, hash: hash, expires: now.Add(ttl), busy: true}
 	a.flows[id] = flow
 	return id, flow
 }
@@ -303,6 +302,7 @@ func (s *Server) wechatPoll(w http.ResponseWriter, r *http.Request) {
 		send(w, r, 200, map[string]string{"status": status})
 		return
 	}
+	started := flow.started
 	flow.pollAfter = time.Now().Add(wechatPollDelay)
 	defer func() { a.settle(id, flow) }()
 	data, err := a.authorize(r.Context(), "qrcode/query", "qrKey", flow.qrKey, "")
@@ -328,8 +328,9 @@ func (s *Server) wechatPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	result := map[string]string{"status": status}
 	if status == "confirmed" {
-		if err := s.startSession(w, r, userID, nil); err != nil {
-			wechatError(w, r, 500, "创建后台会话失败")
+		if err := s.startSessionAt(w, r, userID, started, nil); err != nil {
+			code, msg := statusOf(err)
+			wechatError(w, r, code, msg)
 			return
 		}
 		send(w, r, 200, result)
@@ -444,10 +445,11 @@ func (s *Server) wechatFinish(w http.ResponseWriter, r *http.Request) {
 	a.cookie(w, r, "", -1)
 	user, err := load[consoleUser](s.db, consoleUserKind, flow.userID)
 	if err == nil {
-		err = s.startSession(w, r, user.ID, nil)
+		err = s.startSessionAt(w, r, user.ID, flow.started, nil)
 	}
 	if err != nil {
-		wechatError(w, r, 500, "创建后台会话失败")
+		code, msg := statusOf(err)
+		wechatError(w, r, code, msg)
 		return
 	}
 	send(w, r, 200, map[string]string{"username": user.Name, "version": s.opts.Version})

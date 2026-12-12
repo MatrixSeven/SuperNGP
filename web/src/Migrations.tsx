@@ -31,6 +31,9 @@ interface Migration {
   siteIds: string[]
   targetRevision: number
   sourceRevision: number
+  retirementRevision?: number
+  sourceConfirmed?: boolean
+  domainRules?: { id: string; siteId: string; domain: string; cidr: string; matched: boolean }[]
   lastError?: string
   probes?: string[]
   healthChecks?: MigrationChecks
@@ -44,10 +47,12 @@ const phases: Record<string, string> = {
   staging: '等待目标生效',
   verified: '已验证',
   committed: '已转移，待旧节点排空',
-  retired: '旧节点已退出',
   cancelled: '已取消',
   canceled: '已取消',
   failed: '验证失败',
+}
+function retirementState(m: Migration) {
+  return m.sourceConfirmed ? '来源已确认撤源' : m.retirementRevision ? '已请求撤源，等待来源确认' : '历史撤源记录，回报未知'
 }
 import { useHashRoute } from './router'
 
@@ -146,7 +151,7 @@ function Create({
         <input type="checkbox" checked={local} onChange={(e) => setLocal(e.target.checked)} />
         已核对目标机器的本地上游，可沿用回环地址
       </label>
-      <p className="note">先向目标下发配置，待新节点生效后执行验证。业务入口切换需另行确认。</p>
+      <p className="note">随目标配置补齐来源已生效且未过期的域名封禁规则。待目标生效后，核对封禁范围并验证业务入口，再确认切换。</p>
     </FormDialog>
   )
 }
@@ -197,8 +202,8 @@ function MigrationStepper({ m }: { m: Migration }) {
     {
       num: 'STEP 4',
       label: '排空并清理旧节点',
-      sub: isRetired ? '旧节点已退出' : m.status === 'committed' ? '切流完成后移除' : '等待切换',
-      state: isRetired ? 'done' : m.status === 'committed' ? 'active' : '',
+      sub: isRetired ? retirementState(m) : m.status === 'committed' ? '切流完成后移除' : '等待切换',
+      state: m.sourceConfirmed ? 'done' : isCommitted ? 'active' : '',
     },
   ]
   return (
@@ -242,9 +247,10 @@ export default function Migrations({ embedded = false }: { embedded?: boolean })
     movingSites = (siteCatalog.data || []).filter((s) => s.enabled && active?.siteIds?.includes(s.id)),
     nodeName = (id: string) => data?.nodes.find((n) => n.id === id)?.name || id
   const done = (m: Migration) => ['committed', 'retired', 'canceled', 'cancelled'].includes(m.status)
+  const missingRules = active?.domainRules?.some((rule) => !rule.matched)
   const state = (m: Migration) => (
-    <Chip tone={done(m) || currentProof(m) ? 'good' : m.lastError ? 'bad' : 'warn'}>
-      {m.status === 'verified' && !currentProof(m)
+    <Chip tone={m.status === 'retired' && !m.sourceConfirmed ? 'warn' : m.lastError ? 'bad' : done(m) || currentProof(m) ? 'good' : 'warn'}>
+      {m.status === 'retired' ? retirementState(m) : m.status === 'verified' && !currentProof(m)
         ? '验证已过期'
         : m.status === 'staged' && m.lastError
           ? '验证失败'
@@ -320,10 +326,20 @@ export default function Migrations({ embedded = false }: { embedded?: boolean })
                 ['创建时间', time(active.createdAt)],
                 ['验证时间', time(active.verifiedAt)],
                 ['源配置版本', rev(active.sourceRevision)],
+                ...(active.retirementRevision ? [['撤源配置版本', rev(active.retirementRevision)] as [string, string]] : []),
                 ['错误', active.lastError || '—'],
               ]}
             />
           </Panel>
+          {(!done(active) || active.status === 'committed') && <Panel title="域名封禁对照">
+            <p className="hint">仅列出来源已生效、尚未过期且适用于本次迁移的域名规则。</p>
+            <Grid rows={active.domainRules || []} loading={false} rowKey={(rule) => rule.id} empty="没有需随迁的域名封禁规则" columns={[
+              { title: '域名', cell: (rule) => rule.domain },
+              { title: '来源 IP / CIDR', cell: (rule) => rule.cidr },
+              { title: '目标生效状态', cell: (rule) => <Chip tone={rule.matched ? 'good' : 'warn'}>{rule.matched ? '一致' : '未匹配'}</Chip> },
+            ]} />
+            {missingRules && <p className="note">目标生效规则未匹配。请等待目标应用或补齐缺少的规则后重新验证。</p>}
+          </Panel>}
           <Panel
             title="健康检查"
             tools={
@@ -389,11 +405,12 @@ export default function Migrations({ embedded = false }: { embedded?: boolean })
           {active.status === 'committed' && (
             <Panel title="旧节点排空">
               <p className="hint">
-                确认DNS 或外部负载均衡已切换，且原节点连接已排空，再移除旧节点上的服务。
+                确认 DNS 或外部负载均衡已切换，且源机器连接已排空。目标入口被移除时请先恢复，路由调整后请重新验证。
               </p>
-              <Button className="gap-top" onClick={() => setAction('retire')}>
-                从旧节点移除已迁服务
-              </Button>
+              <div className="actions gap-top">
+                <Button onClick={() => setAction('verify')}>重新验证目标</Button>
+                <Button disabled={missingRules} onClick={() => setAction('retire')}>从旧节点移除已迁服务</Button>
+              </div>
             </Panel>
           )}
           {!done(active) && (
@@ -402,7 +419,7 @@ export default function Migrations({ embedded = false }: { embedded?: boolean })
                 <Button type="primary" onClick={() => setAction('verify')}>
                   验证新节点
                 </Button>
-                <Button disabled={!currentProof(active)} onClick={() => setAction('commit')}>
+                <Button disabled={!currentProof(active) || missingRules} onClick={() => setAction('commit')}>
                   确认切换
                 </Button>
                 <Button onClick={() => setAction('cancel')}>取消迁移</Button>
@@ -420,6 +437,7 @@ export default function Migrations({ embedded = false }: { embedded?: boolean })
                 }[action]
               }
               close={() => setAction(undefined)}
+              disabled={(action === 'commit' || action === 'retire') && missingRules}
               ok="确认执行"
               submit={async () => {
                 try {
@@ -436,7 +454,7 @@ export default function Migrations({ embedded = false }: { embedded?: boolean })
                   : action === 'commit'
                     ? '更新服务分配。旧节点将持续承接流量，直至完成业务入口切换并确认排空。'
                     : action === 'retire'
-                      ? '此操作将重新发布旧节点配置，请确认流量已切换且缓存和连接已排空。'
+                      ? '将再次核验目标生效入口与封禁规则，再下发撤源配置。请确认流量已切换且连接已排空，提交后等待来源确认。'
                       : '取消这次迁移并恢复目标节点的正常发布配置。'}
               </p>
             </FormDialog>

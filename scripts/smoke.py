@@ -112,11 +112,11 @@ def capture_console(base, session, directory):
         page.context.add_cookies([{"name": "ngp_session", "value": session, "url": base, "httpOnly": True}])
         page.goto(base, wait_until="domcontentloaded")
         expect(page.get_by_role("heading", name="运行总览")).to_be_visible()
-        expect(page.get_by_role("button", name="worker-a", exact=True).first).to_be_visible()
+        expect(page.get_by_role("link", name="联调代理", exact=True).first).to_be_visible()
         page.screenshot(path=output / "super-ngp-overview.png", animations="disabled")
         page.set_viewport_size({"width": 390, "height": 844})
         page.goto(base + "/#nodes", wait_until="domcontentloaded")
-        expect(page.get_by_role("heading", name="机器与 Worker")).to_be_visible()
+        expect(page.get_by_role("heading", name="机器管理")).to_be_visible()
         expect(page.get_by_role("button", name="worker-b", exact=True).first).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.screenshot(path=output / "super-ngp-mobile.png", animations="disabled")
@@ -272,12 +272,12 @@ def smoke(args):
         with socket.socket() as conflict:
             conflict.bind(("127.0.0.2", conflicting))
             conflict.listen()
-            request(f"/api/services/{site_id}", "PUT", dict(service, httpPort=conflicting))
+            changed = request(f"/api/services/{site_id}", "PUT", dict(service, httpPort=conflicting))
             bad_revision = publish(first)
             wait_for(lambda: node_row(first)["attemptedRevision"] == bad_revision and node_row(first)["applyError"], "reject conflicting listener")
             assert applied(first, rev1)
             assert proxy("127.0.0.2", listen, "/still-running").endswith(b"/still-running")
-        request(f"/api/services/{site_id}", "PUT", service)
+        service = request(f"/api/services/{site_id}", "PUT", dict(service, draftVersion=changed["draftVersion"]))
         restored = request(f"/api/nodes/{first}/rollback", "POST", {"revision": rev1})["revision"]
         wait_for(lambda: applied(first, restored), "rollback")
         print("PASS conflicting release preserved live config and rollback produced a new revision", flush=True)
@@ -441,7 +441,7 @@ def smoke(args):
                 request(mirror_path, "DELETE", want=409)
                 retirement = f"/api/nodes/{first}/retirement"
                 assert not request(retirement)["canRetire"]
-                current_base = next(row for row in request("/api/services") if row["id"] == site_id)
+                current_base = request(f"/api/services/{site_id}")
                 current_base["routes"][0]["target"] = f"http://127.0.0.1:{free_ports(1)[0]}"
                 request(f"/api/services/{site_id}", "PUT", current_base)
                 removal = request(mirror_path + "/unpublish", "POST", {})["revisions"]

@@ -379,9 +379,10 @@ export function CertSheet({
             setChain('')
             setKey('')
             saved()
-            Message.success('已保存证书，使用该证书的机器会同步并重载')
+            Message.success('已保存证书，请查看各机器的生效回报和暂缓同步清单')
           }}
         >
+          <p className="hint">本次只同步在管机器。仍在恢复对账或已撤销凭据的机器会暂缓同步。</p>
           <Field label="完整证书链 PEM">
             <textarea required rows={5} value={chain} onChange={(e) => setChain(e.target.value)} />
           </Field>

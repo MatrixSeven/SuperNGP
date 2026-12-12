@@ -23,7 +23,7 @@ func TestSwitchCertificatesPublishesOnlyRequestedBindings(t *testing.T) {
 	newSite := func(name, host string, port int, cert certRecord) protocol.Site {
 		site := f.site(node, name, port)
 		site.Domains, site.HTTPSPort, site.CertificateID = []string{host}, 18443, cert.ID
-		f.call("PUT", "/api/services/"+site.ID, site, 200, "", nil)
+		f.call("PUT", "/api/services/"+site.ID, site, 200, "", &site)
 		return site
 	}
 	oldExact := newCert("Old exact", "app.switch.test")

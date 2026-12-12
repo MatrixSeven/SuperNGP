@@ -35,6 +35,7 @@ func resolveUpstream(u protocol.Upstream, node string) (protocol.Upstream, error
 
 func resolveSite(db queryer, draft protocol.Site, node string) (protocol.Site, []protocol.Upstream, error) {
 	site := draft
+	site.DraftVersion = ""
 	site.NodeIDs = nil
 	if site.ManagedIngress != nil && site.RedirectHTTPS {
 		if site.HTTPPort == 0 || site.HTTPSPort == 0 {
@@ -68,6 +69,7 @@ func resolveSite(db queryer, draft protocol.Site, node string) (protocol.Site, [
 		site.RedirectHTTPS, site.RedirectHTTPSStatus = false, 0
 	}
 	site.Routes = slices.Clone(draft.Routes)
+	normalizeRoutes(&site)
 	var upstreams []protocol.Upstream
 	seen := map[string]bool{}
 	for i := range site.Routes {
@@ -91,7 +93,7 @@ func resolveSite(db queryer, draft protocol.Site, node string) (protocol.Site, [
 		if route.UpstreamID == "" || seen[route.UpstreamID] {
 			continue
 		}
-		u, err := load[protocol.Upstream](db, "upstream", route.UpstreamID)
+		u, err := snapshotRef[protocol.Upstream](db, "upstream", route.UpstreamID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return site, nil, problem(400, "服务 %s 的路由 %s 引用了不存在的上游", site.Name, route.Path)
 		}
