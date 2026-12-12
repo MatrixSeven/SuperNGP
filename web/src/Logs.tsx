@@ -123,8 +123,8 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
     next.set('kind', kind)
     setParams({ kind, ...incompatible(normalizeLogFilters(next, !!embedded)) })
   }
-  const setService = (id: string) => setParams({ service: undefined, scope: id ? 'service:' + id : undefined,
-    logHost: undefined, host: undefined, node: undefined, logNodes: undefined })
+  const setService = (id?: string, domain?: string) => setParams({ service: id, scope: undefined,
+    logHost: domain, host: undefined, node: undefined, logNodes: undefined })
   const setStatus = (status: string) => setParams({ status, preset: undefined, logClasses: undefined })
   const setPreset = (preset: QuickPreset) => setParams({ preset: preset === 'all' ? undefined : preset, status: undefined, logClasses: undefined })
   const setViewMode = (view: 'table' | 'stream') => updateParams({ view })
@@ -558,7 +558,7 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
             <Select aria-label="域名" showSearch allowClear placeholder="选择域名" value={service && host ? service + '/' + host : undefined}
               onChange={(value) => {
                 const choice = domains.find((d) => d.id + '/' + d.name === value)
-                setParams({ scope: choice ? 'domain:' + choice.id : undefined, logHost: choice?.name, host: undefined })
+                setService(choice?.id, choice?.name)
               }} options={domains.map((d) => ({ value: d.id + '/' + d.name, label: d.name }))} />
           </Field>}
           {object === 'upstream' && <Field label="上游">

@@ -160,8 +160,7 @@ func (s *Server) passwordLogin(w http.ResponseWriter, r *http.Request) (any, err
 	if bcrypt.CompareHashAndPassword(credential.Hash, []byte(input.Password)) != nil || credential.UserID == "" {
 		return nil, invalid
 	}
-	var user consoleUser
-	err = s.startSessionAt(w, r, credential.UserID, started, func(tx *sql.Tx) error {
+	username, err := s.startSession(w, r, credential.UserID, started, func(tx *sql.Tx) error {
 		// Recheck after bcrypt so a concurrent password change or policy update takes effect.
 		if err := requirePasswordLogin(tx); err != nil {
 			return err
@@ -176,15 +175,11 @@ func (s *Server) passwordLogin(w http.ResponseWriter, r *http.Request) (any, err
 		if active.UserID != credential.UserID || !bytes.Equal(active.Hash, credential.Hash) {
 			return invalid
 		}
-		user, err = load[consoleUser](tx, consoleUserKind, credential.UserID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return invalid
-		}
-		return err
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	s.clearLoginAttempts(key)
-	return map[string]string{"username": user.Name, "version": s.opts.Version}, nil
+	return map[string]string{"username": username, "version": s.opts.Version}, nil
 }

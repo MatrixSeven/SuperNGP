@@ -21,8 +21,6 @@ export interface PublicationPlan {
   largestService?: string
   largestServiceBytes?: number
   runtimeChanged?: boolean
-  blacklistAdded?: number
-  blacklistRemoved?: number
   token?: string
 }
 
@@ -67,7 +65,7 @@ export function PublicationChanges({ plan }: { plan: PublicationPlan }) {
   return <>
     {plan.syncBytes != null && !!plan.syncLimitBytes && <small className="subline"
       title={plan.syncBytes + ' / ' + plan.syncLimitBytes + ' 字节'}>
-      同步响应 {bytes(plan.syncBytes)} / {bytes(plan.syncLimitBytes)}
+      预计同步响应 {bytes(plan.syncBytes)} / {bytes(plan.syncLimitBytes)}
       {plan.largestService && ' · 最大服务 ' + plan.largestService + ' ' + bytes(plan.largestServiceBytes)}
     </small>}
     {plan.action === 'publish' && <ul className="publication-changes">
@@ -75,9 +73,6 @@ export function PublicationChanges({ plan }: { plan: PublicationPlan }) {
         {changeLabels[change.kind]} · {change.name}{change.details?.length ? `（${change.details.join('、')}）` : ''}
       </li>)}
       {plan.runtimeChanged && <li>机器运行策略或全局设置有变更</li>}
-      {!!(plan.blacklistAdded || plan.blacklistRemoved) && (
-        <li>IP 黑名单 +{plan.blacklistAdded || 0} / −{plan.blacklistRemoved || 0}</li>
-      )}
     </ul>}
   </>
 }
@@ -106,29 +101,26 @@ function reviewChange(before: PublicationPlan, now: PublicationPlan) {
   for (const item of prior.values()) affected.push(item.name + '（已不在待发布项中）')
   if (before.desiredRevision !== now.desiredRevision) affected.push('目标版本变为 ' + rev(now.desiredRevision))
   if (before.appliedRevision !== now.appliedRevision) affected.push('生效版本变为 ' + rev(now.appliedRevision))
-  if (before.blacklistAdded !== now.blacklistAdded || before.blacklistRemoved !== now.blacklistRemoved)
-    affected.push('IP 黑名单变更数量已变化')
   if (before.runtimeChanged !== now.runtimeChanged) affected.push('机器运行策略或全局设置')
   const detail = affected.length ? affected.join('、') : before.nodeStatus !== now.nodeStatus
     ? '机器状态变为' + (stateNames[now.nodeStatus] || now.nodeStatus) : '配置或目标版本已变化'
   return before.nodeName + ' · ' + detail + '。' + actionDescription(now)
 }
 
-export function PublishDialog({ title, nodeIds, siteId, close, saved }: {
+export function PublishDialog({ title, nodeIds, siteId, publication, close, saved }: {
   title: string
   nodeIds: string[]
   siteId?: string
+  publication: ReturnType<typeof usePublication>
   close: () => void
   saved: (revisions: Record<string, number>) => void
 }) {
-  const [targets] = useState(() => [...new Set(nodeIds)])
-  const [ids, setIds] = useState(targets)
-  const [reviewed, setReviewed] = useState<PublicationPlan[]>()
+  const [ids, setIds] = useState(nodeIds)
   const [conflict, setConflict] = useState('')
-  const { data, error, loading, refreshing, reload } = usePublication(true, targets.length === 1 ? targets[0] : undefined)
+  const { data, error, loading, refreshing, reload } = publication
   const latest = useMemo(() => {
     const byId = new Map(data?.map((plan) => [plan.nodeId, plan]))
-    return targets.map((id): PublicationPlan => {
+    return nodeIds.map((id): PublicationPlan => {
       const plan = byId.get(id)
       if (!plan) return { nodeId: id, nodeName: id, nodeStatus: 'unknown', action: 'blocked',
         reason: '机器已移除或无法读取，请关闭窗口后重新选择', desiredRevision: 0, appliedRevision: 0 }
@@ -136,7 +128,10 @@ export function PublishDialog({ title, nodeIds, siteId, close, saved }: {
         ? { ...plan, token: undefined, reason: '该服务当前没有待发布的草稿', action: 'unchanged' }
         : plan
     })
-  }, [data, targets, siteId])
+  }, [data, nodeIds, siteId])
+  // Freeze the plan already shown on the page. Immediately after a draft
+  // write the previous plan is invalid, so wait for its first fresh read.
+  const [reviewed, setReviewed] = useState(() => data && latest)
   useEffect(() => {
     if (data && !reviewed) setReviewed(latest)
   }, [data, reviewed, latest])
@@ -193,7 +188,7 @@ export function PublishDialog({ title, nodeIds, siteId, close, saved }: {
       <p className="hint">配置已一致，无需发布。</p>}
     <div className="actions">
       <Refresh click={reload} loading={loading || refreshing} />
-      {!!reviewed && <span className="hint">{stale ? '请先重新核对' : '已选择 ' + selected.length + ' / ' + targets.length + ' 台机器'}</span>}
+      {!!reviewed && <span className="hint">{stale ? '请先重新核对' : '已选择 ' + selected.length + ' / ' + nodeIds.length + ' 台机器'}</span>}
     </div>
   </FormDialog>
 }

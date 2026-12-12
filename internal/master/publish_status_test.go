@@ -1,6 +1,8 @@
 package master
 
 import (
+	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,8 +30,19 @@ func TestReviewedPublicationUsesExistingTargetUntilFailed(t *testing.T) {
 	status("unchanged")
 	site := f.site(node.NodeID, "app", 8181)
 	first := status("publish")
-	if len(first.Changes) != 1 || first.Changes[0].SiteID != site.ID || first.Changes[0].Kind != "added" {
+	if len(first.Changes) != 1 || first.Changes[0].SiteID != site.ID || first.Changes[0].Kind != "added" ||
+		first.Changes[0].Fingerprint == "" || first.LargestService != site.Name || first.SyncBytes == 0 {
 		t.Fatalf("new service change missing from plan: %+v", first)
+	}
+	n := storedNode(f, node.NodeID)
+	if err := transaction(f.core.db, func(tx *sql.Tx) error {
+		checked, _, err := preparePublication(tx, n)
+		if err == nil && (checked.Token != first.Token || len(checked.Changes) != 0 || checked.LargestService != "") {
+			t.Errorf("submit should verify the same token without rebuilding the preview: %+v", checked)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 	rev := publish(first, 200)
 	if rev == 0 {
@@ -53,6 +66,33 @@ func TestReviewedPublicationUsesExistingTargetUntilFailed(t *testing.T) {
 	}
 	ackActiveConfig(t, f, node, retried, "")
 	publish(status("unchanged"), 409)
+}
+
+func TestPublicationChecksEverySiteSharingACertificate(t *testing.T) {
+	f := newFixture(t)
+	node := f.joined("edge")
+	chain, key := pair(t, "*.example.test")
+	var cert certRecord
+	f.call("POST", "/api/certificates", map[string]string{"chainPem": chain, "keyPem": key}, 200, "", &cert)
+	var site protocol.Site
+	for _, name := range []string{"first", "second"} {
+		site = f.site(node.NodeID, name, 8080)
+		site.Domains = []string{name + ".example.test"}
+		site.HTTPSPort, site.CertificateID = 8443, cert.ID
+		f.call("PUT", "/api/services/"+site.ID, site, 200, "", &site)
+	}
+	snap, err := build(f.core.db, node.NodeID, nil)
+	if err != nil || len(snap.Sites) != 2 || len(snap.Certificates) != 1 {
+		t.Fatalf("expected two sites with one certificate: %v", err)
+	}
+	site.Domains = []string{"uncovered.test"}
+	f.call("PUT", "/api/services/"+site.ID, site, 200, "", nil)
+	var plans []publicationPlan
+	f.call("GET", "/api/publish/status", nil, 200, "", &plans)
+	if len(plans) != 1 || plans[0].Action != "blocked" || plans[0].Token != "" ||
+		!strings.Contains(plans[0].Reason, site.Name) || !strings.Contains(plans[0].Reason, site.Domains[0]) {
+		t.Fatalf("missing site-specific certificate error: %+v", plans)
+	}
 }
 
 func TestReviewedBatchIsAtomicWhenDraftChanges(t *testing.T) {

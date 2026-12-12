@@ -326,17 +326,14 @@ func (s *Server) wechatPoll(w http.ResponseWriter, r *http.Request) {
 		flow = wechatFlow{}
 		a.cookie(w, r, "", -1)
 	}
-	result := map[string]string{"status": status}
 	if status == "confirmed" {
-		if err := s.startSessionAt(w, r, userID, started, nil); err != nil {
+		if _, err := s.startSession(w, r, userID, started, nil); err != nil {
 			code, msg := statusOf(err)
 			wechatError(w, r, code, msg)
 			return
 		}
-		send(w, r, 200, result)
-		return
 	}
-	send(w, r, 200, result)
+	send(w, r, 200, map[string]string{"status": status})
 }
 
 func (s *Server) wechatStart(w http.ResponseWriter, r *http.Request) {
@@ -443,16 +440,13 @@ func (s *Server) wechatFinish(w http.ResponseWriter, r *http.Request) {
 	}
 	a.settle(id, wechatFlow{})
 	a.cookie(w, r, "", -1)
-	user, err := load[consoleUser](s.db, consoleUserKind, flow.userID)
-	if err == nil {
-		err = s.startSessionAt(w, r, user.ID, flow.started, nil)
-	}
+	username, err := s.startSession(w, r, flow.userID, flow.started, nil)
 	if err != nil {
 		code, msg := statusOf(err)
 		wechatError(w, r, code, msg)
 		return
 	}
-	send(w, r, 200, map[string]string{"username": user.Name, "version": s.opts.Version})
+	send(w, r, 200, map[string]string{"username": username, "version": s.opts.Version})
 }
 
 func (s *Server) consumeWechatToken(key string, ttl time.Duration) string {

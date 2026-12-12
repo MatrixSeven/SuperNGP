@@ -37,15 +37,17 @@ export default function Nodes() {
   const [info, setInfo] = useState<Join>()
   const [joining, setJoining] = useState('')
   const [publish, setPublish] = useState<{ title: string; nodeIds: string[] }>()
-  const publication = usePublication(tab === 'publish' || selected.length > 0)
+  const showPublication = tab === 'publish' || selected.length > 0
+  const publication = usePublication(showPublication && params.get('publishCenter') !== '1')
   const publishable = publication.error ? [] : (publication.data || []).filter(canPublish)
 
   const siteCatalog = useResource((signal) => tab === 'list' ? request<Site[]>('/services?view=summary', 'GET', undefined, signal)
     : Promise.resolve(undefined), [tab])
   const catalog = useResource((signal) => tab === 'list' ? request<Release[]>('/releases', 'GET', undefined, signal)
     : Promise.resolve(undefined), [tab])
-  const { data, error, loading, reload: reloadLive } = useResource((signal) => (tab === 'list' || tab === 'publish')
+  const machines = useResource((signal) => (tab === 'list' || tab === 'publish')
     ? request<NodeRow[]>('/nodes?view=summary', 'GET', undefined, signal) : Promise.resolve(undefined), [tab], tab === 'list' ? 7000 : 0)
+  const { data, error, loading, reload: reloadLive } = machines
   const open = (node: NodeRow, nodeTab: DetailTab = 'overview', nodeAction?: 'reapply') =>
     navigate('nodes/detail', { id: node.id, tab: nodeTab, nodeAction, from: location.hash })
   const close = () => {
@@ -73,7 +75,7 @@ export default function Nodes() {
     reloadLive()
     siteCatalog.reload()
     catalog.reload()
-    if (tab === 'publish') publication.reload()
+    if (showPublication) publication.reload()
   }
   const scopedNodes = (data || []).filter((n) => (scope === 'retired') === (n.status === 'retired'))
   const counts = {
@@ -110,11 +112,20 @@ export default function Nodes() {
   const upgradeNode = data?.find((n) => n.id === upgrading)
   const focused = data?.find((n) => n.id === focus)
 
+  const upgradeDialog = upgradeNode && <WorkerUpgradeDialog key={upgradeNode.id} node={upgradeNode}
+    track={detail && params.get('tab') === 'tasks'} machines={machines} releases={catalog}
+    close={() => setUpgrading('')} manage={() => {
+      setUpgrading('')
+      navigate('nodes', { tab: 'releases', view: 'packages' })
+    }} />
+
   if (detail) return <>
     <ErrorBox error={error || siteCatalog.error} />
     {focused ? <NodeDetail key={focused.id} node={focused} sites={siteCatalog.data || []} saved={reload} close={close}
+      upgrade={() => setUpgrading(focused.id)}
       initialAction={params.get('nodeAction') === 'reapply' ? 'reapply' : undefined} />
       : <p className="note">{loading ? '正在读取机器…' : '未找到该机器。'}</p>}
+    {upgradeDialog}
   </>
 
   const tabs = <PageTabs label="机器管理" value={tab}
@@ -146,8 +157,7 @@ export default function Nodes() {
       ) : tab === 'publish' ? (
         <PublishCenter nodes={data || []} publication={publication} tabs={tabs}
           inspect={(id) => navigate('nodes/detail', { id, tab: 'publish', from: location.hash })}
-          publish={(nodeIds, title) => setPublish({ title, nodeIds })}
-          batch={() => setPublish({ title: '发布全部机器配置', nodeIds: publishable.map((plan) => plan.nodeId) })} />
+          publish={(nodeIds, title) => setPublish({ title, nodeIds })} />
       ) : (
         <Panel flush>
           <FilterBar className="panel-toolbar" reset={statusFilter !== 'all' || search || scope !== 'active'
@@ -326,16 +336,8 @@ export default function Nodes() {
         <p>{chosen.map((node) => node.name).join('、')}</p>
         <p>离线机器恢复连接后执行。需要重新接入时，从退出记录重新生成命令。</p>
       </FormDialog>}
-      {upgradeNode && (
-        <WorkerUpgradeDialog key={upgradeNode.id} node={upgradeNode} track={false} saved={reload}
-          close={() => setUpgrading('')}
-          manage={() => {
-            setUpgrading('')
-            navigate('nodes', { tab: 'releases', view: 'packages' })
-          }}
-        />
-      )}
-      {publish && <PublishDialog {...publish} close={() => setPublish(undefined)} saved={reload} />}
+      {upgradeDialog}
+      {publish && <PublishDialog {...publish} publication={publication} close={() => setPublish(undefined)} saved={reload} />}
     </>
   )
 }

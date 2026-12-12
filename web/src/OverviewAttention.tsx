@@ -3,7 +3,7 @@ import { IconCheckCircle, IconClockCircle, IconExclamationCircle } from '@arco-d
 import { fmt, ident, time } from './api'
 import type { Cert, NodeRow, Report, Site } from './models'
 import { rev } from './node-ui'
-import { serviceLogsLink } from './log-follow'
+import { routeURL } from './router'
 import { LinkButton, Panel } from './ui'
 
 export default function OverviewAttention({
@@ -43,7 +43,7 @@ export default function OverviewAttention({
         action: (
           <div className="actions">
             {site && <a className="link-button" href={'#services/detail?id=' + ident(site.id) + '&from=' + ident(location.hash)}>查看服务</a>}
-            <a className="link-button" href={serviceLogsLink(report.id, undefined, true, minutes)}>查 5xx 日志</a>
+            <a className="link-button" href={routeURL('logs', { service: report.id, minutes, status: '5xx' })}>查 5xx 日志</a>
           </div>
         ),
       }

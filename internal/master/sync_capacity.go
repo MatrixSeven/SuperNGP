@@ -2,7 +2,6 @@ package master
 
 import (
 	"encoding/json"
-	"strconv"
 
 	"super-ngp/internal/protocol"
 )
@@ -37,19 +36,11 @@ func fitSyncCommands(out *protocol.SyncResponse) error {
 	return nil
 }
 
-// The review token must not change just because another machine published a
-// revision. Use the predicted sequence number for the estimate only. Insertion
-// checks the actual encoded bytes again before updating the machine's target.
-func (p *publicationPlan) checkSize(db queryer, snap protocol.Snapshot, encoded int, summary bool) error {
+// Estimate from the reviewed payload. insertRevision checks the exact encoded
+// size with the assigned revision number before changing the machine's target.
+func (p *publicationPlan) checkSize(snap protocol.Snapshot, encoded int, details bool) error {
 	size := syncBytes(encoded)
-	if p.Action != "sync" {
-		var next int64
-		if err := db.QueryRow("SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='revisions'),0)+1").Scan(&next); err != nil {
-			return err
-		}
-		size += len(strconv.FormatInt(next, 10)) - len(strconv.FormatInt(snap.Revision, 10))
-	}
-	if !summary {
+	if details {
 		p.SyncBytes, p.SyncLimitBytes = size, protocol.MaxResponseBytes
 		for _, site := range snap.Sites {
 			body, err := json.Marshal(site)

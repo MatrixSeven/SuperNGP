@@ -36,8 +36,6 @@ type publicationPlan struct {
 	ApplyError          string          `json:"applyError,omitempty"`
 	Changes             []publishChange `json:"changes,omitempty"`
 	RuntimeChanged      bool            `json:"runtimeChanged,omitempty"`
-	BlacklistAdded      int             `json:"blacklistAdded,omitempty"`
-	BlacklistRemoved    int             `json:"blacklistRemoved,omitempty"`
 	Token               string          `json:"token,omitempty"`
 }
 
@@ -64,7 +62,7 @@ func (s *Server) publishStatus(_ http.ResponseWriter, r *http.Request) (any, err
 			if n.RetiredAt != nil {
 				continue
 			}
-			row, _, err := read.plan(n, compact)
+			row, _, err := read.plan(n, !compact)
 			if err != nil {
 				return err
 			}
@@ -135,7 +133,7 @@ func preparePublication(tx *sql.Tx, n Node) (publicationPlan, protocol.Snapshot,
 	return (&publicationRead{Tx: tx}).plan(n, false)
 }
 
-func (tx *publicationRead) plan(n Node, summary bool) (plan publicationPlan, snap protocol.Snapshot, err error) {
+func (tx *publicationRead) plan(n Node, details bool) (plan publicationPlan, snap protocol.Snapshot, err error) {
 	plan = publicationPlan{
 		NodeID: n.ID, NodeName: n.Name, NodeStatus: nodeStatus(n).Status,
 		DesiredRevision: n.DesiredRevision, AppliedRevision: n.AppliedRevision,
@@ -201,21 +199,11 @@ func (tx *publicationRead) plan(n Node, summary bool) (plan publicationPlan, sna
 	if err != nil {
 		return
 	}
-	if err = plan.checkSize(tx, snap, len(body), summary); err != nil || summary {
+	if err = plan.checkSize(snap, len(body), details); err != nil {
 		return
 	}
-	if plan.Action == "publish" {
+	if details && plan.Action == "publish" {
 		plan.Changes, plan.RuntimeChanged = publicationChanges(desired, snap)
-		for _, entry := range snap.BlockedSources {
-			if !slices.Contains(desired.BlockedSources, entry) {
-				plan.BlacklistAdded++
-			}
-		}
-		for _, entry := range desired.BlockedSources {
-			if !slices.Contains(snap.BlockedSources, entry) {
-				plan.BlacklistRemoved++
-			}
-		}
 	}
 	plan.Token = fmt.Sprintf("%s:%d:%d:%x", plan.Action, n.DesiredRevision, n.AppliedRevision, sha256.Sum256(body))
 	return
@@ -231,7 +219,7 @@ func publicationChanges(previous, next protocol.Snapshot) ([]publishChange, bool
 	for _, site := range next.Sites {
 		nextIDs[site.ID] = true
 		after := siteProjection(next, site.ID)
-		change := publishChange{SiteID: site.ID, Name: site.Name, Kind: "added", Fingerprint: publicationFingerprint(after)}
+		change := publishChange{SiteID: site.ID, Name: site.Name, Kind: "added"}
 		if previousIDs[site.ID] {
 			before := siteProjection(previous, site.ID)
 			if sameRuntimeConfig(before, after) {
@@ -240,6 +228,7 @@ func publicationChanges(previous, next protocol.Snapshot) ([]publishChange, bool
 			change.Kind = "updated"
 			change.Details = publicationSiteDetails(before, after)
 		}
+		change.Fingerprint = publicationFingerprint(after)
 		changes = append(changes, change)
 	}
 	for _, site := range previous.Sites {

@@ -66,9 +66,10 @@ func (c certRecord) view() certRecord {
 }
 func leaf(c certRecord) (*x509.Certificate, error) {
 	p, e := tls.X509KeyPair([]byte(c.ChainPEM), []byte(c.KeyPEM))
-	if e != nil {
-		return nil, e
+	if e != nil || p.Leaf != nil {
+		return p.Leaf, e
 	}
+	// Go 1.26 can disable Leaf population with GODEBUG=x509keypairleaf=0.
 	return x509.ParseCertificate(p.Certificate[0])
 }
 func probeHost(host string) string {
@@ -241,7 +242,7 @@ func (s *Server) createCert(_ http.ResponseWriter, r *http.Request) (any, error)
 				c.Domains = append(c.Domains, ip.String())
 			}
 		}
-		if e = usableCert(c, c.Domains); e != nil {
+		if e = usableLeaf(l, c.Domains); e != nil {
 			return nil, problem(400, "%s", e)
 		}
 		c.ExpiresAt = l.NotAfter
@@ -399,8 +400,12 @@ func installInTransaction(tx *sql.Tx, c *certRecord) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		i := slices.IndexFunc(snap.Certificates, func(old protocol.Certificate) bool { return old.ID == c.ID })
+		if i < 0 {
+			continue
+		}
 		if n.recovering() {
-			if old, ok := certInSnapshot(snap, c.ID); ok && (old.ChainPEM != c.ChainPEM || old.KeyPEM != c.KeyPEM) {
+			if old := snap.Certificates[i]; old.ChainPEM != c.ChainPEM || old.KeyPEM != c.KeyPEM {
 				n.Recovery.State, n.Recovery.Error = "observed", "恢复期间证书已更新，请等待最新回报并重新确认恢复"
 				n.Recovery.ObservedAt = nil
 				if err := put(tx, "node", n.ID, n); err != nil {
@@ -409,27 +414,18 @@ func installInTransaction(tx *sql.Tx, c *certRecord) ([]string, error) {
 			}
 			continue
 		}
-		found := false
-		for i, old := range snap.Certificates {
-			if old.ID == c.ID {
-				for _, site := range snap.Sites {
-					if site.CertificateID == c.ID {
-						if e := usableCert(*c, site.Domains); e != nil {
-							return nil, e
-						}
-					}
+		for _, site := range snap.Sites {
+			if site.CertificateID == c.ID {
+				if err := usableLeaf(l, site.Domains); err != nil {
+					return nil, err
 				}
-				snap.Certificates[i] = protocol.Certificate{ID: c.ID, ChainPEM: c.ChainPEM, KeyPEM: c.KeyPEM}
-				found = true
-				break
 			}
 		}
-		if found {
-			if err = saveRevision(tx, &n, snap); err != nil {
-				return nil, err
-			}
-			changed = append(changed, n.ID)
+		snap.Certificates[i] = protocol.Certificate{ID: c.ID, ChainPEM: c.ChainPEM, KeyPEM: c.KeyPEM}
+		if err = saveRevision(tx, &n, snap); err != nil {
+			return nil, err
 		}
+		changed = append(changed, n.ID)
 	}
 	return changed, nil
 }
@@ -540,7 +536,7 @@ func tlsConfig(c certRecord, host string) *tls.Config {
 		if len(cs.PeerCertificates) == 0 || !cs.PeerCertificates[0].Equal(expected) {
 			return errors.New("节点证书指纹与已配置证书不匹配")
 		}
-		return usableCert(c, []string{host})
+		return usableLeaf(expected, []string{host})
 	}}
 }
 func (s *Server) checkCertificate(ctx context.Context, certID string, forcePublic bool) ([]certCheck, error) {

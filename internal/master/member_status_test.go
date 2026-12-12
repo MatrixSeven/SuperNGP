@@ -54,11 +54,15 @@ func TestMemberPauseRevokesSessionsAndLogins(t *testing.T) {
 	a.call("POST", "/api/login", credentials, 401, "", nil)
 	f.call("PUT", path+member.ID, map[string]bool{"disabled": false, "confirm": true}, 200, "", nil)
 	invoked := false
-	err := f.core.startSessionAt(httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), member.ID, begun, func(*sql.Tx) error { invoked = true; return nil })
+	_, err := f.core.startSession(httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), member.ID, begun, func(*sql.Tx) error { invoked = true; return nil })
 	if err == nil || invoked {
 		t.Fatal("accepted stale in-flight login")
 	}
-	a.call("POST", "/api/login", credentials, 200, "", nil)
+	var login struct{ Username string }
+	a.call("POST", "/api/login", credentials, 200, "", &login)
+	if login.Username != member.Name {
+		t.Fatalf("login returned username %q", login.Username)
+	}
 	a.call("PUT", path+legacyConsoleUser, pause, 200, "", nil)
 	f.call("GET", "/api/session", nil, 401, "", nil)
 	changes, err := list[memberChange](f.core.db, memberAuditKind)
@@ -105,11 +109,11 @@ func TestMemberProtectsLegacyPasskeyAndInvalidatesOpenFlow(t *testing.T) {
 	if err != nil || flow.started.IsZero() {
 		t.Fatalf("missing passkey login start: %v", err)
 	}
-	if err := f.core.startSessionAt(httptest.NewRecorder(), finish, legacy.owner(), flow.started, nil); err == nil {
+	if _, err := f.core.startSession(httptest.NewRecorder(), finish, legacy.owner(), flow.started, nil); err == nil {
 		t.Fatal("accepted login from before suspension")
 	}
-	if err := f.core.startSession(httptest.NewRecorder(), finish, legacy.owner(), nil); err != nil {
-		t.Fatal(err)
+	if name, err := f.core.startSession(httptest.NewRecorder(), finish, legacy.owner(), time.Now(), nil); err != nil || name != f.core.opts.Username {
+		t.Fatalf("new login name=%q error=%v", name, err)
 	}
 }
 

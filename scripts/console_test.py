@@ -222,11 +222,12 @@ class Console(unittest.TestCase):
 
     def test_publish_rejected_before_next_poll(self):
         self.open("nodes?tab=publish")
+        expect(self.button("确认发布")).to_be_enabled()
+        self.tokens["n"] = "new"
         self.button("确认发布").click()
         modal = self.page.locator(".arco-modal")
         confirm = modal.get_by_role("button", name="确认发布")
         expect(confirm).to_be_enabled()
-        self.tokens["n"] = "new"
         confirm.click()
         expect(modal).to_contain_text("机器配置发布状态已变化")
         expect(confirm).to_be_disabled()
@@ -236,6 +237,20 @@ class Console(unittest.TestCase):
         confirm.click()
         expect(modal).to_have_count(0)
         self.assertEqual(self.writes[-1][2]["review"], {"n": "new"})
+
+    def test_machine_confirmation_shares_poll(self):
+        self.page.clock.install()
+        reads = []
+        self.page.on("request", lambda r: reads.append(r.url) if "/api/publish/status?nodeId=n" in r.url else None)
+        self.open("nodes/detail?id=n&tab=publish")
+        self.button("确认发布").click()
+        confirm = self.page.locator(".arco-modal").get_by_role("button", name="确认发布")
+        expect(confirm).to_be_enabled()
+        self.assertEqual(len(reads), 1)
+        self.tokens["n"] = "changed"
+        self.page.clock.fast_forward(5100)
+        expect(confirm).to_be_disabled()
+        self.assertEqual(len(reads), 2)
 
     def test_large_and_local_previews(self):
         self.open("nodes?tab=publish&publishCenter=1")
@@ -251,10 +266,12 @@ class Console(unittest.TestCase):
         expect(self.page.locator(".workspace")).not_to_contain_text("配置文本一致")
 
     def test_domain_targets(self):
-        self.open("services?view=domains")
+        self.open("services?view=domains&range=90d")
         table = self.page.locator(".domain-inventory")
         expect(table).to_contain_text("草稿目标")
+        expect(table.locator('a[href^="#logs?"]').first).to_have_attribute("href", re.compile("minutes=129600"))
         table.get_by_text(re.compile("逐机查看生效目标")).click()
+        expect(self.page).to_have_url(re.compile(r"[?&]range=90d"))
         expect(self.page.locator(".workspace")).to_contain_text("old.test:8000")
         expect(self.page.locator(".workspace")).to_contain_text("draft.test")
 
@@ -375,9 +392,12 @@ class Console(unittest.TestCase):
     def test_upgrade_then_downgrade(self):
         self.open("nodes?tab=releases")
         self.button("升级到 v3.0.0").click()
+        # The accepted task must be visible even if the first refresh fails.
+        self.page.route("**/api/nodes?view=summary", lambda route: route.abort(), times=1)
         self.button("确认下发").click()
         drawer = self.page.locator(".arco-drawer")
         expect(drawer).to_contain_text("等待回报")
+        expect(drawer).not_to_contain_text("机器任务已变更")
         self.node.update(version="v3.0.0", upgradeStatus="applied")
         drawer.get_by_role("button", name="刷新").click()
         self.button("选择其他版本").click()
@@ -387,6 +407,7 @@ class Console(unittest.TestCase):
         expect(self.button("确认回退")).to_be_enabled()
 
     def test_upgrade_replaced_and_failed(self):
+        self.page.clock.install()
         self.open("nodes?tab=releases")
         self.button("升级到 v3.0.0").click()
         self.button("确认下发").click()
@@ -398,6 +419,10 @@ class Console(unittest.TestCase):
         self.button("重试或改选版本").click()
         expect(drawer.locator(".upgrade-choice.selected")).to_contain_text("v2.0.0")
         expect(self.button("确认下发")).to_be_enabled()
+        self.node.update(version="v3.0.0", upgradeStatus="applied")
+        self.page.clock.fast_forward(8100)
+        expect(self.button("确认回退")).to_be_enabled()
+        expect(self.button("确认下发")).to_have_count(0)
 
     def test_mobile_navigation_and_long_header(self):
         self.page.set_viewport_size({"width": 375, "height": 812})

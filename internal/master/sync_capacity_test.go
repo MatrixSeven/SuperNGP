@@ -43,7 +43,7 @@ func TestSyncCapacityIncludesEnvelopeAndDecodedBytes(t *testing.T) {
 	}
 	for _, delta := range []int{-1, 0, 1} {
 		plan := publicationPlan{Action: "sync"}
-		err := plan.checkSize(nil, snap, protocol.MaxResponseBytes-syncBytes(0)+delta, false)
+		err := plan.checkSize(snap, protocol.MaxResponseBytes-syncBytes(0)+delta, true)
 		if (err != nil) != (delta > 0) || plan.SyncBytes != protocol.MaxResponseBytes+delta || plan.SyncLimitBytes != protocol.MaxResponseBytes || plan.LargestService != snap.Sites[0].Name {
 			t.Fatalf("wrong capacity check at offset %d: %+v, %v", delta, plan, err)
 		}
@@ -55,8 +55,15 @@ func TestOversizedSnapshotDoesNotCreateTarget(t *testing.T) {
 	n := f.joined("large")
 	first := f.publish(n.NodeID)
 	node := storedNode(f, n.NodeID)
-	snap := protocol.Snapshot{LogPolicy: protocol.LogPolicy{HTTPExtra: strings.Repeat("x", protocol.MaxResponseBytes)}}
-	err := transaction(f.core.db, func(tx *sql.Tx) error { return saveRevision(tx, &node, snap) })
+	// The reviewed payload fits exactly at revision 0. The assigned revision
+	// 10 needs one more byte, so insertion must still enforce the wire limit.
+	snap := protocol.Snapshot{LogPolicy: protocol.LogPolicy{HTTPExtra: "x"}}
+	body, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap.LogPolicy.HTTPExtra += strings.Repeat("x", protocol.MaxResponseBytes-syncBytes(len(body)))
+	err = transaction(f.core.db, func(tx *sql.Tx) error { return insertRevision(tx, &node, snap, 9) })
 	if code, _ := statusOf(err); code != 409 || storedNode(f, n.NodeID).DesiredRevision != first {
 		t.Fatalf("bad result %v", err)
 	}

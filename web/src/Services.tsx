@@ -10,7 +10,7 @@ import SiteForm from './SiteForm'
 import ServiceDetail, { type ServiceDetailTab } from './ServiceDetail'
 import { routeURL, useHashRoute } from './router'
 import { CertSheet } from './Certificates'
-import { readReportRange, reportMinutes, reportWindows } from './report-windows'
+import { readReportRange, reportWindows } from './report-windows'
 import ServiceInventory from './ServiceInventory'
 import DomainEntries, { AddDomain } from './DomainEntries'
 import DomainDetail from './DomainDetail'
@@ -44,7 +44,7 @@ export default function Services() {
   const [addingDomain, setAddingDomain] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const [certFocus, setCertFocus] = useState('')
-  const [publish, setPublish] = useState<{ title: string; nodeIds: string[]; siteId?: string }>()
+  const [publish, setPublish] = useState<{ title: string; nodeIds: string[]; siteId: string }>()
   const [newDraft, setNewDraft] = useState<Site>()
   const [receipt, setReceipt] = useState<{ site: string; revisions: Record<string, number> }>()
   const openNode = (id: string) => navigate('nodes/detail', { id, from: location.hash })
@@ -58,13 +58,11 @@ export default function Services() {
     })
   const openDomain = (site: Site, host: string, added = false) =>
     navigate('domains/detail', { site: site.id, host, range, from: location.hash, added: added ? '1' : undefined })
-  const publication = usePublication()
+  const publication = usePublication(params.get('publishCenter') !== '1')
   const publicationPlans = publication.error ? [] : publication.data || []
-  const openPublish = (nodeIds: string[], title: string, siteId?: string) => {
-    if (nodeIds.length) setPublish({ title, nodeIds, siteId })
+  const startService = (service: Site, nodeIds = sitePublication(publicationPlans, service).filter(canPublish).map((plan) => plan.nodeId)) => {
+    if (nodeIds.length) setPublish({ title: '发布 ' + service.name, nodeIds, siteId: service.id })
   }
-  const startService = (service: Site, nodeIds = sitePublication(publicationPlans, service).filter(canPublish).map((plan) => plan.nodeId)) =>
-    openPublish(nodeIds, '发布 ' + service.name, service.id)
 
   const { data, error, loading, reload } = useResource(
     async (s) => {
@@ -144,7 +142,7 @@ export default function Services() {
   const current = services.find((s) => s.id === selection)
   const refresh = () => {
     reload()
-    publication.reload()
+    publication.invalidate()
     workerState.reload()
     if (needServices) reports.reload()
     if (needHosts) hostReports.reload()
@@ -236,10 +234,10 @@ export default function Services() {
               : routeURL('security', { tab: 'policies' })}>{workerFilter ? '返回机器管理' : '返回来源页'}</a>
           </div>}
           {tab === 'domains'
-            ? <DomainEntries minutes={reportMinutes[range]} key={listKey} entries={visibleDomains} upstreams={upstreams} reports={byDomain}
+            ? <DomainEntries range={range} key={listKey} entries={visibleDomains} upstreams={upstreams} reports={byDomain}
                 certs={certById} edit={(s) => openSite(s, 'edit')} switchCert={(s) => openSite(s, 'routes', 'switch')}
                 inspect={setCertFocus} saved={refresh} loading={loading || !!tag && tags.loading} inspectNode={openNode} open={openDomain} worker={workerFilter} tags={rowTags} />
-            : <ServiceInventory minutes={reportMinutes[range]} key={listKey} services={visibleServices} nodes={nodes} reports={byService} hostReports={byDomain}
+            : <ServiceInventory range={range} key={listKey} services={visibleServices} nodes={nodes} reports={byService} hostReports={byDomain}
                 certificates={certById} upstreams={upstreams} plans={plans} select={openSite} inspect={setCertFocus} inspectNode={openNode}
                 loading={loading || !!tag && tags.loading} publication={publicationPlans} publish={startService} expanded={expanded} tags={rowTags}
                 toggle={(id) => setExpanded((current) => {
@@ -273,11 +271,9 @@ export default function Services() {
           saved={refresh}
         />
       )}
-      {publish && <PublishDialog {...publish} close={() => setPublish(undefined)} saved={(revisions) => {
-        if (publish.siteId) {
-          setReceipt({ site: publish.siteId, revisions })
-          if (page !== 'services/detail') navigate('services/detail', { id: publish.siteId, tab: 'deploy', from: location.hash })
-        }
+      {publish && <PublishDialog {...publish} publication={publication} close={() => setPublish(undefined)} saved={(revisions) => {
+        setReceipt({ site: publish.siteId, revisions })
+        if (page !== 'services/detail') navigate('services/detail', { id: publish.siteId, tab: 'deploy', from: location.hash })
         setNewDraft(undefined); refresh()
       }} />}
     </>

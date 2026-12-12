@@ -1,14 +1,14 @@
 import { JoinCommands } from './JoinCommands'
 import { useEffect, useState } from 'react'
 import { Button } from '@arco-design/web-react'
-import { fmt, ident, message, request, time, useResource } from './api'
+import { fmt, ident, request, time, useResource } from './api'
 import { Chip, Copy, Details, DiffView, ErrorBox, FormDialog, Grid, LinkButton, PageTabs, Panel, Refresh, Segments, TaskProgress } from './ui'
 import type { ConfigPreview, Join, Site } from './models'
 import type { RecoveryNode } from './node-recovery'
-import { hasUpgradePlatform, upgradeActive, WorkerUpgradeDialog } from './worker-upgrade'
+import { hasUpgradePlatform, upgradeActive } from './worker-upgrade'
 import { NodeStatus, Revisions, rev } from './node-ui'
 import { RetirementDialog, type ExitMode } from './node-dialogs'
-import { navigate, routeURL, useHashRoute } from './router'
+import { routeURL, useHashRoute } from './router'
 import Logs from './Logs'
 import { bytes } from './models'
 import { readReportRange, reportMinutes, reportWindows } from './report-windows'
@@ -25,6 +25,7 @@ export function NodeDetail({
   sites,
   close,
   saved,
+  upgrade,
   initialTab = 'overview',
   initialAction,
 }: {
@@ -32,6 +33,7 @@ export function NodeDetail({
   sites: Site[]
   close: () => void
   saved: () => void
+  upgrade: () => void
   initialTab?: NodeTab
   initialAction?: 'reapply'
 }) {
@@ -71,8 +73,7 @@ export function NodeDetail({
     [rollback, setRollback] = useState<number>()
   const [configSearch, setConfigSearch] = useState('')
   const [retire, setRetire] = useState<ExitMode>(),
-    [reapply, setReapply] = useState(initialAction === 'reapply'),
-    [upgrading, setUpgrading] = useState(false)
+    [reapply, setReapply] = useState(initialAction === 'reapply')
   const recovering = !!node.recovery && node.recovery.state !== 'complete'
   const retired = node.status === 'retired'
   const [rejoin, setRejoin] = useState(false),
@@ -93,9 +94,10 @@ export function NodeDetail({
     request<{ attempt: string; from?: string; target: string; status: string; error?: string; startedAt?: string; updatedAt: string }[]>(
       path + '/upgrades', 'GET', undefined, signal) : Promise.resolve(undefined),
   [path, tab, node.upgradeAttempt, node.upgradeStatus])
+  const showPreview = tab === 'publish' && previewMode !== 'none' && !!plan
   const config = useResource(
     (signal) =>
-      tab === 'publish' && previewMode !== 'none'
+      showPreview
         ? request<ConfigPreview>(
             '/nodes/' + ident(node.id) + '/preview',
             'GET',
@@ -103,7 +105,7 @@ export function NodeDetail({
             signal,
           )
         : Promise.resolve(null),
-    [node.id, node.appliedRevision, node.desiredRevision, tab, previewMode, plan?.token],
+    [node.id, node.appliedRevision, node.desiredRevision, showPreview, plan?.token],
   )
   const reload = () => {
     saved()
@@ -145,7 +147,7 @@ export function NodeDetail({
             <>
               <NodeStatus node={node} />
               {hasUpgradePlatform(node) && !recovering && !retired && !node.detachPending && (
-                <Button size="small" onClick={() => setUpgrading(true)}>
+                <Button size="small" onClick={upgrade}>
                   {upgradeActive(node) ? '查看程序升级' : '接入程序版本'}
                 </Button>
               )}
@@ -226,7 +228,7 @@ export function NodeDetail({
             />
             {!retired && (
               <div className="actions gap-top">
-                <a className="link-button" href={routeURL('logs', { scope: 'node:' + node.id })}>
+                <a className="link-button" href={routeURL('logs', { node: node.id, minutes: router.params.has('range') ? reportMinutes[range] : undefined })}>
                   查看机器日志
                 </a>
                 <a className="link-button" href={'#nodes?tab=migrations&source=' + ident(node.id)}>
@@ -236,13 +238,6 @@ export function NodeDetail({
             )}
           </Panel>
         </>
-      )}
-
-      {upgrading && (
-        <WorkerUpgradeDialog key={node.id} node={node} track={false} saved={reload}
-          close={() => setUpgrading(false)}
-          manage={() => { setUpgrading(false); navigate('nodes', { tab: 'releases' }) }}
-        />
       )}
 
       {tab === 'publish' && !retired && (
@@ -290,7 +285,7 @@ export function NodeDetail({
           {previewMode !== 'none' && (
             <>
               <ErrorBox error={config.error} />
-              {config.loading && !config.data ? (
+              {publication.loading || (config.loading && !config.data) ? (
                 <p className="hint gap-top">正在生成配置预览…</p>
               ) : config.data ? (
                 previewMode === 'effective' ? <>
@@ -305,13 +300,13 @@ export function NodeDetail({
           )}
         </Panel>
       )}
-      {publishOpen && <PublishDialog title={node.name + ' · 机器配置'} nodeIds={[node.id]} close={() => setPublishOpen(false)}
+      {publishOpen && <PublishDialog title={node.name + ' · 机器配置'} nodeIds={[node.id]} publication={publication} close={() => setPublishOpen(false)}
         saved={(revisions) => {
           setTarget(revisions[node.id]); setPending(true); reload()
         }} />}
 
       {tab === 'logs' && <Logs scope={{ kind: 'node', id: node.id }} />}
-      {tab === 'tasks' && <NodeTasks node={node} retry={reload} openPublish={() => open('publish')} upgrade={() => setUpgrading(true)} />}
+      {tab === 'tasks' && <NodeTasks node={node} retry={reload} openPublish={() => open('publish')} upgrade={upgrade} />}
       {tab === 'history' && <Panel title="接入程序升级历史" flush tools={<Refresh click={upgrades.reload} loading={upgrades.loading} />}>
         <ErrorBox error={upgrades.error} />
         <Grid rows={upgrades.data} rowKey={(row) => row.attempt} loading={upgrades.loading} empty="尚无升级记录" columns={[

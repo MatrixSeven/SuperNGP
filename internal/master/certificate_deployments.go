@@ -188,7 +188,11 @@ func (s *Server) syncIssuedCertificate(_ http.ResponseWriter, r *http.Request) (
 		if err != nil {
 			return err
 		}
-		if err := usableCert(c, c.Domains); err != nil {
+		l, err := leaf(c)
+		if err != nil {
+			return problem(409, "当前证书不可同步：证书与私钥无效或不匹配")
+		}
+		if err := usableLeaf(l, c.Domains); err != nil {
 			return problem(409, "当前证书不可同步：%s", err)
 		}
 		nodes, err := list[Node](tx, "node")
@@ -220,7 +224,7 @@ func (s *Server) syncIssuedCertificate(_ http.ResponseWriter, r *http.Request) (
 				}
 				for _, site := range snap.Sites {
 					if site.CertificateID == id {
-						if err := usableCert(c, site.Domains); err != nil {
+						if err := usableLeaf(l, site.Domains); err != nil {
 							return problem(409, "服务 %s：%s", site.Name, err)
 						}
 					}

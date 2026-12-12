@@ -102,7 +102,10 @@ func load[T any](db queryer, kind, id string) (T, error) {
 	return result, json.Unmarshal(body, &result)
 }
 func list[T any](db queryer, kind string) ([]T, error) {
-	rows, err := db.Query("SELECT body FROM objects WHERE kind=? ORDER BY rowid", kind)
+	return queryJSON[T](db, "SELECT body FROM objects WHERE kind=? ORDER BY rowid", kind)
+}
+func queryJSON[T any](db queryer, query string, args ...any) ([]T, error) {
+	rows, err := db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -3,7 +3,7 @@ import { IconBranch, IconDesktop, IconLink, IconStorage } from '@arco-design/web
 import { fmt, ident } from './api'
 import { domainEntries, hostReportKey } from './domains'
 import type { Cert, HostReport, NodeRow, Site, Upstream } from './models'
-import { Chip, FilterPills, MeterBar, Panel, Segments } from './ui'
+import { FilterPills, MeterBar, Panel, Segments } from './ui'
 import { rev } from './node-ui'
 import { certificateHealth, freshMetrics } from './service-health'
 import { flowRank, topologyGraph } from './topology-graph'

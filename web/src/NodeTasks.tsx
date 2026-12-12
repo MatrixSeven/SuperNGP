@@ -1,5 +1,5 @@
 import { ago, ident, request, useResource } from './api'
-import { Chip, ErrorBox, Grid, LinkButton, Panel, Refresh, TaskProgress } from './ui'
+import { Chip, ErrorBox, Grid, LinkButton, Panel, TaskProgress } from './ui'
 import { RecoveryPanel, type RecoveryNode } from './node-recovery'
 import { routeURL } from './router'
 import { upgradeActive } from './worker-upgrade'

@@ -263,47 +263,20 @@ func (s *Server) notificationDeliveries(_ http.ResponseWriter, r *http.Request) 
 	}
 	// Filter by destination and incident before limiting history so a busy
 	// channel cannot hide deliveries belonging to a different incident.
-	rows, err := s.db.Query(`SELECT body FROM deliveries WHERE (?='' OR json_extract(body,'$.channel')=?)
-		AND (?='' OR json_extract(body,'$.incidentId')=?) ORDER BY id DESC LIMIT ?`, channel, channel, incident, incident, limit)
+	items, err := queryJSON[deliveryReceipt](s.db, `
+		SELECT * FROM (
+			SELECT body FROM deliveries
+			WHERE (?1='' OR json_extract(body,'$.channel')=?1)
+			  AND (?2='' OR json_extract(body,'$.incidentId')=?2)
+			ORDER BY id DESC LIMIT ?3
+		) UNION ALL SELECT * FROM (
+			SELECT json_extract(body,'$.receipt') FROM notification_outbox
+			WHERE (?1='' OR channel=?1)
+			  AND (?2='' OR json_extract(body,'$.receipt.incidentId')=?2)
+			ORDER BY created DESC,id LIMIT ?3
+		)`, channel, incident, limit)
 	if err != nil {
 		return nil, err
-	}
-	items := []deliveryReceipt{}
-	for rows.Next() {
-		var row deliveryReceipt
-		var body []byte
-		if err := rows.Scan(&body); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		if err := json.Unmarshal(body, &row); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		items = append(items, row)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	rows.Close()
-	rows, err = s.db.Query(`SELECT body FROM notification_outbox WHERE (?='' OR channel=?)
-		AND (?='' OR json_extract(body,'$.receipt.incidentId')=?) ORDER BY created DESC,id LIMIT ?`,
-		channel, channel, incident, incident, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var body []byte
-		if err := rows.Scan(&body); err != nil {
-			return nil, err
-		}
-		var job notificationJob
-		if err := json.Unmarshal(body, &job); err != nil {
-			return nil, err
-		}
-		items = append(items, job.Receipt)
 	}
 	sort.SliceStable(items, func(i, j int) bool { return items[i].Time.After(items[j].Time) })
 	newer := make(map[string]bool)
@@ -317,7 +290,7 @@ func (s *Server) notificationDeliveries(_ http.ResponseWriter, r *http.Request) 
 	if state != "" {
 		items = slices.DeleteFunc(items, func(item deliveryReceipt) bool { return item.State != state })
 	}
-	return items[:min(len(items), 200)], rows.Err()
+	return items[:min(len(items), 200)], nil
 }
 
 func (s *Server) retryNotification(_ http.ResponseWriter, r *http.Request) (any, error) {

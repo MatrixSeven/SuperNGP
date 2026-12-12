@@ -182,7 +182,7 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
       </Panel>
     </div>
     {worker && selected && <WorkerUpgradeDialog key={worker.id} node={worker} track={selected.track}
-      close={() => setSelected(undefined)} saved={reload} manage={() => { setSelected(undefined); setUpload(true) }} />}
+      close={() => setSelected(undefined)} machines={workerState} releases={packages} manage={() => { setSelected(undefined); setUpload(true) }} />}
     {upload && <Upload close={() => setUpload(false)} saved={reload} />}
     {rollout && <BatchRollout targets={targets} preselect={!rolloutRelease} close={() => setRollout(undefined)} saved={reload} />}
     {focus && <Sheet title="版本包详情" close={() => setFocus(undefined)}>

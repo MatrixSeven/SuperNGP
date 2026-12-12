@@ -7,12 +7,11 @@ import { NodeStatus, rev } from './node-ui'
 import { DiffView, ErrorBox, FloatingBulkBar, Grid, Heading, LinkButton, Panel, Refresh, Sheet, StickyHeader, TaskProgress } from './ui'
 import { canPublish, PublicationChanges, PublicationState, publicationAction, PublishDialog, usePublication } from './Publishing'
 
-export default function PublishCenter({ nodes, publication, inspect, publish, batch, tabs }: {
+export default function PublishCenter({ nodes, publication, inspect, publish, tabs }: {
   nodes: NodeRow[]
   publication: ReturnType<typeof usePublication>
   inspect: (id: string) => void
   publish: (ids: string[], title: string) => void
-  batch: () => void
   tabs: ReactNode
 }) {
   const [selected, setSelected] = useState<string[]>([])
@@ -24,7 +23,7 @@ export default function PublishCenter({ nodes, publication, inspect, publish, ba
     <StickyHeader>
       <Heading title="配置发布">
         <Refresh click={reload} loading={loading} />
-        {publishable.length > 0 && <Button type="primary" onClick={batch}>发布全部变更（{publishable.length}）</Button>}
+        {publishable.length > 0 && <Button type="primary" onClick={() => publish(publishable.map((plan) => plan.nodeId), '发布全部机器配置')}>发布全部变更（{publishable.length}）</Button>}
       </Heading>
       {tabs}
     </StickyHeader>
@@ -126,7 +125,7 @@ export function GlobalPublishCenter({ close, updated }: { close: () => void; upd
         {expanded === plan.nodeId && <PublicationDiff node={plan.nodeId} token={plan.token} />}
       </Panel>)}
     </div>
-    {confirm && <PublishDialog title={confirm.title} nodeIds={confirm.ids} close={() => setConfirm(undefined)}
+    {confirm && <PublishDialog title={confirm.title} nodeIds={confirm.ids} publication={publication} close={() => setConfirm(undefined)}
       saved={(revisions) => { setReceipt((prev) => ({ ...prev, ...revisions })); check() }} />}
   </Sheet>
 }

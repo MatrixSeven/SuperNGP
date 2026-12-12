@@ -54,7 +54,7 @@ func (f *fixture) authenticate(userID string) {
 	f.t.Helper()
 	req := httptest.NewRequest(http.MethodPost, f.server.URL, nil)
 	out := httptest.NewRecorder()
-	if err := f.core.startSession(out, req, userID, nil); err != nil {
+	if _, err := f.core.startSession(out, req, userID, time.Now(), nil); err != nil {
 		f.t.Fatal(err)
 	}
 	f.client.Jar.SetCookies(req.URL, out.Result().Cookies())
@@ -457,6 +457,15 @@ func TestSharedWildcardRotationAndCertificateDeletion(t *testing.T) {
 		workers[node.NodeID], sites[node.NodeID] = node, site
 	}
 	f.call("DELETE", certPath, nil, 409, "", nil)
+	c.ChainPEM, c.KeyPEM = pair(t, "shared-0.example.test")
+	if err := f.core.installCertificate(&c); err == nil || !strings.Contains(err.Error(), "证书不覆盖") {
+		t.Fatalf("rotation missing other hosts: %v", err)
+	}
+	for worker, before := range revisions {
+		if storedNode(f, worker).DesiredRevision != before {
+			t.Fatal("partial certificate rotation was not rolled back")
+		}
+	}
 	c.ChainPEM, c.KeyPEM = pair(t, "*.example.test")
 	if err := f.core.installCertificate(&c); err != nil {
 		t.Fatal(err)

@@ -1,6 +1,7 @@
 package master
 
 import (
+	"crypto/x509"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -465,7 +466,7 @@ func resolveSnapshot(db queryer, node string, include func(protocol.Site) bool) 
 		return snap, e
 	}
 	ups := map[string]bool{}
-	certs := map[string]bool{}
+	certs := map[string]*x509.Certificate{}
 	policies := map[string]bool{}
 	for _, site := range sites {
 		if !site.Enabled || !include(site) {
@@ -486,20 +487,25 @@ func resolveSnapshot(db queryer, node string, include func(protocol.Site) bool) 
 			}
 		}
 		if site.HTTPSPort > 0 {
-			c, e := snapshotRef[certRecord](db, "certificate", site.CertificateID)
-			if e != nil {
-				return snap, e
-			}
-			if c.KeyPEM == "" || c.ChainPEM == "" {
-				return snap, problem(409, "服务 %s 的证书尚未签发", site.Name)
-			}
-			if e = usableCert(c, site.Domains); e != nil {
-				return snap, problem(409, "服务 %s：%s", site.Name, e)
-			}
-			if !certs[site.CertificateID] {
+			cert := certs[site.CertificateID]
+			if cert == nil {
+				c, err := snapshotRef[certRecord](db, "certificate", site.CertificateID)
+				if err != nil {
+					return snap, err
+				}
+				if c.KeyPEM == "" || c.ChainPEM == "" {
+					return snap, problem(409, "服务 %s 的证书尚未签发", site.Name)
+				}
+				cert, err = leaf(c)
+				if err != nil {
+					return snap, problem(409, "服务 %s：证书与私钥无效或不匹配", site.Name)
+				}
+				certs[site.CertificateID] = cert
 				snap.Certificates = append(snap.Certificates, protocol.Certificate{ID: c.ID, ChainPEM: c.ChainPEM, KeyPEM: c.KeyPEM})
 			}
-			certs[c.ID] = true
+			if err := usableLeaf(cert, site.Domains); err != nil {
+				return snap, problem(409, "服务 %s：%s", site.Name, err)
+			}
 		}
 	}
 	return snap, nil

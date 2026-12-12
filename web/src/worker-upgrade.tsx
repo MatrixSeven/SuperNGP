@@ -44,29 +44,28 @@ export function UpgradeImpact() {
   return <p className="note upgrade-impact">升级会切换接入进程。健康的 Nginx 会继续用当前配置处理流量。日志、指标和配置操作要等机器恢复连接。</p>
 }
 
-export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
+export function WorkerUpgradeDialog({ node: current, track, close, machines, releases, manage }: {
   node: NodeRow
   track: boolean
   close: () => void
-  saved: () => void
+  machines: ReturnType<typeof useResource<NodeRow[]>>
+  releases: ReturnType<typeof useResource<Release[]>>
   manage: () => void
 }) {
-  const [tracking, setTracking] = useState(track || upgradeActive(node))
+  const [showTask, setShowTask] = useState(track || upgradeActive(current))
+  const [attempt, setAttempt] = useState<string>()
   const [chosen, setChosen] = useState<string>()
-  const [result, setResult] = useState<NodeRow>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [settled, setSettled] = useState(false)
-  const live = useResource((signal) => tracking ? request<NodeRow>('/nodes/' + ident(node.id), 'GET', undefined, signal)
-    : Promise.resolve(undefined), [node.id, tracking, result?.upgradeAttempt], tracking && !settled ? 2000 : 0)
-  const releases = useResource((signal) => tracking
-    ? Promise.resolve(undefined)
-    : request<Release[]>('/releases', 'GET', undefined, signal), [tracking])
-  const current = (tracking && live.data) || result || node
+  const tracking = showTask || upgradeActive(current)
   const transfer = current.upgradeTransfer
+  const { reload: refresh } = machines
+  // Refresh the parent list sooner while this task is in progress.
   useEffect(() => {
-    if (tracking && live.data) setSettled(!upgradeActive(live.data))
-  }, [tracking, live.data])
+    if (!upgradeActive(current)) return
+    const timer = window.setTimeout(refresh, 2000)
+    return () => window.clearTimeout(timer)
+  }, [current, refresh])
   const options = (releases.data || []).filter((release) => matchesWorker(release, current) &&
     normalizeVersion(release.version) !== normalizeVersion(current.version))
     .sort((a, b) => compareVersion(b.version, a.version) ?? 0)
@@ -74,39 +73,30 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
   const release = chosen !== undefined ? options.find((option) => option.id === chosen) : recommended
   const direction = release ? compareVersion(release.version, current.version) : undefined
   const disabled = !release || busy || upgradeActive(current) || !hasUpgradePlatform(current)
-  async function chooseAgain() {
-    if (busy) return
-    setBusy(true)
+  function chooseAgain() {
     setError('')
-    try {
-      const latest = await request<NodeRow>('/nodes/' + ident(node.id))
-      setResult(latest)
-      if (upgradeActive(latest) || !hasUpgradePlatform(latest)) {
-        live.reload()
-        return
-      }
-      setChosen(latest.upgradeStatus === 'failed' ? latest.releaseId : undefined)
-      setTracking(false)
-    } catch (err) { setError(message(err)) }
-    finally { setBusy(false) }
+    setChosen(current.upgradeStatus === 'failed' ? current.releaseId : undefined)
+    setShowTask(false)
+    refresh()
   }
   async function submit() {
     if (disabled || !release) return
     setBusy(true)
     setError('')
     try {
-      setResult(await scheduleUpgrade(current, release))
-      setSettled(false)
-      saved()
-      setTracking(true)
+      const task = await scheduleUpgrade(current, release)
+      machines.setData(rows => rows?.map(row => row.id === task.id ? { ...task, metrics: row.metrics } : row))
+      setAttempt(task.upgradeAttempt)
+      setShowTask(true)
+      refresh()
       Message.success('任务已下发，等待机器回报')
     } catch (err) { setError(message(err)) }
     finally { setBusy(false) }
   }
-  return <Sheet title={'接入程序版本 · ' + node.name} close={close}>
+  return <Sheet title={'接入程序版本 · ' + current.name} close={close}>
   {tracking ? (
       <>
-        <Panel title="任务状态" tools={<><UpgradeStatus node={current} /><Refresh click={() => { live.reload(); saved() }} /></>}>
+        <Panel title="任务状态" tools={<><UpgradeStatus node={current} /><Refresh click={refresh} /></>}>
           <Details items={[
             ['最近运行版本', current.version || '尚未上报'],
             ['任务目标版本', current.expectedVersion || '—'],
@@ -119,9 +109,9 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
             ['Nginx', current.nginxVersion || '尚未上报'],
             ['最近心跳', time(current.lastSeen)],
           ]} />
-          {result && current.upgradeAttempt !== result.upgradeAttempt &&
+          {attempt && current.upgradeAttempt !== attempt &&
             <p className="note">机器任务已变更，当前显示最新任务。</p>}
-          <ErrorBox error={error || live.error || current.upgradeError} />
+          <ErrorBox error={error || machines.error || current.upgradeError} />
           {upgradeActive(current) && (
             <p className="hint">{current.status === 'offline'
               ? '任务已保存，机器重连后会继续。不必重复下发。'
@@ -137,7 +127,7 @@ export function WorkerUpgradeDialog({ node, track, close, saved, manage }: {
       </>
   ) : (
     <Panel>
-      <ErrorBox error={error} />
+      <ErrorBox error={error || machines.error} />
       <div className="upgrade-version-pair">
         <div>
           <small>当前版本</small>

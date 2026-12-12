@@ -100,12 +100,13 @@ export function useResource<T>(
   const [updatedAt, setUpdatedAt] = useState<number>()
   const [version, setVersion] = useState(0)
   const reload = useCallback(() => setVersion((v) => v + 1), [])
-  useEffect(() => {
+  const reset = () => {
     setData(undefined)
     setError('')
     setLoading(true)
     setUpdatedAt(undefined)
-  }, dependencies)
+  }
+  useEffect(reset, dependencies)
   useEffect(() => {
     const controller = new AbortController()
     let busy = false
@@ -141,7 +142,9 @@ export function useResource<T>(
       window.clearInterval(timer)
     }
   }, [...dependencies, interval, version])
-  return { data, error, loading, refreshing: !loading && refreshing, updatedAt, reload }
+  return { data, setData, error, loading, refreshing: !loading && refreshing, updatedAt, reload,
+    invalidate() { reset(); reload() },
+  }
 }
 
 export const message = (e: unknown) => (e instanceof Error ? e.message : String(e))

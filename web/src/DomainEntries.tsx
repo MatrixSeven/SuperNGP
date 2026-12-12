@@ -7,6 +7,7 @@ import { domainEnabled, domainURL, type domainEntries } from './domains'
 import { DomainActions, ErrorBox, Field, FormDialog, Grid, RowMenu, Segments } from './ui'
 import { routeURL } from './router'
 import { useDeploymentSummaries, type DeploymentSummary } from './ServiceDeployments'
+import type { ReportRange } from './report-windows'
 import { EntryCertificate, EntryMachines, EntryProtocol, EntryRoute, EntryTraffic, entryLogURL, entryServiceName } from './EntryListCells'
 import { TagChips, type RowTags } from './Tags'
 
@@ -14,7 +15,7 @@ const pageSize = 20
 
 type DomainEntry = ReturnType<typeof domainEntries>[number]
 
-export default function DomainEntries({ minutes, entries, upstreams, reports, certs, edit, switchCert, inspect, inspectNode, saved, open, loading, worker, tags }: {
+export default function DomainEntries({ range, entries, upstreams, reports, certs, edit, switchCert, inspect, inspectNode, saved, open, loading, worker, tags }: {
   entries: DomainEntry[]
   upstreams: Upstream[]
   reports: Map<string, HostReport>
@@ -26,7 +27,7 @@ export default function DomainEntries({ minutes, entries, upstreams, reports, ce
   loading: boolean
   inspect: (id: string) => void
   saved: () => void
-  minutes: number
+  range: ReportRange
   worker: string
   tags: RowTags
 }) {
@@ -49,11 +50,11 @@ export default function DomainEntries({ minutes, entries, upstreams, reports, ce
         return <div className="entry-list-stack">
           <div className="entry-list-primary mono" title={domain}>
             <DomainActions domain={domain} href={domainURL(site, domain)}
-              detailHref={routeURL('domains/detail', { site: site.id, host: domain, from: location.hash })} />
+              detailHref={routeURL('domains/detail', { site: site.id, host: domain, range, from: location.hash })} />
           </div>
           {same && site.domains.length === 1 ? <span className="entry-list-secondary">独立服务</span>
             : <a className="entry-list-secondary" title={site.name}
-              href={routeURL('services/detail', { id: site.id, from: location.hash })}>
+              href={routeURL('services/detail', { id: site.id, range, from: location.hash })}>
               {same ? site.domains.length + ' 个域名' : serviceName}
             </a>}
           <TagChips rows={tags} target={site} />
@@ -72,15 +73,15 @@ export default function DomainEntries({ minutes, entries, upstreams, reports, ce
             <EntryRoute site={site} groups={upstreams} node={worker} compact />
           </div>
           {machines.length ? <a className="link-button"
-            href={routeURL('domains/detail', { site: site.id, host: domain, from: location.hash })}>
+            href={routeURL('domains/detail', { site: site.id, host: domain, range, from: location.hash })}>
             {machines.some((row) => !row.draftMatchesApplied) ? '有差异 · ' : ''}逐机查看生效目标
           </a> : <small className="hint">未获取生效目标</small>}
         </div>
       } },
       { title: '流量 / 错误', width: '13%', cell: ({ id, site, domain }) => <EntryTraffic report={reports.get(id)}
-        errorsURL={entryLogURL(minutes, site, domain, worker, true)} /> },
+        errorsURL={entryLogURL(range, site, domain, worker, true)} /> },
       { title: '操作', width: 110, cell: (row) => <div className="row-actions entry-list-actions">
-        <a className="link-button" href={entryLogURL(minutes, row.site, row.domain, worker)}>日志</a>
+        <a className="link-button" href={entryLogURL(range, row.site, row.domain, worker)}>日志</a>
         <RowMenu items={[
           { label: '设置服务标签', run: () => tags.catalog.setTarget(row.site) },
           { label: '编辑所属服务', run: () => edit(row.site) },

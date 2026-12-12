@@ -224,7 +224,7 @@ export default function Overview() {
                   <span className="num-cell">
                     {fmt(r.errors4xx)} /{' '}
                     {r.errors5xx > 0 ? <a className="link-button danger-text"
-                      href={routeURL('logs', { [group === 'service' ? 'service' : 'node']: r.id, preset: '5xx', minutes: reportMinutes[range] })}>
+                      href={routeURL('logs', { [group]: r.id, status: '5xx', minutes: reportMinutes[range] })}>
                       {fmt(r.errors5xx)}
                     </a> : fmt(r.errors5xx)}
                   </span>

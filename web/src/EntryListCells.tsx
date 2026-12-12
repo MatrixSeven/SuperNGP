@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { fmt } from './api'
 import type { Cert, HostReport, Site, Upstream } from './models'
 import { routeURL } from './router'
+import { reportMinutes, type ReportRange } from './report-windows'
 import { certificateDates, certificateHealth, routeFlags } from './service-health'
 import { RowMenu } from './ui'
 
@@ -19,8 +20,8 @@ export function trafficSeverity(report?: Traffic) {
   return report.errors4xx ? 'warn' : 'neutral'
 }
 
-export function entryLogURL(minutes: number, site: Site, domain?: string, node?: string, fiveXX = false) {
-  return routeURL('logs', { minutes, service: site.id, host: domain, node, status: fiveXX ? '5xx' : undefined })
+export function entryLogURL(range: ReportRange, site: Site, domain?: string, node?: string, fiveXX = false) {
+  return routeURL('logs', { minutes: reportMinutes[range], service: site.id, host: domain, node, status: fiveXX ? '5xx' : undefined })
 }
 
 export function EntryTraffic({ report, errorsURL }: { report?: Traffic; errorsURL: string }) {

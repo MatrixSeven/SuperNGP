@@ -2,7 +2,6 @@ package master
 
 import (
 	"database/sql"
-	"errors"
 	"net/http"
 	"time"
 )
@@ -123,12 +122,4 @@ func (s *Server) protectLastLogin(tx *sql.Tx, target consoleUser) error {
 		}
 	}
 	return problem(409, "请保留至少一名可重新登录的成员，先为其他成员配置有效登录方式")
-}
-
-func checkMemberLogin(tx *sql.Tx, userID string, started time.Time) error {
-	user, err := load[consoleUser](tx, consoleUserKind, userID)
-	if errors.Is(err, sql.ErrNoRows) || user.Disabled || (user.LastDisabled != nil && !started.After(*user.LastDisabled)) {
-		return problem(401, "帐号已停用或登录已失效")
-	}
-	return err
 }

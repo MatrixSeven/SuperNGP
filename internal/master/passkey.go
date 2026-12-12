@@ -336,8 +336,7 @@ func (s *Server) passkeyLoginFinish(w http.ResponseWriter, r *http.Request) (any
 	if err != nil || (credential.Authenticator.CloneWarning && !credential.Flags.BackupEligible) {
 		return nil, problem(401, "通行密钥验证失败，请重试或使用其他登录方式")
 	}
-	var username string
-	err = s.startSessionAt(w, r, previous.owner(), flow.started, func(tx *sql.Tx) error {
+	username, err := s.startSession(w, r, previous.owner(), flow.started, func(tx *sql.Tx) error {
 		current, err := load[passkeyRecord](tx, passkeyKind, previous.ID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return problem(401, "通行密钥已移除")
@@ -345,14 +344,9 @@ func (s *Server) passkeyLoginFinish(w http.ResponseWriter, r *http.Request) (any
 		if err != nil {
 			return err
 		}
-		if current.Credential.Authenticator.SignCount > credential.Authenticator.SignCount {
+		if current.owner() != previous.owner() || current.Credential.Authenticator.SignCount > credential.Authenticator.SignCount {
 			return problem(409, "通行密钥状态已更新，请重新登录")
 		}
-		user, err := load[consoleUser](tx, consoleUserKind, current.owner())
-		if err != nil {
-			return err
-		}
-		username = user.Name
 		now := time.Now().UTC()
 		current.Credential, current.LastUsedAt = *credential, &now
 		return put(tx, passkeyKind, current.ID, current)

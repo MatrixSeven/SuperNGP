@@ -319,21 +319,23 @@ func (s *Server) clearLoginAttempts(key string) {
 	s.loginMu.Unlock()
 }
 
-func (s *Server) startSession(w http.ResponseWriter, r *http.Request, userID string, verify func(*sql.Tx) error) error {
-	return s.startSessionAt(w, r, userID, time.Now(), verify)
-}
-
-func (s *Server) startSessionAt(w http.ResponseWriter, r *http.Request, userID string, started time.Time, verify func(*sql.Tx) error) error {
+func (s *Server) startSession(w http.ResponseWriter, r *http.Request, userID string, started time.Time, verify func(*sql.Tx) error) (string, error) {
 	if userID == "" {
-		return problem(401, "请先登录")
+		return "", problem(401, "请先登录")
 	}
 	now := time.Now()
 	token := secret(32)
 	exp := now.Add(12 * time.Hour)
+	var username string
 	if err := transaction(s.db, func(tx *sql.Tx) error {
-		if err := checkMemberLogin(tx, userID, started); err != nil {
+		user, err := load[consoleUser](tx, consoleUserKind, userID)
+		if errors.Is(err, sql.ErrNoRows) || user.Disabled || (user.LastDisabled != nil && !started.After(*user.LastDisabled)) {
+			return problem(401, "帐号已停用或登录已失效")
+		}
+		if err != nil {
 			return err
 		}
+		username = user.Name
 		if verify != nil {
 			if err := verify(tx); err != nil {
 				return err
@@ -342,13 +344,13 @@ func (s *Server) startSessionAt(w http.ResponseWriter, r *http.Request, userID s
 		if _, err := tx.Exec("DELETE FROM sessions WHERE expires<=?", now.Unix()); err != nil {
 			return err
 		}
-		_, err := tx.Exec("INSERT INTO sessions(hash,expires,user_id) VALUES(?,?,?)", hash(token), exp.Unix(), userID)
+		_, err = tx.Exec("INSERT INTO sessions(hash,expires,user_id) VALUES(?,?,?)", hash(token), exp.Unix(), userID)
 		return err
 	}); err != nil {
-		return err
+		return "", err
 	}
 	http.SetCookie(w, &http.Cookie{Name: "ngp_session", Value: token, Path: "/", HttpOnly: true, Secure: strings.HasPrefix(s.baseURL(r), "https://"), SameSite: http.SameSiteStrictMode, Expires: exp})
-	return nil
+	return username, nil
 }
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) (any, error) {
 	c, _ := r.Cookie("ngp_session")

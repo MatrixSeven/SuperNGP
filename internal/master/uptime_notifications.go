@@ -2,7 +2,6 @@ package master
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 )
 
@@ -39,29 +38,13 @@ func obsoleteUptimeNotice(tx *sql.Tx, event alertEvent) (string, error) {
 }
 
 func cancelUptimeNotices(tx *sql.Tx, monitor, incident, reason string) error {
-	rows, err := tx.Query(`SELECT body FROM notification_outbox WHERE json_extract(body,'$.event.resource')='monitor'
+	pending, err := queryJSON[notificationJob](tx, `SELECT body FROM notification_outbox WHERE json_extract(body,'$.event.resource')='monitor'
  AND json_extract(body,'$.event.resourceId')=? AND (?='' OR json_extract(body,'$.event.incidentId')=?)`, monitor, incident, incident)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	var pending []deliveryReceipt
-	for rows.Next() {
-		var body []byte
-		if err := rows.Scan(&body); err != nil {
-			return err
-		}
-		var job notificationJob
-		if err := json.Unmarshal(body, &job); err != nil {
-			return err
-		}
-		pending = append(pending, job.Receipt)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	rows.Close()
-	for _, r := range pending {
+	for _, job := range pending {
+		r := job.Receipt
 		if r.State == "sending" {
 			if _, err := tx.Exec(`UPDATE notification_outbox SET body=json_set(body,'$.cancelReason',?) WHERE id=?`, reason, r.ID); err != nil {
 				return err
