@@ -677,6 +677,13 @@ select:not([multiple], [size]), .field select:not([multiple], [size]), .toolbar 
   outline: none; border-color: var(--brand); box-shadow: var(--control-focus);
 }
 .arco-input-inner-wrapper input.arco-input:focus, .arco-select-view input:focus { box-shadow: none; }
+.field .autoban-machines .arco-select-view input {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
 :is(input, select, textarea):disabled { opacity: .68; cursor: not-allowed; }
 .arco-modal-mask, .arco-drawer-mask { backdrop-filter: blur(2px); }
 .arco-modal { border-radius: 12px; }

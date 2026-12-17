@@ -249,3 +249,90 @@ func TestAutoBanReleaseWindowAndBatchLimit(t *testing.T) {
 		t.Fatalf("unexpected event results: %+v %v", events, err)
 	}
 }
+
+func TestAutoBanMachineScopes(t *testing.T) {
+	f := newFixture(t)
+	f.core.opts.PublicURL = "https://control.test"
+	a, b := f.joined("a"), f.joined("b")
+	site := f.site(a.NodeID, "one", 8080)
+	f.site(b.NodeID, "two", 8080)
+	revA, revB := f.publish(a.NodeID), f.publish(b.NodeID)
+	const path = "/api/blacklist/auto"
+	rule := protocol.AutoBanRule{Scope: "nodes", Path: "/", Codes: []int{401}, Threshold: 3, Window: 60, Minutes: 5}
+	save := func(code int) {
+		t.Helper()
+		f.call("PUT", path, protocol.AutoBanPolicy{Mode: "block", Rules: []protocol.AutoBanRule{rule}}, code, "", nil)
+	}
+	save(400) // Empty machine selection must not turn into global scope.
+	rule.NodeIDs = []string{a.NodeID}
+	rule.Scope = "global"
+	save(400)
+	rule.Scope, rule.Domain = "nodes", "one.test"
+	save(400)
+	rule.Domain = ""
+	save(200)
+	caps := []string{protocol.AutoBanCapability, protocol.IPBlacklistCapability}
+	sync := func(node protocol.JoinResponse, rev int64, hit *protocol.AutoBanHit) *protocol.AutoBanPolicy {
+		t.Helper()
+		in := protocol.SyncRequest{NodeID: node.NodeID, Capabilities: caps, AppliedRevision: rev, AttemptedRevision: rev, ConfirmOnline: true}
+		if hit != nil {
+			hit.Revision = rev
+			in.Metrics = &protocol.Metrics{Time: time.Now(), AutoBanHits: []protocol.AutoBanHit{*hit}}
+		}
+		var out protocol.SyncResponse
+		f.call("POST", protocol.SyncPath, in, 200, node.Token, &out)
+		return out.AutoBan
+	}
+	if sync(a, revA, nil) != nil {
+		t.Fatal("legacy worker received machine-wide rules")
+	}
+	caps = append(caps, protocol.AutoBanScopeCapability)
+	p := sync(a, revA, nil)
+	if p == nil || len(p.Rules) != 1 || !slices.Contains(p.ExemptHosts, "control.test") || sync(b, revB, nil) != nil {
+		t.Fatalf("unexpected machine policy %+v", p)
+	}
+	if proxy, ok := p.SiteProxies[site.ID]; !ok || proxy {
+		t.Fatal("missing direct site")
+	}
+	extra := f.site(a.NodeID, "later", 8081)
+	revA = f.publish(a.NodeID)
+	p = sync(a, revA, nil)
+	if _, ok := p.SiteProxies[extra.ID]; !ok {
+		t.Fatal("newly published site not automatically included")
+	}
+	hit := protocol.AutoBanHit{RuleID: p.Rules[0].ID, Client: "198.51.100.7", Started: p.Since, At: p.Since}
+	sync(b, revB, &hit)
+	sync(a, revA, &hit)
+	flush := func() {
+		t.Helper()
+		if err := f.core.expireBlacklist(time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	flush()
+	first := storedNode(f, a.NodeID).DesiredRevision
+	snap, err := revision(f.core.db, a.NodeID, first)
+	if err != nil || len(snap.BlockedSources) != 1 || snap.BlockedSources[0].Domain != "" || storedNode(f, b.NodeID).DesiredRevision != revB {
+		t.Fatalf("machine ban not isolated: %v, %v", snap.BlockedSources, err)
+	}
+
+	// Global selects all machines, but the same IP on B has its own ban and expiry.
+	rule.Scope, rule.NodeIDs = "global", nil
+	save(200)
+	p = sync(b, revB, nil)
+	if p == nil || sync(a, first, nil) == nil {
+		t.Fatal("global policy not distributed")
+	}
+	hit.RuleID, hit.Started, hit.At = p.Rules[0].ID, p.Since, p.Since
+	sync(b, revB, &hit)
+	flush()
+	second := storedNode(f, b.NodeID).DesiredRevision
+	other, err := revision(f.core.db, b.NodeID, second)
+	if err != nil || len(other.BlockedSources) != 1 || other.BlockedSources[0].ID == snap.BlockedSources[0].ID || storedNode(f, a.NodeID).DesiredRevision != first {
+		t.Fatalf("global policy shared a ban between machines: %v, %v", other.BlockedSources, err)
+	}
+	f.call("POST", path+"/"+snap.BlockedSources[0].ID+"/release", nil, 200, "", nil)
+	if storedNode(f, a.NodeID).DesiredRevision == first || storedNode(f, b.NodeID).DesiredRevision != second {
+		t.Fatal("early release must only change machine A")
+	}
+}

@@ -49,7 +49,7 @@ func (s *sampler) autoBanCounter(r *Runtime, m *protocol.Metrics) *autoBanCounte
 }
 
 func (c *autoBanCounter) observe(site, host string, code int, raw []byte) {
-	if len(c.metrics.AutoBanHits) >= protocol.MaxAutoBanHits {
+	if len(c.metrics.AutoBanHits) >= protocol.MaxAutoBanHits || slices.Contains(c.policy.ExemptHosts, host) {
 		return
 	}
 	var event struct {
@@ -58,8 +58,19 @@ func (c *autoBanCounter) observe(site, host string, code int, raw []byte) {
 		Revision                       int64
 	}
 	var ip netip.Addr
+	var restored bool
 	for _, rule := range c.policy.Rules {
-		if rule.SiteID != site || rule.Domain != host || !slices.Contains(rule.Codes, code) {
+		if !slices.Contains(rule.Codes, code) {
+			continue
+		}
+		proxy := rule.Source == "proxy"
+		if rule.Scope == "nodes" || rule.Scope == "global" {
+			var known bool
+			proxy, known = c.policy.SiteProxies[site]
+			if !known {
+				continue
+			}
+		} else if rule.SiteID != site || rule.Domain != host {
 			continue
 		}
 		if !ip.IsValid() {
@@ -72,12 +83,13 @@ func (c *autoBanCounter) observe(site, host string, code int, raw []byte) {
 			}
 			ip, _ = netip.ParseAddr(event.Client)
 			ip = ip.Unmap()
-			if !c.eligible(ip) {
+			peer, err := netip.ParseAddr(event.Peer)
+			if err != nil || !c.eligible(ip) {
 				return
 			}
+			restored = peer.Unmap() != ip
 		}
-		peer, err := netip.ParseAddr(event.Peer)
-		if err != nil || (peer.Unmap() != ip) != (rule.Source == "proxy") || !strings.HasPrefix(event.Path, rule.Path) {
+		if restored != proxy || !strings.HasPrefix(event.Path, rule.Path) {
 			continue
 		}
 		key := autoBanKey{rule.ID, ip}
@@ -98,7 +110,9 @@ func (c *autoBanCounter) observe(site, host string, code int, raw []byte) {
 			c.metrics.AutoBanHits = append(c.metrics.AutoBanHits, protocol.AutoBanHit{
 				RuleID: rule.ID, Client: ip.String(), Started: w.started, At: at, Revision: c.revision,
 			})
-			return
+			if len(c.metrics.AutoBanHits) >= protocol.MaxAutoBanHits {
+				return
+			}
 		}
 	}
 }

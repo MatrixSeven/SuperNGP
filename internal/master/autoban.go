@@ -60,6 +60,7 @@ func (s *Server) saveAutoBan(_ http.ResponseWriter, r *http.Request) (any, error
 	if err := read(r, &cfg.AutoBanPolicy); err != nil {
 		return nil, err
 	}
+	cfg.SiteProxies, cfg.ExemptHosts = nil, nil
 	if cfg.Mode != "off" && cfg.Mode != "observe" && cfg.Mode != "block" {
 		return nil, problem(400, "请选择关闭、仅观察或自动封禁")
 	}
@@ -94,11 +95,8 @@ func (s *Server) saveAutoBan(_ http.ResponseWriter, r *http.Request) (any, error
 			rule.ID = id()
 			rule.Domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rule.Domain), "."))
 			rule.Path = strings.TrimSpace(rule.Path)
-			if !domainOK(rule.Domain, false) || slices.Contains(cfg.Protected, rule.Domain) {
-				return problem(400, "第 %d 条须指定控制台以外的具体域名", i+1)
-			}
-			if !strings.HasPrefix(rule.Path, "/") || rule.Path == "/" || len(rule.Path) > 160 || strings.ContainsAny(rule.Path, "?# \r\n\t") || strings.HasPrefix(rule.Path, "/.well-known/acme-challenge") {
-				return problem(400, "第 %d 条须填写具体路径前缀，不能包含查询参数或证书验证路径", i+1)
+			if !strings.HasPrefix(rule.Path, "/") || len(rule.Path) > 160 || strings.ContainsAny(rule.Path, "?# \r\n\t") || strings.HasPrefix(rule.Path, "/.well-known/acme-challenge") {
+				return problem(400, "第 %d 条路径须以 / 开头，不能包含查询参数或证书验证路径", i+1)
 			}
 			slices.Sort(rule.Codes)
 			rule.Codes = slices.Compact(rule.Codes)
@@ -107,6 +105,28 @@ func (s *Server) saveAutoBan(_ http.ResponseWriter, r *http.Request) (any, error
 			}
 			if rule.Window < 30 || rule.Window > 3600 || rule.Threshold < 3 || rule.Threshold > 100000 || rule.Minutes < 1 || rule.Minutes > 10080 {
 				return problem(400, "第 %d 条需设置 30–3600 秒内 3–100000 次，封禁 1–10080 分钟", i+1)
+			}
+			switch rule.Scope {
+			case "nodes", "global":
+				if rule.SiteID != "" || rule.Domain != "" || rule.Source != "" || (rule.Scope == "nodes") != (len(rule.NodeIDs) > 0) {
+					return problem(400, "第 %d 条作用范围不匹配。指定机器时须选择至少一台机器，不能同时指定域名", i+1)
+				}
+				target := blacklistRule{NodeIDs: rule.NodeIDs}
+				if err := validateBlacklistScope(tx, &target, nil); err != nil {
+					return err
+				}
+				rule.NodeIDs = target.NodeIDs
+				continue
+			case "", "domain":
+				rule.Scope = "domain"
+				if len(rule.NodeIDs) != 0 || !domainOK(rule.Domain, false) || slices.Contains(cfg.Protected, rule.Domain) {
+					return problem(400, "第 %d 条须指定控制台以外的具体域名，不能同时选择机器", i+1)
+				}
+				if rule.Path == "/" {
+					return problem(400, "第 %d 条域名规则须填写具体路径前缀", i+1)
+				}
+			default:
+				return problem(400, "第 %d 条作用范围无效", i+1)
 			}
 			site, err := load[protocol.Site](tx, "site", rule.SiteID)
 			if errors.Is(err, sql.ErrNoRows) || err == nil && !worker.BlacklistCovers(site.Domains, rule.Domain) {
@@ -158,9 +178,25 @@ func workerAutoBan(db queryer, node Node, known string) (*protocol.AutoBanPolicy
 	}
 	p := cfg.AutoBanPolicy
 	p.Rules = nil
+	if slices.Contains(node.Capabilities, protocol.AutoBanScopeCapability) {
+		for _, rule := range cfg.Rules {
+			if rule.Scope == "global" || rule.Scope == "nodes" && slices.Contains(rule.NodeIDs, node.ID) {
+				rule.NodeIDs = nil // Only the Master needs the target list.
+				p.Rules = append(p.Rules, rule)
+			}
+		}
+	}
+	wide := len(p.Rules) > 0
+	if wide {
+		p.SiteProxies = make(map[string]bool, len(snap.Sites))
+		p.ExemptHosts = slices.Concat(cfg.Protected, snap.BlacklistExemptHosts)
+	}
 	for _, site := range snap.Sites {
 		if !site.Enabled {
 			continue
+		}
+		if wide {
+			p.SiteProxies[site.ID] = autoBanSource(site, "proxy")
 		}
 		before := len(p.Rules)
 		for _, rule := range cfg.Rules {
@@ -170,7 +206,7 @@ func workerAutoBan(db queryer, node Node, known string) (*protocol.AutoBanPolicy
 				p.Rules = append(p.Rules, rule)
 			}
 		}
-		if len(p.Rules) > before && site.IPAccess != nil {
+		if (wide || len(p.Rules) > before) && site.IPAccess != nil {
 			for _, value := range site.IPAccess.TrustedProxies {
 				entry, err := worker.NormalizeAccessEntry(protocol.AccessEntry{CIDR: value})
 				if err != nil {
@@ -182,6 +218,11 @@ func workerAutoBan(db queryer, node Node, known string) (*protocol.AutoBanPolicy
 	}
 	if len(p.Rules) == 0 {
 		return nil, tag, nil
+	}
+	if wide {
+		// Many sites on one machine can share the same CDN ranges.
+		slices.Sort(p.Exempt)
+		p.Exempt = slices.Compact(p.Exempt)
 	}
 	return &p, tag, nil
 }
@@ -256,11 +297,16 @@ func (s *Server) newAutoBans(tx *sql.Tx, rules []blacklistRule, now time.Time) (
 	if err != nil || !slices.ContainsFunc(events, func(event autoBanEvent) bool { return event.State == "pending" }) {
 		return retry, cfg.Protected, err
 	}
-	type scope struct{ site, domain, cidr string }
+	type scope struct{ site, domain, cidr, node string }
 	seen := make(map[scope]bool)
 	active := 0
 	for _, rule := range rules {
-		seen[scope{rule.SiteID, rule.Domain, rule.CIDR}] = true
+		if len(rule.NodeIDs) == 0 {
+			seen[scope{rule.SiteID, rule.Domain, rule.CIDR, ""}] = true
+		}
+		for _, node := range rule.NodeIDs {
+			seen[scope{cidr: rule.CIDR, node: node}] = true
+		}
 		if rule.Automatic {
 			active++
 		}
@@ -273,7 +319,10 @@ func (s *Server) newAutoBans(tx *sql.Tx, rules []blacklistRule, now time.Time) (
 	cutoff := make(map[scope]int64)
 	for _, rule := range released {
 		at, _ := time.Parse(time.RFC3339Nano, rule.UpdatedAt)
-		key := scope{rule.SiteID, rule.Domain, rule.CIDR}
+		key := scope{site: rule.SiteID, domain: rule.Domain, cidr: rule.CIDR}
+		if len(rule.NodeIDs) == 1 {
+			key.node = rule.NodeIDs[0]
+		}
 		cutoff[key] = max(cutoff[key], at.Unix())
 	}
 	var added []blacklistRule
@@ -293,7 +342,13 @@ func (s *Server) newAutoBans(tx *sql.Tx, rules []blacklistRule, now time.Time) (
 		if err != nil || !eligible(ip) {
 			continue
 		}
-		key := scope{p.SiteID, p.Domain, netip.PrefixFrom(ip, ip.BitLen()).String()}
+		key := scope{site: p.SiteID, domain: p.Domain, cidr: netip.PrefixFrom(ip, ip.BitLen()).String()}
+		if p.Scope == "nodes" || p.Scope == "global" {
+			if ev.NodeID == "" || seen[scope{cidr: key.cidr}] {
+				continue
+			}
+			key.node = ev.NodeID
+		}
 		if seen[key] || ev.Started <= cutoff[key] {
 			continue
 		}
@@ -306,6 +361,9 @@ func (s *Server) newAutoBans(tx *sql.Tx, rules []blacklistRule, now time.Time) (
 			BlockedSource: protocol.BlockedSource{ID: id(), CIDR: key.cidr, SiteID: key.site, Domain: key.domain},
 			Automatic:     true, UpdatedAt: now.UTC().Format(time.RFC3339Nano), ExpiresAt: &until,
 			Note: fmt.Sprintf("自动封禁 · %s %v · %d 秒内 %d 次 · %d 分钟", p.Path, p.Codes, p.Window, p.Threshold, p.Minutes),
+		}
+		if key.node != "" {
+			rule.NodeIDs = []string{key.node}
 		}
 		if err := put(tx, blacklistKind, rule.ID, rule); err != nil {
 			return nil, nil, err

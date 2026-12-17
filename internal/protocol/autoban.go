@@ -6,6 +6,7 @@ import (
 )
 
 const AutoBanCapability = "auto-ban"
+const AutoBanScopeCapability = "auto-ban-scope"
 const MaxAutoBanHits = 64
 
 // AutoBanPolicy is sent with the heartbeat. Collecting failures doesn't require
@@ -15,18 +16,23 @@ type AutoBanPolicy struct {
 	Since  int64         `json:"since"`
 	Exempt []string      `json:"exempt"`
 	Rules  []AutoBanRule `json:"rules"`
+	// Derived from the installed snapshot for machine-wide rules only.
+	SiteProxies map[string]bool `json:"siteProxies,omitempty"`
+	ExemptHosts []string        `json:"exemptHosts,omitempty"`
 }
 
 type AutoBanRule struct {
-	ID        string `json:"id"`
-	SiteID    string `json:"siteId"`
-	Domain    string `json:"domain"`
-	Source    string `json:"source"`
-	Path      string `json:"path"`
-	Codes     []int  `json:"codes"`
-	Window    int64  `json:"window"`
-	Threshold int    `json:"threshold"`
-	Minutes   int    `json:"minutes"`
+	ID        string   `json:"id"`
+	Scope     string   `json:"scope,omitempty"`
+	NodeIDs   []string `json:"nodeIds,omitempty"`
+	SiteID    string   `json:"siteId"`
+	Domain    string   `json:"domain"`
+	Source    string   `json:"source"`
+	Path      string   `json:"path"`
+	Codes     []int    `json:"codes"`
+	Window    int64    `json:"window"`
+	Threshold int      `json:"threshold"`
+	Minutes   int      `json:"minutes"`
 }
 
 // Only completed windows travel to Master. Timestamps are access-log seconds.

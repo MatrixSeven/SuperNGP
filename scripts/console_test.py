@@ -140,30 +140,62 @@ class Console(unittest.TestCase):
     def button(self, name):
         return self.page.get_by_role("button", name=name, exact=True)
 
-    def test_auto_ban_observation_and_release(self):
-        self.node["capabilities"] = ["auto-ban", "ip-blacklist"]
+    def open_auto_ban(self):
+        self.node["capabilities"] = ["auto-ban", "auto-ban-scope", "ip-blacklist"]
         settings = dict(policy=dict(mode="off", rules=[], exempt=[]), events=[])
-        blocked = dict(id="auto1", automatic=True, domain="demo.test", siteId="s", cidr="203.0.113.4/32")
-        released = []
 
         def policy(route):
             if route.request.method == "PUT":
                 settings["policy"] = route.request.post_data_json
+                return route.fulfill(json=settings["policy"])
             route.fulfill(json=settings)
+
+        self.page.route("**/api/blacklist/auto", policy)
+        self.open("security?tab=blacklist")
+        self.page.get_by_role("tab", name="自动封禁", exact=True).click()
+        self.button("自动封禁设置").click()
+        self.button("添加触发规则").click()
+        return settings
+
+    def test_auto_ban_machine_and_global_scopes(self):
+        self.page.route("**/api/nodes?view=summary", lambda route: route.fulfill(json=[
+            self.node, dict(self.node, id="b", name="Backup"), dict(self.node, id="c", name="Cache")]))
+        settings = self.open_auto_ban()
+        scope = self.page.get_by_label("作用范围", exact=True)
+        expect(scope).to_have_value("nodes")
+        expect(self.page.get_by_label("路径前缀")).to_have_value("/")
+        expect(self.button("保存设置")).to_be_disabled()
+        self.page.get_by_label("作用机器").click()
+        self.page.get_by_role("option", name="Backup").click()
+        self.page.get_by_role("option", name="Cache").click()
+        self.button("保存设置").click()
+        expect(self.page.get_by_role("row").filter(has_text="Backup")).to_contain_text("Cache")
+        rule = settings["policy"]["rules"][0]
+        self.assertEqual((rule["scope"], rule["nodeIds"], rule["path"]), ("nodes", ["b", "c"], "/"))
+        self.assertFalse(rule.get("siteId") or rule.get("domain"))
+        self.button("自动封禁设置").click()
+        scope.select_option("global")
+        expect(self.page.get_by_label("路径前缀")).to_have_value("/")
+        self.button("保存设置").click()
+        expect(self.page.get_by_role("row").filter(has_text="所有机器")).to_be_visible()
+        rule = settings["policy"]["rules"][0]
+        self.assertEqual(rule["scope"], "global")
+        self.assertFalse(rule.get("nodeIds") or rule.get("siteId") or rule.get("domain"))
+
+    def test_auto_ban_observation_and_release(self):
+        blocked = dict(id="auto1", automatic=True, domain="demo.test", siteId="s", cidr="203.0.113.4/32")
+        released = []
 
         def release(route):
             released.append(route.request.method)
             route.fulfill(json=dict(revisions=dict(n=2)))
 
-        self.page.route("**/api/blacklist/auto", policy)
         self.page.route("**/api/blacklist/auto/auto1/release", release)
         self.page.route("**/api/blacklist", lambda route: route.fulfill(json=dict(
             rules=[] if released else [blocked], machines={}, protectedHosts=[])))
-        self.open("security?tab=blacklist")
-        self.page.get_by_role("tab", name="自动封禁", exact=True).click()
-        self.button("自动封禁设置").click()
-        self.button("添加触发规则").click()
+        settings = self.open_auto_ban()
         expect(self.page.get_by_label("运行模式")).to_have_value("observe")
+        self.page.get_by_label("作用范围", exact=True).select_option("domain")
         self.page.get_by_label("服务", exact=True).select_option("s")
         self.page.get_by_label("客户端来源").select_option("direct")
         self.page.get_by_label("路径前缀").fill("/login")
@@ -171,6 +203,7 @@ class Console(unittest.TestCase):
         self.button("保存设置").click()
         expect(self.page.get_by_text("300 秒内 10 次")).to_be_visible()
         self.assertEqual(settings["policy"]["mode"], "observe")
+        self.assertEqual(settings["policy"]["rules"][0]["scope"], "domain")
         self.assertEqual(settings["policy"]["rules"][0]["codes"], [401])
         self.assertEqual(settings["policy"]["exempt"], ["192.0.2.1", "198.51.100.0/24"])
         self.page.get_by_role("tab", name="规则清单", exact=True).click()

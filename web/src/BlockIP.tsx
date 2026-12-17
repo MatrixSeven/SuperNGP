@@ -484,7 +484,7 @@ export function Blocklist() {
     }
   }
   const matching = rules.filter((rule) => hasStatus(rule, status) &&
-    (scope === 'all' || (scope === 'domain' ? !!rule.domain : !rule.domain)) &&
+    (scope === 'all' || scope === (rule.domain ? 'domain' : rule.nodeIds?.length ? 'nodes' : 'global')) &&
     [rule.cidr, rule.domain, rule.note].some((value) => value?.toLowerCase().includes(query.trim().toLowerCase())))
   const selection = matching.filter((rule) => selected.includes(rule.id))
   const removedSelection = selection.filter((rule) => rule.deleted && !rule.expired)
@@ -513,7 +513,7 @@ export function Blocklist() {
           ['all', '全部'], ['applied', '已生效'], ['draft', '待下发'], ['removed', '待撤销'], ['failed', '下发失败', { danger: rules.some((rule) => Object.values(rule.nodes || {}).some((receipt) => receipt.state === 'failed')) }], ['expired', '已过期'],
         ]} />
         <Select aria-label="作用范围" value={scope} onChange={(value) => { setScope(value); setSelected([]) }} options={[
-          { value: 'all', label: '全部范围' }, { value: 'global', label: '全局' }, { value: 'domain', label: '按域名' },
+          { value: 'all', label: '全部范围' }, { value: 'nodes', label: '指定机器' }, { value: 'domain', label: '按域名' }, { value: 'global', label: '全局' },
         ]} />
         <Input allowClear value={query} onChange={(value) => { setQuery(value); setSelected([]) }} aria-label="搜索黑名单" placeholder="搜索 IP、域名或备注" />
         <small className="hint">{draftCount} 条</small>

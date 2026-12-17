@@ -97,7 +97,7 @@ func (r *Runtime) capabilities() []string {
 		features = append(features, protocol.UpstreamKeepaliveCapability)
 	}
 	if r.ipAccess {
-		features = append(features, protocol.IPAccessCapability, protocol.IPBlacklistCapability, protocol.AutoBanCapability)
+		features = append(features, protocol.IPAccessCapability, protocol.IPBlacklistCapability, protocol.AutoBanCapability, protocol.AutoBanScopeCapability)
 	}
 	if r.accessControl {
 		features = append(features, protocol.AccessControlCapability)

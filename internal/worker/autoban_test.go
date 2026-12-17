@@ -75,6 +75,47 @@ func TestRealAutoBanCountsTrustedClientsAcrossLogPasses(t *testing.T) {
 	}
 }
 
+func TestAutoBanMachineScopesAcrossSites(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	r := &Runtime{autoBan: &protocol.AutoBanPolicy{
+		Mode: "observe", SiteProxies: map[string]bool{"app": false, "cdn": true}, ExemptHosts: []string{"console.test"},
+		Rules: []protocol.AutoBanRule{
+			{ID: "one", SiteID: "app", Domain: "app.test", Source: "direct", Path: "/login", Codes: []int{401}, Threshold: 3, Window: 60},
+			{ID: "two", Scope: "nodes", Path: "/", Codes: []int{401}, Threshold: 4, Window: 60},
+			{ID: "three", Scope: "global", Path: "/login", Codes: []int{401}, Threshold: 3, Window: 60},
+		},
+	}}
+	r.state.LogPolicy.Enabled = true
+	m := &protocol.Metrics{Time: now}
+	s := &sampler{}
+	c := s.autoBanCounter(r, m)
+	const client, proxy = "198.51.100.9", "192.0.2.1"
+	send := func(site, host, path, peer string) {
+		raw := fmt.Sprintf(`{"time":%q,"client":%q,"peer":%q,"path":%q}`, now.Format(time.RFC3339), client, peer, path)
+		c.observe(site, host, 401, []byte(raw))
+	}
+	send("app", "console.test", "/login", client)
+	send("unknown", "other.test", "/login", client)
+	send("app", "app.test", "/login", proxy)
+	send("cdn", "cdn.test", "/login", client)
+	send("app", "app.test", "/.well-known/acme-challenge/token", client)
+	if len(s.autoBan) != 0 {
+		t.Fatalf("unexpected counters for exempt or untrusted requests: %+v", s.autoBan)
+	}
+	send("cdn", "cdn.test", "/other", proxy)
+	send("app", "app.test", "/login", client)
+	send("app", "app.test", "/login", client)
+	if len(m.AutoBanHits) != 0 {
+		t.Fatal("unexpected early hit")
+	}
+	// The domain rule reaches its threshold first. The same request must
+	// still count towards both machine-wide rules.
+	send("app", "app.test", "/login", client)
+	if len(m.AutoBanHits) != 3 || m.AutoBanHits[0].RuleID != "one" || m.AutoBanHits[1].RuleID != "two" || m.AutoBanHits[2].RuleID != "three" {
+		t.Fatalf("expected one hit per matching rule: %+v", m.AutoBanHits)
+	}
+}
+
 func TestAutoBanBoundsAndExemptions(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	r := &Runtime{autoBan: &protocol.AutoBanPolicy{Mode: "block", Since: now.Unix() - 100, Rules: []protocol.AutoBanRule{
