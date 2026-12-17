@@ -32,7 +32,9 @@ import WechatLogin from './WechatLogin'
 import { PasskeyLogin } from './Passkeys'
 import { PasswordLogin } from './PasswordLogin'
 import CommandPalette from './CommandPalette'
-import { Blocklist } from './BlockIP'
+import { Blocklist, SecurityActivity } from './BlockIP'
+import { NetworkLists } from './NetworkLists'
+import SecurityOverview from './SecurityOverview'
 import AccessPolicies from './AccessPolicies'
 import { GlobalPublishCenter } from './PublishCenter'
 import type { AccessPolicy, Site } from './models'
@@ -59,13 +61,19 @@ function Policies() {
   </>
 }
 
+const securityTabs: [string, string][] = [
+  ['overview', '安全概览'], ['auto', '自动封禁'], ['blacklist', 'IP 黑名单'], ['geo', '地区访问控制'],
+  ['policies', '访问策略组'], ['networks', 'IP 数据集'], ['events', '安全事件'],
+]
 function Security() {
   const { params, setParams } = useHashRoute()
-  const tab = params.get('tab') === 'policies' ? 'policies' : params.get('tab') === 'geo' ? 'geo' : 'blacklist'
+  const tab = params.get('tab') || 'overview'
   return <>
-    <PageTabs label="安全与拦截" value={tab} onChange={(tab) => setParams({ tab, q: undefined })}
-      items={[[ 'blacklist', 'IP 黑名单' ], [ 'geo', '地区访问控制' ], [ 'policies', '访问策略组' ]]} />
-    {tab === 'policies' ? <Policies /> : tab === 'geo' ? <GeoRules /> : <Blocklist />}
+    <PageTabs label="安全与拦截" value={tab} onChange={(tab) => setParams({ tab, q: undefined, blacklistTab: undefined })}
+      items={securityTabs} />
+    {tab === 'policies' ? <Policies /> : tab === 'geo' ? <GeoRules /> : tab === 'blacklist' ? <Blocklist /> :
+      tab === 'networks' ? <NetworkLists /> : tab === 'auto' || tab === 'events' ? <SecurityActivity key={tab} eventsOnly={tab === 'events'} /> :
+      <SecurityOverview />}
   </>
 }
 
@@ -216,7 +224,7 @@ export default function App() {
   const section = params.get('tab')
   const sectionName = page.id === 'nodes' && section === 'publish' ? '配置发布'
     : page.id === 'alerts' && section === 'settings' ? '系统设置'
-    : page.id === 'security' ? section === 'policies' ? '访问策略组' : section === 'geo' ? '地区访问控制' : 'IP 黑名单'
+    : page.id === 'security' ? securityTabs.find(([key]) => key === section)?.[1] || '安全概览'
     : ''
   useEffect(() => setMobile(false), [pageId])
   const menuButton = useRef<HTMLButtonElement>(null)

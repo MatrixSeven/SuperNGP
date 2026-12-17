@@ -98,10 +98,19 @@ func (s *Server) saveAutoBan(_ http.ResponseWriter, r *http.Request) (any, error
 			if !strings.HasPrefix(rule.Path, "/") || len(rule.Path) > 160 || strings.ContainsAny(rule.Path, "?# \r\n\t") || strings.HasPrefix(rule.Path, "/.well-known/acme-challenge") {
 				return problem(400, "第 %d 条路径须以 / 开头，不能包含查询参数或证书验证路径", i+1)
 			}
-			slices.Sort(rule.Codes)
-			rule.Codes = slices.Compact(rule.Codes)
-			if len(rule.Codes) < 1 || len(rule.Codes) > 10 || rule.Codes[0] < 400 || rule.Codes[len(rule.Codes)-1] > 499 {
-				return problem(400, "第 %d 条请选择 1–10 个 4xx 状态码", i+1)
+			switch rule.Scan {
+			case "":
+				slices.Sort(rule.Codes)
+				rule.Codes = slices.Compact(rule.Codes)
+				if len(rule.Codes) < 1 || len(rule.Codes) > 10 || rule.Codes[0] < 400 || rule.Codes[len(rule.Codes)-1] > 499 {
+					return problem(400, "第 %d 条请选择 1–10 个 4xx 状态码", i+1)
+				}
+			case protocol.SensitiveScan, protocol.MissingScan:
+				if rule.Threshold > protocol.MaxScanPaths || len(rule.Codes) != 0 || rule.Path != "/" {
+					return problem(400, "第 %d 条扫描规则按 3–32 个不同路径计数，使用内置路径与状态码", i+1)
+				}
+			default:
+				return problem(400, "第 %d 条扫描类型无效", i+1)
 			}
 			if rule.Window < 30 || rule.Window > 3600 || rule.Threshold < 3 || rule.Threshold > 100000 || rule.Minutes < 1 || rule.Minutes > 10080 {
 				return problem(400, "第 %d 条需设置 30–3600 秒内 3–100000 次，封禁 1–10080 分钟", i+1)
@@ -122,7 +131,7 @@ func (s *Server) saveAutoBan(_ http.ResponseWriter, r *http.Request) (any, error
 				if len(rule.NodeIDs) != 0 || !domainOK(rule.Domain, false) || slices.Contains(cfg.Protected, rule.Domain) {
 					return problem(400, "第 %d 条须指定控制台以外的具体域名，不能同时选择机器", i+1)
 				}
-				if rule.Path == "/" {
+				if rule.Path == "/" && rule.Scan == "" {
 					return problem(400, "第 %d 条域名规则须填写具体路径前缀", i+1)
 				}
 			default:
@@ -169,6 +178,15 @@ func workerAutoBan(db queryer, node Node, known string) (*protocol.AutoBanPolicy
 	// Saving a policy rotates all rule IDs. On unchanged heartbeats we can
 	// skip reading the entire Nginx snapshot and sending the rules again.
 	tag := fmt.Sprintf("%s/%d", cfg.Rules[0].ID, node.AppliedRevision)
+	// Older agents must never interpret a scan preset as a broad prefix rule.
+	if !slices.Contains(node.Capabilities, protocol.ScanCapability) {
+		cfg.Rules = slices.DeleteFunc(cfg.Rules, func(r protocol.AutoBanRule) bool { return r.Scan != "" })
+		if len(cfg.Rules) == 0 {
+			return nil, "", nil
+		}
+	} else {
+		tag += "/scan"
+	}
 	if known == tag {
 		return nil, tag, nil
 	}
@@ -357,10 +375,18 @@ func (s *Server) newAutoBans(tx *sql.Tx, rules []blacklistRule, now time.Time) (
 			continue
 		}
 		until := now.Add(time.Duration(p.Minutes) * time.Minute).UTC()
+		reason := fmt.Sprintf("%s %v · %d 秒内 %d 次", p.Path, p.Codes, p.Window, p.Threshold)
+		if p.Scan != "" {
+			name := "404 扫描"
+			if p.Scan == protocol.SensitiveScan {
+				name = "敏感文件探测"
+			}
+			reason = fmt.Sprintf("%s · %d 秒内 %d 个不同路径", name, p.Window, p.Threshold)
+		}
 		rule := blacklistRule{
 			BlockedSource: protocol.BlockedSource{ID: id(), CIDR: key.cidr, SiteID: key.site, Domain: key.domain},
 			Automatic:     true, UpdatedAt: now.UTC().Format(time.RFC3339Nano), ExpiresAt: &until,
-			Note: fmt.Sprintf("自动封禁 · %s %v · %d 秒内 %d 次 · %d 分钟", p.Path, p.Codes, p.Window, p.Threshold, p.Minutes),
+			Note: fmt.Sprintf("自动封禁 · %s · %d 分钟", reason, p.Minutes),
 		}
 		if key.node != "" {
 			rule.NodeIDs = []string{key.node}

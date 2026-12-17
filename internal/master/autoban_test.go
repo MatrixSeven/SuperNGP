@@ -336,3 +336,40 @@ func TestAutoBanMachineScopes(t *testing.T) {
 		t.Fatal("early release must only change machine A")
 	}
 }
+
+func TestScanPolicyCapabilityAndValidation(t *testing.T) {
+	f := newFixture(t)
+	n := f.joined("guard")
+	site := f.site(n.NodeID, "guard", 8080)
+	rev := f.publish(n.NodeID)
+	rule := protocol.AutoBanRule{Scan: protocol.SensitiveScan, Scope: "domain", Domain: site.Domains[0], SiteID: site.ID, Source: "direct", Path: "/", Threshold: 3, Window: 300, Minutes: 15}
+	save := func(code int) {
+		f.call("PUT", "/api/blacklist/auto", protocol.AutoBanPolicy{Mode: "observe", Rules: []protocol.AutoBanRule{rule}}, code, "", nil)
+	}
+	check := func(legacy bool) {
+		caps := []string{protocol.IPBlacklistCapability, protocol.AutoBanCapability, protocol.AutoBanScopeCapability}
+		if !legacy {
+			caps = append(caps, protocol.ScanCapability)
+		}
+		var out protocol.SyncResponse
+		f.call("POST", protocol.SyncPath, protocol.SyncRequest{NodeID: n.NodeID, Capabilities: caps, AppliedRevision: rev, AttemptedRevision: rev, ConfirmOnline: true}, 200, n.Token, &out)
+		if legacy && out.AutoBan != nil || !legacy && (out.AutoBan == nil || len(out.AutoBan.Rules) != 1 || out.AutoBan.Rules[0].Scan != rule.Scan) {
+			t.Fatalf("bad policy %+v", out.AutoBan)
+		}
+	}
+	save(200)
+	check(true)
+	check(false)
+	rule = protocol.AutoBanRule{Scan: protocol.MissingScan, Scope: "global", Path: "/", Threshold: 20, Window: 60, Minutes: 15}
+	save(200)
+	check(true)
+	check(false)
+	rule.Threshold = 33
+	save(400)
+	rule.Threshold = 3
+	rule.Codes = []int{401}
+	save(400)
+	rule.Codes = nil
+	rule.Scan = "unknown"
+	save(400)
+}

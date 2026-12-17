@@ -1,8 +1,10 @@
 package worker
 
 import (
-	"encoding/json"
+	"hash/maphash"
 	"net/netip"
+	"net/url"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -20,14 +22,17 @@ type autoBanKey struct {
 type autoBanWindow struct {
 	started, end int64
 	count        int
+	paths        []uint64
+	sensitive2xx bool
 }
 
 type autoBanCounter struct {
-	policy   *protocol.AutoBanPolicy
-	eligible func(netip.Addr) bool
-	metrics  *protocol.Metrics
-	windows  map[autoBanKey]autoBanWindow
-	revision int64
+	policy    *protocol.AutoBanPolicy
+	eligible  func(netip.Addr) bool
+	metrics   *protocol.Metrics
+	windows   map[autoBanKey]autoBanWindow
+	revision  int64
+	sensitive bool
 }
 
 func (s *sampler) autoBanCounter(r *Runtime, m *protocol.Metrics) *autoBanCounter {
@@ -45,23 +50,81 @@ func (s *sampler) autoBanCounter(r *Runtime, m *protocol.Metrics) *autoBanCounte
 		}
 	}
 	s.autoBan = next
-	return &autoBanCounter{p, p.ClientFilter(), m, next, r.state.Revision}
+	return &autoBanCounter{policy: p, eligible: p.ClientFilter(), metrics: m, windows: next, revision: r.state.Revision,
+		sensitive: slices.ContainsFunc(p.Rules, func(r protocol.AutoBanRule) bool { return r.Scan == protocol.SensitiveScan })}
 }
 
-func (c *autoBanCounter) observe(site, host string, code int, raw []byte) {
-	if len(c.metrics.AutoBanHits) >= protocol.MaxAutoBanHits || slices.Contains(c.policy.ExemptHosts, host) {
+type banEvent struct {
+	Time, Client, Peer, Path, Protection string
+	Revision                             int64
+}
+
+var scanSeed = maphash.MakeSeed()
+
+func scanPath(raw string) string {
+	raw, _, _ = strings.Cut(raw, "?")
+	if decoded, err := url.PathUnescape(raw); err == nil {
+		raw = decoded
+	}
+	return path.Clean(strings.ToLower(raw))
+}
+
+func sensitivePath(p string) bool {
+	name := path.Base(p)
+	if name == ".env" || strings.HasPrefix(name, ".env.") || strings.HasPrefix(name, ".env-") || strings.HasPrefix(name, ".env_") {
+		return true
+	}
+	switch name {
+	case "wp-login.php", "xmlrpc.php", "wp-config.php", "phpinfo.php", "id_rsa":
+		return true
+	}
+	return strings.HasSuffix(p, "/.git/config") || strings.HasSuffix(p, "/.git/head") ||
+		strings.HasSuffix(p, "/.aws/credentials") || strings.HasSuffix(p, "/.ssh/authorized_keys") ||
+		strings.HasSuffix(p, "/actuator/env") || strings.HasSuffix(p, "/phpunit/util/php/eval-stdin.php")
+}
+
+func staticAsset(p string) bool {
+	switch path.Ext(p) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".avif", ".ico", ".css", ".js", ".mjs", ".map", ".woff", ".woff2", ".ttf", ".eot", ".otf", ".glb", ".gltf", ".mp3", ".mp4", ".webm":
+		return true
+	}
+	return false
+}
+
+func (c *autoBanCounter) observe(site, host string, code int, event banEvent) {
+	if len(c.metrics.AutoBanHits) >= protocol.MaxAutoBanHits || event.Revision != c.revision || event.Protection != "" ||
+		event.Path == "" || strings.HasPrefix(event.Path, "/.well-known/acme-challenge/") || slices.Contains(c.policy.ExemptHosts, host) {
 		return
 	}
-	var event struct {
-		Time                           time.Time
-		Client, Peer, Path, Protection string
-		Revision                       int64
-	}
 	var ip netip.Addr
-	var restored bool
+	var at int64
+	var restored, sensitive bool
+	var normalized string
 	for _, rule := range c.policy.Rules {
-		if !slices.Contains(rule.Codes, code) {
-			continue
+		if rule.Scan == "" {
+			if !slices.Contains(rule.Codes, code) || !strings.HasPrefix(event.Path, rule.Path) {
+				continue
+			}
+		} else {
+			if rule.Scan == protocol.MissingScan && code != 404 {
+				continue
+			}
+			if normalized == "" {
+				normalized = scanPath(event.Path)
+				sensitive = sensitivePath(normalized)
+			}
+			switch rule.Scan {
+			case protocol.SensitiveScan:
+				if !sensitive {
+					continue
+				}
+			case protocol.MissingScan:
+				if staticAsset(normalized) {
+					continue
+				}
+			default:
+				continue
+			}
 		}
 		proxy := rule.Source == "proxy"
 		if rule.Scope == "nodes" || rule.Scope == "global" {
@@ -76,9 +139,9 @@ func (c *autoBanCounter) observe(site, host string, code int, raw []byte) {
 		if !ip.IsValid() {
 			// client is Nginx's effective remote_addr. No request header is
 			// interpreted as an address here, even when a rule trusts a proxy.
-			if json.Unmarshal(raw, &event) != nil || event.Revision != c.revision || event.Protection != "" ||
-				event.Time.Unix() < c.policy.Since || event.Time.After(c.metrics.Time) ||
-				strings.HasPrefix(event.Path, "/.well-known/acme-challenge/") {
+			when, err := time.Parse(time.RFC3339, event.Time)
+			at = when.Unix()
+			if err != nil || at < c.policy.Since || when.After(c.metrics.Time) {
 				return
 			}
 			ip, _ = netip.ParseAddr(event.Client)
@@ -89,12 +152,11 @@ func (c *autoBanCounter) observe(site, host string, code int, raw []byte) {
 			}
 			restored = peer.Unmap() != ip
 		}
-		if restored != proxy || !strings.HasPrefix(event.Path, rule.Path) {
+		if restored != proxy {
 			continue
 		}
 		key := autoBanKey{rule.ID, ip}
 		w, seen := c.windows[key]
-		at := event.Time.Unix()
 		if !seen && len(c.windows) >= maxAutoBanCounters || at < w.started || at+rule.Window <= c.metrics.Time.Unix() {
 			continue
 		}
@@ -104,11 +166,23 @@ func (c *autoBanCounter) observe(site, host string, code int, raw []byte) {
 		if w.count >= rule.Threshold {
 			continue
 		}
+		if rule.Scan != "" {
+			if rule.Scan == protocol.SensitiveScan && code/100 == 2 && !w.sensitive2xx {
+				w.sensitive2xx = true
+				c.windows[key] = w
+			}
+			// Keep only distinct fingerprints up to the threshold, never URLs or query strings.
+			fingerprint := maphash.String(scanSeed, normalized)
+			if len(w.paths) >= protocol.MaxScanPaths || slices.Contains(w.paths, fingerprint) {
+				continue
+			}
+			w.paths = append(w.paths, fingerprint)
+		}
 		w.count++
 		c.windows[key] = w
 		if w.count == rule.Threshold {
 			c.metrics.AutoBanHits = append(c.metrics.AutoBanHits, protocol.AutoBanHit{
-				RuleID: rule.ID, Client: ip.String(), Started: w.started, At: at, Revision: c.revision,
+				RuleID: rule.ID, Sensitive2xx: w.sensitive2xx, Client: ip.String(), Started: w.started, At: at, Revision: c.revision,
 			})
 			if len(c.metrics.AutoBanHits) >= protocol.MaxAutoBanHits {
 				return

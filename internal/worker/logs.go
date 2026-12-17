@@ -559,26 +559,42 @@ func (s *sampler) collect(r *Runtime) (*protocol.Metrics, error) {
 	}
 	return m, nil
 }
+
+type logTotals struct {
+	SiteID    string  `json:"siteId"`
+	Host      string  `json:"host"`
+	Authority *string `json:"authority"`
+	Status    int     `json:"status"`
+	BlockedBy string  `json:"blockedBy"`
+	Seconds   float64 `json:"seconds"`
+	Bytes     int64   `json:"bytes"`
+}
+
 func countLogLines(r io.Reader, pos *fileCursor, stats map[string]*protocol.SiteMetrics, hosts map[protocol.HostKey]protocol.HostMetrics, hits map[string]int64, counter *autoBanCounter) error {
 	return readLogLines(r, pos, func(line []byte) bool {
-		var entry struct {
-			SiteID    string  `json:"siteId"`
-			Host      string  `json:"host"`
-			Authority *string `json:"authority"`
-			Status    int     `json:"status"`
-			BlockedBy string  `json:"blockedBy"`
-			Seconds   float64 `json:"seconds"`
-			Bytes     int64   `json:"bytes"`
+		var entry logTotals
+		var err error
+		if counter == nil {
+			err = json.Unmarshal(line, &entry)
+		} else {
+			// Decode the extra fields in the same pass, only when monitoring.
+			var event struct {
+				logTotals
+				banEvent
+			}
+			err = json.Unmarshal(line, &event)
+			entry = event.logTotals
+			if err == nil && entry.SiteID != "" && entry.BlockedBy == "" && (entry.Status/100 == 4 || counter.sensitive) {
+				counter.observe(entry.SiteID, entry.Host, entry.Status, event.banEvent)
+			}
 		}
-		if json.Unmarshal(line, &entry) != nil || entry.SiteID == "" {
+		if err != nil || entry.SiteID == "" {
 			return true
 		}
 		if id := blockedRuleID(entry.Status, entry.BlockedBy); id != "" {
 			if _, seen := hits[id]; seen || len(hits) < protocol.MaxHostMetrics {
 				hits[id]++
 			}
-		} else if counter != nil && entry.Status/100 == 4 && entry.BlockedBy == "" {
-			counter.observe(entry.SiteID, entry.Host, entry.Status, line)
 		}
 		v := stats[entry.SiteID]
 		if v == nil {

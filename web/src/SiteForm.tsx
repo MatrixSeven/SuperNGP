@@ -22,7 +22,7 @@ export default function SiteForm({
   policies,
   close,
   saved,
-  embedded,
+  embedded, focusProtection,
 }: {
   initial: Site
   nodes: NodeRow[]
@@ -31,6 +31,7 @@ export default function SiteForm({
   policies: AccessPolicy[]
   close: () => void
   saved: (site: Site, mode: 'details' | 'draft' | 'review') => void
+  focusProtection?: boolean
   embedded?: boolean
 }) {
   const [initial, setInitial] = useState(loaded)
@@ -387,7 +388,7 @@ export default function SiteForm({
         </div>}
       </section>
 
-      <ProtectionEditor value={site.protection} change={(p) => field('protection', p)} />
+      <ProtectionEditor focus={focusProtection} value={site.protection} change={(p) => field('protection', p)} />
       {!custom && <details className="form-section-collapse" open={hasAdvanced || undefined}>
         <summary>高级 HTTP 与安全策略 <small className="hint">{[site.http2 && 'H2', site.hsts && 'HSTS', site.ipv6 && '双栈'].filter(Boolean).join(' · ')}</small></summary>
         <div className="stack">

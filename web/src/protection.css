@@ -29,3 +29,37 @@
   background: transparent;
   box-shadow: none;
 }
+
+.guard-summary, .guard-presets {
+  display: grid;
+  margin-bottom: 14px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+.guard-presets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.guard-summary > .panel, .guard-presets > .panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  margin: 0;
+  color: var(--ink);
+  text-decoration: none;
+}
+.guard-summary > .panel:hover, .guard-summary > .panel:focus-visible {
+  border-color: var(--brand);
+  color: var(--brand);
+}
+.guard-summary strong { font-size: 21px; font-variant-numeric: tabular-nums; }
+.guard-summary .hint, .guard-presets .hint { margin: 0; line-height: 1.5; }
+.guard-presets .arco-btn { align-self: flex-start; margin-top: auto; }
+.guard-add { flex-wrap: wrap; }
+@media (max-width: 1100px) {
+  .guard-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .guard-presets { grid-template-columns: 1fr; }
+  .guard-summary { gap: 8px; }
+  .guard-summary > .panel { padding: 12px; gap: 6px; }
+  .guard-summary strong { font-size: 17px; }
+}

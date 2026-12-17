@@ -7,6 +7,10 @@ import (
 
 const AutoBanCapability = "auto-ban"
 const AutoBanScopeCapability = "auto-ban-scope"
+const ScanCapability = "auto-ban-scan"
+const SensitiveScan = "sensitive"
+const MissingScan = "scan404"
+const MaxScanPaths = 32
 const MaxAutoBanHits = 64
 
 // AutoBanPolicy is sent with the heartbeat. Collecting failures doesn't require
@@ -22,6 +26,7 @@ type AutoBanPolicy struct {
 }
 
 type AutoBanRule struct {
+	Scan      string   `json:"scan,omitempty"`
 	ID        string   `json:"id"`
 	Scope     string   `json:"scope,omitempty"`
 	NodeIDs   []string `json:"nodeIds,omitempty"`
@@ -37,11 +42,12 @@ type AutoBanRule struct {
 
 // Only completed windows travel to Master. Timestamps are access-log seconds.
 type AutoBanHit struct {
-	RuleID   string `json:"ruleId"`
-	Client   string `json:"client"`
-	Started  int64  `json:"started"`
-	At       int64  `json:"at"`
-	Revision int64  `json:"revision"`
+	Sensitive2xx bool   `json:"sensitive2xx,omitempty"`
+	RuleID       string `json:"ruleId"`
+	Client       string `json:"client"`
+	Started      int64  `json:"started"`
+	At           int64  `json:"at"`
+	Revision     int64  `json:"revision"`
 }
 
 // Compile exemptions once per batch instead of reparsing every CIDR for

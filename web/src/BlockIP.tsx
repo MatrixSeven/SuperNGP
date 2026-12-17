@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Button, Input, Message, Radio, Select } from '@arco-design/web-react'
 import { ident, message, request, time, useResource } from './api'
 import type { NodeRow, Site } from './models'
-import { Chip, Collapsible, ErrorBox, Field, FilterBar, FilterPills, FloatingBulkBar, FormDialog, Grid, Heading, LinkButton, PageTabs, Panel, Refresh } from './ui'
+import { Chip, Collapsible, ErrorBox, Field, FilterBar, FilterPills, FloatingBulkBar, FormDialog, Grid, Heading, LinkButton, Panel, Refresh } from './ui'
 
 import { useHashRoute } from './router'
 import { AutoBan } from './AutoBan'
@@ -441,6 +441,17 @@ function AuditList() {
   </Panel>
 }
 
+export function SecurityActivity({ eventsOnly = false }: { eventsOnly?: boolean }) {
+  const targets = useTargets()
+  const records = useResource((signal) => eventsOnly ? Promise.resolve(undefined) : request<BlacklistData>('/blacklist', 'GET', undefined, signal), [])
+  return <>
+    <Heading title={eventsOnly ? '安全事件' : '自动封禁'} description={eventsOnly ? '查看达标 IP 和黑名单操作记录。' : '选择扫描预设或自定义条件。首次设置默认仅观察。'} />
+    <ErrorBox error={records.error || targets.error} />
+    <AutoBan sites={targets.sites} nodes={targets.nodes} protectedHosts={records.data?.protectedHosts || []} eventsOnly={eventsOnly} />
+    {eventsOnly && <AuditList />}
+  </>
+}
+
 export function Blocklist() {
   const records = useResource((signal) => request<BlacklistData>('/blacklist', 'GET', undefined, signal), [], 5000)
   const targets = useTargets()
@@ -449,8 +460,6 @@ export function Blocklist() {
   const state = params.get('blacklistStatus')
   const status = state === 'applied' || state === 'draft' || state === 'removed' || state === 'failed' || state === 'expired' ? state : 'all'
   const scope = params.get('blacklistScope') || 'all'
-  const tab = params.get('blacklistTab') === 'audit' ? 'audit' : params.get('blacklistTab') === 'auto' ? 'auto' : 'rules'
-  const setTab = (blacklistTab: string) => setParams({ blacklistTab })
   const setStatus = (blacklistStatus: string) => setParams({ blacklistStatus })
   const setScope = (blacklistScope: string) => setParams({ blacklistScope })
   const setQuery = (blacklistQ: string) => setParams({ blacklistQ }, { replace: true })
@@ -499,8 +508,6 @@ export function Blocklist() {
       <Button type="primary" disabled={!records.data || !!records.error} onClick={() => setEditing({ id: '', cidr: '' })}>添加规则</Button>
     </Heading>
     <ErrorBox error={records.error || targets.error} />
-    <PageTabs label="IP 黑名单" value={tab} items={[['rules', '规则清单'], ['auto', '自动封禁'], ['audit', '操作记录']]} onChange={setTab} />
-    {tab === 'auto' ? <AutoBan sites={targets.sites} nodes={targets.nodes} protectedHosts={records.data?.protectedHosts || []} /> : tab === 'audit' ? <AuditList /> : <>
     {publishable.length > 0 && !records.error && <div className="attention-line">
       <span>{publishable.length} 台机器有未下发或失败的黑名单变更</span>
       <Button onClick={() => setPublishing(true)}>下发完整名单</Button>
@@ -567,7 +574,6 @@ export function Blocklist() {
         { title: '下发状态', cell: ({ machine, node }) => <MachineStatus machine={machine} node={node} /> },
       ]} />
     </Collapsible>
-    </>}
     {editing && <RuleEditor initial={editing} nodes={targets.nodes} sites={targets.sites}
       records={rules} defaultHours={records.data?.settings?.defaultHours ?? 24}
       protectedHosts={records.data?.protectedHosts || []} close={() => setEditing(undefined)} reload={records.reload} loading={targets.loading} />}

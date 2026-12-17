@@ -134,6 +134,8 @@ class Console(unittest.TestCase):
             data = self.monitors
         elif path.endswith("/history"):
             data = dict(incidents=[], buckets=[], recent=[])
+        elif path == "blacklist/auto":
+            data = dict(policy=dict(mode="off", rules=[], exempt=[]), events=[])
         elif path == "blacklist":
             data = dict(rules=[], protectedHosts=[])
         elif path == "logs/query":
@@ -167,6 +169,27 @@ class Console(unittest.TestCase):
         self.button("自动封禁设置").click()
         self.button("添加触发规则").click()
         return settings
+
+    def test_security_overview_and_presets(self):
+        self.node["capabilities"] = ["auto-ban", "auto-ban-scope", "auto-ban-scan"]
+        self.open("security")
+        self.page.get_by_label("搜索服务或域名").fill("demo.test")
+        self.page.get_by_role("link", name="配置防护").click()
+        expect(self.page.get_by_label("按来源 IP 限流")).to_be_in_viewport()
+        self.open("security?tab=auto")
+        self.button("使用预设 · 敏感文件探测").click()
+        expect(self.page.get_by_label("运行模式")).to_have_value("observe")
+        expect(self.page.get_by_label("不同路径数")).to_have_value("3")
+        self.page.get_by_label("作用范围", exact=True).select_option("global")
+        self.button("＋ 批量 404 扫描").click()
+        self.page.get_by_label("作用范围", exact=True).last.select_option("global")
+        expect(self.page.get_by_label("不同路径数").last).to_have_value("20")
+        expect(self.page.get_by_label("失败状态码")).to_have_count(0)
+        self.button("保存设置").click()
+        expect(self.page.locator(".arco-modal")).to_have_count(0)
+        self.assertEqual(self.writes[-1][0:2], ("PUT","blacklist/auto"))
+        self.assertEqual([r["scan"] for r in self.writes[-1][2]["rules"]], ["sensitive", "scan404"])
+        self.assertEqual(self.writes[-1][2]["mode"], "observe")
 
     def test_auto_ban_machine_and_global_scopes(self):
         self.page.route("**/api/nodes?view=summary", lambda route: route.fulfill(json=[
@@ -217,7 +240,7 @@ class Console(unittest.TestCase):
         self.assertEqual(settings["policy"]["rules"][0]["scope"], "domain")
         self.assertEqual(settings["policy"]["rules"][0]["codes"], [401])
         self.assertEqual(settings["policy"]["exempt"], ["192.0.2.1", "198.51.100.0/24"])
-        self.page.get_by_role("tab", name="规则清单", exact=True).click()
+        self.page.get_by_role("tab", name="IP 黑名单", exact=True).click()
         self.button("提前解封").click()
         self.button("确认解封").click()
         expect(self.page.get_by_text("暂无黑名单规则")).to_be_visible()

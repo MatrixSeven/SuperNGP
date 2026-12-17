@@ -106,7 +106,7 @@ export default function ServiceDetail({ site, nodes, allNodes = nodes, groups, c
     else if (attached && canReissue(attached)) setRenewId(attached.id)
     else setIssue(true)
   }
-  const editorForm = editor.data?.id === site.id && <SiteForm key={clone ? 'clone' : site.id} embedded={edit && !clone} initial={clone
+  const editorForm = editor.data?.id === site.id && <SiteForm focusProtection={edit && params.get('focus') === 'protection'} key={clone ? 'clone' : site.id} embedded={edit && !clone} initial={clone
     ? { ...editor.data, id: '', name: editor.data.name + ' 副本', domains: [], nodeIds: [], enabled: false, defaultHttp: false, defaultHttps: false }
     : editor.data} nodes={allNodes} upstreams={groups} certs={certificates} policies={policies}
     close={clone ? () => setClone(false) : closeEditor} saved={(record, mode) => {

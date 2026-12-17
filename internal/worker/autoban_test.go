@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,7 +14,13 @@ import (
 
 func TestRealAutoBanCountsTrustedClientsAcrossLogPasses(t *testing.T) {
 	r, _ := testRuntime(t)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(401) }))
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/login" {
+			w.WriteHeader(401)
+			return
+		}
+		w.WriteHeader(200)
+	}))
 	defer upstream.Close()
 	port := testPort(t)
 	rule := protocol.AutoBanRule{ID: "one", SiteID: "app", Domain: "login.test", Source: "proxy", Path: "/login", Codes: []int{401, 403}, Window: 60, Threshold: 3}
@@ -54,7 +61,7 @@ func TestRealAutoBanCountsTrustedClientsAcrossLogPasses(t *testing.T) {
 		send("login.test", "/login", "192.0.2.1", 401)
 		send("login.test", "/login", "", 401)
 		send("elsewhere.test", "/login", client, 401)
-		send("login.test", "/other", client, 401)
+		send("login.test", "/other", client, 200)
 	}
 	for i := 0; i < 4; i++ {
 		send("login.test", "/login?query=1", client, 401)
@@ -72,6 +79,17 @@ func TestRealAutoBanCountsTrustedClientsAcrossLogPasses(t *testing.T) {
 		if err := box.acknowledge(m.Time); err != nil {
 			t.Fatal(err)
 		}
+	}
+	r.autoBan.Rules = []protocol.AutoBanRule{{ID: "files", Scan: protocol.SensitiveScan, Scope: "global", Window: 300, Threshold: 3}}
+	r.autoBan.SiteProxies = map[string]bool{"app": true}
+	for _, path := range []string{"/.env?x=1", "/.env?x=2", "/.git/config", "/.aws/credentials"} {
+		send("login.test", path, client, 200)
+	}
+	if err := box.capture(r); err != nil {
+		t.Fatal(err)
+	}
+	if hits := box.first().AutoBanHits; len(hits) != 1 || hits[0].RuleID != "files" || !hits[0].Sensitive2xx {
+		t.Fatalf("missing sensitive path event on fallback pages: %+v", hits)
 	}
 }
 
@@ -91,8 +109,7 @@ func TestAutoBanMachineScopesAcrossSites(t *testing.T) {
 	c := s.autoBanCounter(r, m)
 	const client, proxy = "198.51.100.9", "192.0.2.1"
 	send := func(site, host, path, peer string) {
-		raw := fmt.Sprintf(`{"time":%q,"client":%q,"peer":%q,"path":%q}`, now.Format(time.RFC3339), client, peer, path)
-		c.observe(site, host, 401, []byte(raw))
+		c.observe(site, host, 401, banEvent{Time: now.Format(time.RFC3339), Client: client, Peer: peer, Path: path})
 	}
 	send("app", "console.test", "/login", client)
 	send("unknown", "other.test", "/login", client)
@@ -126,8 +143,7 @@ func TestAutoBanBoundsAndExemptions(t *testing.T) {
 	s := &sampler{}
 	counter := s.autoBanCounter(r, m)
 	send := func(addr, peer, path string, at time.Time) {
-		raw := []byte(fmt.Sprintf(`{"time":%q,"client":%q,"peer":%q,"path":%q,"headers":{"X-Real-IP":"198.51.100.11"}}`, at.Format(time.RFC3339), addr, peer, path))
-		counter.observe("s", "a.test", 404, raw)
+		counter.observe("s", "a.test", 404, banEvent{Time: at.Format(time.RFC3339), Client: addr, Peer: peer, Path: path})
 	}
 	const ip = "2001:db8::1"
 	for range 3 {
@@ -165,5 +181,93 @@ func TestAutoBanBoundsAndExemptions(t *testing.T) {
 	s.autoBanCounter(r, m)
 	if len(s.autoBan) > 0 {
 		t.Fatal("expired counters remain")
+	}
+}
+
+func TestScanDistinctPathsAndWindows(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	r := &Runtime{autoBan: &protocol.AutoBanPolicy{
+		Mode: "observe", SiteProxies: map[string]bool{"s": false}, ExemptHosts: []string{"admin.test"},
+		Rules: []protocol.AutoBanRule{
+			{ID: "files", Scan: protocol.SensitiveScan, Scope: "global", Window: 300, Threshold: 3},
+			{ID: "404", Scan: protocol.MissingScan, Scope: "global", Window: 60, Threshold: 3},
+		},
+	}}
+	r.state.LogPolicy.Enabled = true
+	r.state.Revision = 7
+	s := &sampler{}
+	m := &protocol.Metrics{Time: now}
+	c := s.autoBanCounter(r, m)
+	send := func(status int, path string) {
+		line := fmt.Sprintf(`{"time":%q,"siteId":"s","host":"a.test","path":%q,"client":"198.51.100.8","peer":"198.51.100.8","revision":7,"status":%d}`+"\n", m.Time.Format(time.RFC3339), path, status)
+		if err := countLogLines(strings.NewReader(line), &fileCursor{}, map[string]*protocol.SiteMetrics{}, map[protocol.HostKey]protocol.HostMetrics{}, nil, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{"/login", "/product", "/production", "/.environment", "/api/.envoy", "/docs/wp-login.phpx"} {
+		send(200, p)
+	}
+	for _, p := range []string{"/a.PNG", "/b.js?foo=1", "/c.glb", "/d.woff2", "/.well-known/acme-challenge/a"} {
+		send(404, p)
+	}
+	if len(c.windows) != 0 {
+		t.Fatal("normal assets or public paths counted")
+	}
+	send(404, "/.env")
+	send(404, "/%2eENV?debug=1")
+	send(404, "//.env/")
+	send(200, "/.git/config")
+	send(404, "/not-found")
+	if len(m.AutoBanHits) != 0 {
+		t.Fatal("duplicate requests counted")
+	}
+	m.Time = m.Time.Add(time.Second)
+	c = s.autoBanCounter(r, m)
+	send(403, "/backup/.aws/credentials")
+	send(404, "/third")
+	send(404, "/fourth")
+	if len(m.AutoBanHits) != 2 || m.AutoBanHits[0].RuleID != "files" || !m.AutoBanHits[0].Sensitive2xx || m.AutoBanHits[1].RuleID != "404" || m.AutoBanHits[1].Sensitive2xx {
+		t.Fatalf("unexpected reports: %+v", m.AutoBanHits)
+	}
+	m.Time = m.Time.Add(61 * time.Second)
+	c = s.autoBanCounter(r, m)
+	send(404, "/a")
+	send(404, "/b")
+	if len(m.AutoBanHits) != 2 {
+		t.Fatal("expired counters retained")
+	}
+	send(404, "/c")
+	if len(m.AutoBanHits) != 3 {
+		t.Fatal("new window missing")
+	}
+}
+
+func BenchmarkScanSample(b *testing.B) {
+	for _, status := range []int{200, 404} {
+		for _, enabled := range []bool{false, true} {
+			b.Run(fmt.Sprintf("%d/scan=%t", status, enabled), func(b *testing.B) {
+				now := time.Now().UTC().Truncate(time.Second)
+				r := &Runtime{}
+				if enabled {
+					r.state.LogPolicy.Enabled = true
+					r.autoBan = &protocol.AutoBanPolicy{Mode: "observe", SiteProxies: map[string]bool{"s": false}, Rules: []protocol.AutoBanRule{
+						{ID: "files", Scope: "global", Scan: protocol.SensitiveScan, Threshold: 3, Window: 300},
+						{ID: "404", Scope: "global", Scan: protocol.MissingScan, Threshold: 20, Window: 60},
+					}}
+				}
+				c := (&sampler{}).autoBanCounter(r, &protocol.Metrics{Time: now})
+				stats, hosts := map[string]*protocol.SiteMetrics{}, map[protocol.HostKey]protocol.HostMetrics{}
+				const batch = 256
+				raw := strings.Repeat(fmt.Sprintf(`{"time":%q,"kind":"access","siteId":"s","host":"example.org","authority":"example.org","method":"GET","path":"/api/v1/services","client":"198.51.100.8","peer":"198.51.100.8","revision":0,"status":%d,"bytes":345,"seconds":0.002,"headers":{"User-Agent":"Mozilla/5.0","Referer":"https://example.org/"}}`+"\n", now.Format(time.RFC3339), status), batch)
+				b.ReportAllocs()
+				b.ResetTimer()
+				for range b.N {
+					if err := countLogLines(strings.NewReader(raw), &fileCursor{}, stats, hosts, nil, c); err != nil {
+						b.Fatal(err)
+					}
+				}
+				b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*batch), "ns/line")
+			})
+		}
 	}
 }

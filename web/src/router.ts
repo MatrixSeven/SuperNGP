@@ -21,6 +21,10 @@ function read(hash: string) {
   if (alias?.tab) params.set('tab', alias.tab)
   if (id === 'geoip') params.set('section', 'logs')
   const tab = params.get('tab')
+  if (page === 'security' && tab === 'blacklist') {
+    if (params.get('blacklistTab') === 'auto') params.set('tab', 'auto')
+    if (params.get('blacklistTab') === 'audit') params.set('tab', 'events')
+  }
   if (page === 'services') {
     if (tab === 'access') { page = 'security'; params.set('tab', 'policies') }
     else if (tab === 'publish') page = 'nodes'

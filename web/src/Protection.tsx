@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from '@arco-design/web-react'
 import { IconDelete, IconPlus } from '@arco-design/web-react/icon'
 import type { MatchRule, Protection } from './models'
@@ -14,7 +14,7 @@ function ListPicker({ selected, change }: {
   return <div className="guard-section">
     <div className="guard-title"><strong>IP 数据集拦截</strong>
       <div className="actions"><LinkButton onClick={reload}>{loading ? '加载中…' : '刷新'}</LinkButton>
-        <a className="link-button" target="_blank" rel="noreferrer" href="#alerts?tab=settings&section=networks">管理数据集 ↗</a>
+        <a className="link-button" target="_blank" rel="noreferrer" href="#security?tab=networks">管理数据集 ↗</a>
       </div>
     </div>
     <ErrorBox error={error} />
@@ -31,8 +31,12 @@ function ListPicker({ selected, change }: {
   </div>
 }
 
-export function ProtectionEditor({ value, change }: { value?: Protection; change: (p?: Protection) => void }) {
-  const [opened, setOpened] = useState(!!value)
+export function ProtectionEditor({ value, change, focus }: { focus?: boolean; value?: Protection; change: (p?: Protection) => void }) {
+  const [opened, setOpened] = useState(!!value || !!focus)
+  const section = useRef<HTMLDetailsElement>(null)
+  useEffect(() => {
+    if (focus) section.current?.scrollIntoView({ block: 'center' })
+  }, [focus])
   const { rate, blocks = [], lists = [], maintenance } = value || {}
   const update = (patch: Protection) => {
     const next = { ...value, ...patch }
@@ -41,7 +45,7 @@ export function ProtectionEditor({ value, change }: { value?: Protection; change
   const edit = (index: number, patch: Partial<MatchRule>) =>
     update({ blocks: blocks.map((rule, i) => i === index ? { ...rule, ...patch } : rule) })
   const summary = [rate && (rate.observe ? '限流观察' : '限流'), (blocks.length + lists.length > 0) && '拦截 ' + (blocks.length + lists.length), maintenance && '维护中']
-  return <details className="form-section-collapse" open={opened} onToggle={e => setOpened(e.currentTarget.open)}>
+  return <details ref={section} className="form-section-collapse" open={opened} onToggle={e => setOpened(e.currentTarget.open)}>
     <summary>HTTP 防护与维护页 <small>{summary.filter(Boolean).join(' · ') || '未启用'}</small></summary>
     <div className="guard-section">
       <label className="check"><input type="checkbox" checked={!!rate}
