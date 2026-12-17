@@ -5,9 +5,11 @@ import type { NodeRow, Site } from './models'
 import { Chip, Collapsible, ErrorBox, Field, FilterBar, FilterPills, FloatingBulkBar, FormDialog, Grid, Heading, LinkButton, PageTabs, Panel, Refresh } from './ui'
 
 import { useHashRoute } from './router'
+import { AutoBan } from './AutoBan'
 
 type Receipt = { state: 'draft' | 'queued' | 'applied' | 'failed' | 'outdated' | 'revoke' | 'removing'; error?: string }
 export type BlacklistRule = {
+  automatic?: boolean
   id: string
   cidr: string
   note?: string
@@ -64,7 +66,8 @@ const lifetimes = [[1, '1 小时'], [24, '24 小时'], [168, '7 天'], [720, '30
 function Expiry({ rule }: { rule: Rule }) {
   if (!rule.expiresAt) return <span>永久</span>
   const days = (new Date(rule.expiresAt).getTime() - Date.now()) / 86400000
-  const label = days <= 0 || rule.expired ? '已过期' : days > 1 ? `剩余 ${Math.ceil(days)} 天` : `剩余 ${Math.ceil(days * 24)} 小时`
+  const label = days <= 0 || rule.expired ? '已过期' : days > 1 ? `剩余 ${Math.ceil(days)} 天` :
+    days < 1 / 24 ? `剩余 ${Math.ceil(days * 1440)} 分钟` : `剩余 ${Math.ceil(days * 24)} 小时`
   return <span title={time(rule.expiresAt)}>{label}</span>
 }
 
@@ -418,6 +421,7 @@ function AuditList() {
   const [before, setBefore] = useState('')
   const audit = useResource((signal) => request<{ rows: AuditRow[]; next: string }>('/blacklist/audit' + (before ? '?before=' + ident(before) : ''), 'GET', undefined, signal), [before])
   const actions: Record<string, string> = {
+    auto: '自动封禁', released: '提前解封',
     created: '添加', updated: '编辑', removed: '移除', restored: '恢复', expired: '到期撤销', published: '下发', imported: '导入', extended: '延长有效期', scope: '更改范围',
   }
   const sources: Record<string, string> = { manual: '手动', log: '日志', import: '导入', system: '系统' }
@@ -445,7 +449,7 @@ export function Blocklist() {
   const state = params.get('blacklistStatus')
   const status = state === 'applied' || state === 'draft' || state === 'removed' || state === 'failed' || state === 'expired' ? state : 'all'
   const scope = params.get('blacklistScope') || 'all'
-  const tab = params.get('blacklistTab') === 'audit' ? 'audit' : 'rules'
+  const tab = params.get('blacklistTab') === 'audit' ? 'audit' : params.get('blacklistTab') === 'auto' ? 'auto' : 'rules'
   const setTab = (blacklistTab: string) => setParams({ blacklistTab })
   const setStatus = (blacklistStatus: string) => setParams({ blacklistStatus })
   const setScope = (blacklistScope: string) => setParams({ blacklistScope })
@@ -460,6 +464,7 @@ export function Blocklist() {
   const [removalReceipts, setRemovalReceipts] = useState<Publication>()
   const [publishing, setPublishing] = useState(false)
   const [reviewing, setReviewing] = useState<string>()
+  const [releasing, setReleasing] = useState<Rule>()
   const nodeName = (id: string) => targets.nodes.find((node) => node.id === id)?.name || id
   const rules = records.data?.rules || []
   const machines = records.data?.machines || {}
@@ -494,8 +499,8 @@ export function Blocklist() {
       <Button type="primary" disabled={!records.data || !!records.error} onClick={() => setEditing({ id: '', cidr: '' })}>添加规则</Button>
     </Heading>
     <ErrorBox error={records.error || targets.error} />
-    <PageTabs label="IP 黑名单" value={tab} items={[['rules', '规则清单'], ['audit', '操作记录']]} onChange={setTab} />
-    {tab === 'audit' ? <AuditList /> : <>
+    <PageTabs label="IP 黑名单" value={tab} items={[['rules', '规则清单'], ['auto', '自动封禁'], ['audit', '操作记录']]} onChange={setTab} />
+    {tab === 'auto' ? <AutoBan sites={targets.sites} nodes={targets.nodes} protectedHosts={records.data?.protectedHosts || []} /> : tab === 'audit' ? <AuditList /> : <>
     {publishable.length > 0 && !records.error && <div className="attention-line">
       <span>{publishable.length} 台机器有未下发或失败的黑名单变更</span>
       <Button onClick={() => setPublishing(true)}>下发完整名单</Button>
@@ -514,7 +519,8 @@ export function Blocklist() {
         <small className="hint">{draftCount} 条</small>
       </FilterBar>
       <Grid rows={matching} rowKey={(item) => item.id} empty={rules.length ? '无匹配规则' : '暂无黑名单规则'} loading={records.loading && !records.data}
-        rowSelection={{ selectedRowKeys: selection.map((rule) => rule.id), onChange: (keys) => setSelected(keys.map(String)) }}
+        rowSelection={{ selectedRowKeys: selection.map((rule) => rule.id), onChange: (keys) => setSelected(keys.map(String)),
+          checkboxProps: (rule) => ({ disabled: !!rule.automatic }) }}
         columns={[
           { title: 'IP / CIDR', cell: (item) => <strong className="mono">{item.cidr}</strong> },
           { title: '作用范围', cell: (item) => item.domain ? <><Chip tone="blue">域名</Chip> {item.domain}</> : <>
@@ -536,9 +542,11 @@ export function Blocklist() {
             </span>
           } },
           { title: '操作', cell: (item) => <div className="actions">
-            {item.expired ? <LinkButton onClick={() => setExtending([item])}>延长有效期</LinkButton> : item.deleted ? <LinkButton onClick={() => setRestoring([item])}>恢复</LinkButton> : <>
-              <LinkButton onClick={() => setEditing(item)}>编辑</LinkButton>
-              <LinkButton danger onClick={() => setDeleting([item])}>移除</LinkButton>
+            {item.expired && item.automatic ? '—' : item.expired ? <LinkButton onClick={() => setExtending([item])}>延长有效期</LinkButton> : item.deleted ? <LinkButton onClick={() => setRestoring([item])}>恢复</LinkButton> : <>
+              {item.automatic ? <LinkButton danger onClick={() => setReleasing(item)}>提前解封</LinkButton> : <>
+                <LinkButton onClick={() => setEditing(item)}>编辑</LinkButton>
+                <LinkButton danger onClick={() => setDeleting([item])}>移除</LinkButton>
+              </>}
             </>}
           </div> },
         ]} />
@@ -577,6 +585,14 @@ export function Blocklist() {
           : <Chip tone={item.state === 'applied' ? 'good' : item.state === 'failed' ? 'bad' : 'neutral'}>{statusLabels[item.state]}</Chip> },
         { title: '失败原因', cell: (item) => item.error || '—' },
       ]} />
+    </FormDialog>}
+    {releasing && <FormDialog title="提前解除自动封禁" close={() => setReleasing(undefined)} ok="确认解封" submit={async () => {
+      await request('/blacklist/auto/' + ident(releasing.id) + '/release', 'POST')
+      Message.success('已提交解封，请查看机器撤销回执。')
+      setReleasing(undefined)
+      records.reload()
+    }}>
+      <p>解除 {releasing.domain} 对 {releasing.cidr} 的封禁。其他草稿保持不变，离线机器将在上线后撤销。</p>
     </FormDialog>}
     {deleting && <FormDialog title={`移除 ${deleting.length} 条黑名单规则`} close={() => setDeleting(undefined)} ok="移除并下发" danger
       secondaryOK="仅从草稿移除" secondarySubmit={async () => {

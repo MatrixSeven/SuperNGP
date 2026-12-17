@@ -24,6 +24,7 @@ func domainOK(name string, wild bool) bool {
 	return len(name) <= 253 && domainPattern.MatchString(name)
 }
 func (s *Server) configRoutes() {
+	s.streamRoutes()
 	s.route("GET /api/services", true, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		type serviceRow struct {
 			protocol.Site
@@ -142,7 +143,7 @@ func (s *Server) publishLogRotation(_ http.ResponseWriter, r *http.Request) (any
 		}
 		var snapshot protocol.Snapshot
 		if n.AppliedRevision == 0 {
-			snapshot, err = buildSnapshot(tx, n.ID, func(protocol.Site) bool { return false })
+			snapshot, err = buildSnapshot(tx, n.ID, false, func(protocol.Site) bool { return false })
 		} else {
 			snapshot, err = revision(tx, n.ID, n.AppliedRevision)
 		}
@@ -193,6 +194,12 @@ func validateRendered(snap protocol.Snapshot) (string, error) {
 // Pick a preview-only loopback probe port distinct from managed listeners.
 func previewPort(snap protocol.Snapshot) int {
 	port := 18999
+	for _, stream := range snap.Streams {
+		if stream.Protocol == "tcp" && stream.Port == port {
+			port = 0
+			break
+		}
+	}
 	for _, site := range snap.Sites {
 		if site.HTTPPort == port || site.HTTPSPort == port {
 			port = 0
@@ -201,6 +208,11 @@ func previewPort(snap protocol.Snapshot) int {
 	}
 	if port == 0 {
 		used := map[int]bool{}
+		for _, stream := range snap.Streams {
+			if stream.Protocol == "tcp" {
+				used[stream.Port] = true
+			}
+		}
 		for _, site := range snap.Sites {
 			used[site.HTTPPort] = true
 			used[site.HTTPSPort] = true
@@ -282,6 +294,9 @@ func (s *Server) servicePreview(_ http.ResponseWriter, r *http.Request) (any, er
 	return map[string]string{"config": cfg, "desiredConfig": target, "appliedConfig": current, "comparisonWarning": strings.Join(warnings, "。")}, nil
 }
 func checkRuntimeCapabilities(n Node, snap protocol.Snapshot) error {
+	if err := checkStreams(n, snap.Streams); err != nil {
+		return err
+	}
 	if snap.LogPolicy.HTTPExtra != "" && !slices.Contains(n.Capabilities, protocol.HTTPExtraCapability) {
 		return problem(409, "机器 %s 需要升级后才能下发全局 http 片段", n.Name)
 	}
@@ -303,6 +318,17 @@ func checkRuntimeCapabilities(n Node, snap protocol.Snapshot) error {
 	for _, site := range snap.Sites {
 		if !site.Enabled {
 			continue
+		}
+		if site.Protection != nil {
+			if !slices.Contains(n.Capabilities, protocol.ProtectionCapability) {
+				return problem(409, "机器 %s 需要升级后才能发布 HTTP 防护", n.Name)
+			}
+			if site.Protection.Rate != nil && !slices.Contains(n.Capabilities, protocol.RateLimitCapability) {
+				return problem(409, "机器 %s 的限流需要 Nginx 1.17.6 以上版本并启用 limit_req 模块", n.Name)
+			}
+			if len(site.Protection.Lists) > 0 && !slices.Contains(n.Capabilities, protocol.IPBlacklistCapability) {
+				return problem(409, "机器 %s 缺少 Nginx geo 模块", n.Name)
+			}
 		}
 		ipHTTPS := site.HTTPSPort != 0 && protocol.HasIPHost(site.Domains)
 		ipv6Host := slices.ContainsFunc(site.Domains, func(domain string) bool { return protocol.HostIP(domain).Is6() })
@@ -328,6 +354,14 @@ func (s *Server) saveSite(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	site.Name = strings.TrimSpace(site.Name)
+	if p := site.Protection; p != nil {
+		for i := range p.Lists {
+			p.Lists[i].Digest = ""
+		}
+		if len(p.Lists)+len(p.Blocks) == 0 && p.Maintenance == nil && p.Rate == nil {
+			site.Protection = nil
+		}
+	}
 	normalizeRoutes(&site)
 	if site.Name == "" || len(site.Name) > 128 || len(site.Domains) == 0 || len(site.Domains) > 100 || len(site.Routes) > 100 || len(site.NodeIDs) > 1024 {
 		return nil, problem(400, "服务名称、域名、路由或节点数量无效")
@@ -409,7 +443,7 @@ func (s *Server) saveUpstream(_ http.ResponseWriter, r *http.Request) (any, erro
 	return u, err
 }
 func build(db queryer, node string, extra []string) (protocol.Snapshot, error) {
-	return buildSnapshot(db, node, func(site protocol.Site) bool {
+	return buildSnapshot(db, node, true, func(site protocol.Site) bool {
 		return slices.Contains(site.NodeIDs, node) || slices.Contains(extra, site.ID)
 	})
 }
@@ -417,14 +451,20 @@ func build(db queryer, node string, extra []string) (protocol.Snapshot, error) {
 // buildSelected resolves just the named sites already assigned to node. Certificate
 // activation can use this projection without publishing unrelated draft edits.
 func buildSelected(db queryer, node string, siteIDs []string) (protocol.Snapshot, error) {
-	return buildSnapshot(db, node, func(site protocol.Site) bool {
+	return buildSnapshot(db, node, false, func(site protocol.Site) bool {
 		return slices.Contains(site.NodeIDs, node) && slices.Contains(siteIDs, site.ID)
 	})
 }
-func buildSnapshot(db queryer, node string, include func(protocol.Site) bool) (protocol.Snapshot, error) {
+func buildSnapshot(db queryer, node string, includeStreams bool, include func(protocol.Site) bool) (protocol.Snapshot, error) {
 	snap, err := resolveSnapshot(db, node, include)
 	if err != nil {
 		return snap, err
+	}
+	if includeStreams {
+		snap.Streams, err = nodeStreams(db, node)
+		if err != nil {
+			return snap, err
+		}
 	}
 	n, err := activeNode(db, node)
 	if err != nil {
@@ -694,6 +734,13 @@ func (s *Server) revisions(_ http.ResponseWriter, r *http.Request) (any, error) 
 }
 
 func checkExistingSites(tx *sql.Tx, snap protocol.Snapshot) error {
+	for _, stream := range snap.Streams {
+		if _, err := load[streamDraft](tx, "stream", stream.ID); errors.Is(err, sql.ErrNoRows) {
+			return problem(409, "历史版本含已删除的四层入口 %s，无法应用该版本", stream.Name)
+		} else if err != nil {
+			return err
+		}
+	}
 	for _, site := range snap.Sites {
 		if _, err := load[protocol.Site](tx, "site", site.ID); errors.Is(err, sql.ErrNoRows) {
 			return problem(409, "历史版本含已删除的服务 %s，无法回退到该版本", site.Name)

@@ -4,6 +4,7 @@ import { IconPlus } from '@arco-design/web-react/icon'
 import { ident, request, useResource } from './api'
 import type { Backend, NodeRow, Upstream } from './models'
 import { NodeChecks } from './node-ui'
+import { OriginTLSFields, UpstreamProbe } from './origin'
 import { Collapsible, ErrorBox, Field, FormDialog, KVCode, LinkButton, Segments } from './ui'
 
 export const algorithms: Record<string, string> = {
@@ -278,7 +279,8 @@ export default function UpstreamForm({
             <Field label="转发协议">
               <select
                 value={group.scheme || 'http'}
-                onChange={(e) => set({ ...group, scheme: e.target.value })}
+                onChange={(e) => set({ ...group, scheme: e.target.value,
+                  originTls: e.target.value === 'https' ? group.originTls : undefined })}
               >
                 <option>http</option>
                 <option>https</option>
@@ -296,6 +298,9 @@ export default function UpstreamForm({
           </div>
           {!backupAllowed && (
             <small className="hint">IP 哈希下所有后端均作为主用，切换算法前请取消已有备用标记。</small>
+          )}
+          {group.scheme === 'https' && (
+            <OriginTLSFields policy={group.originTls} change={(originTls) => set({ ...group, originTls })} />
           )}
           <Servers
             title="默认后端"
@@ -340,6 +345,9 @@ export default function UpstreamForm({
                 </LinkButton>
               </div>
             ))}
+          {group.id && group === initial ? (
+            <UpstreamProbe group={group} nodes={allowed} />
+          ) : <small className="hint">保存上游草稿后即可在目标机器测试连接，无需发布。</small>}
           <Collapsible className="form-block upstream-advanced" open={group.keepalive ? true : undefined} title="连接复用（Keepalive）">
             <div className="form-grid upstream-keepalive">
               <Field label="空闲连接数" hint="每个 Nginx 工作进程的缓存上限，留空使用 Nginx 默认行为。">

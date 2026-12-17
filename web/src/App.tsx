@@ -17,6 +17,7 @@ import {
   IconHeart,
   IconShareAlt,
   IconStorage,
+  IconSwap,
 } from '@arco-design/web-react/icon'
 import { ApiError, message, request, useResource } from './api'
 import { ErrorBox, PageTabs } from './ui'
@@ -40,6 +41,7 @@ const TopologyPage = lazy(() => import('./TopologyPage'))
 const UptimeMonitors = lazy(() => import('./UptimeMonitors'))
 const Services = lazy(() => import('./Services'))
 const Upstreams = lazy(() => import('./Upstreams'))
+const Streams = lazy(() => import('./Streams'))
 
 function Policies() {
   const resource = useResource(async (signal) => {
@@ -83,6 +85,7 @@ const pages = [
   { id: 'topology', name: '流量拓扑', icon: IconShareAlt, view: TopologyPage, group: '总览与观测' },
   { id: 'services', name: '服务与域名', icon: IconBranch, view: Services, group: '流量与安全' },
   { id: 'upstreams', name: '上游服务', icon: IconStorage, view: Upstreams, group: '流量与安全' },
+  { id: 'streams', name: '四层转发', icon: IconSwap, view: Streams, group: '流量与安全' },
   { id: 'security', name: '安全与拦截', icon: IconLock, view: Security, group: '流量与安全' },
   { id: 'certificates', name: '证书与域名', icon: IconSafe, view: Certificates, group: '流量与安全' },
   { id: 'nodes', name: '机器管理', icon: IconDesktop, view: Nodes, group: '基础设施与系统' },

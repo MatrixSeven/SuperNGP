@@ -54,7 +54,10 @@ func openStore(dir string) (*sql.DB, error) {
 	_, err = db.Exec(`
 		PRAGMA journal_mode=WAL;
 		PRAGMA busy_timeout=5000;
+		CREATE TABLE IF NOT EXISTS network_files (digest TEXT PRIMARY KEY, data BLOB NOT NULL);
 		CREATE TABLE IF NOT EXISTS objects (kind TEXT NOT NULL, id TEXT NOT NULL, body BLOB NOT NULL, PRIMARY KEY(kind,id));
+		CREATE INDEX IF NOT EXISTS auto_ban_released ON objects(kind,json_extract(CAST(body AS TEXT),'$.updatedAt'))
+			WHERE kind='blacklist-removed' AND json_extract(CAST(body AS TEXT),'$.automatic')=1;
 		CREATE TABLE IF NOT EXISTS auth (worker TEXT PRIMARY KEY, join_hash TEXT UNIQUE, token_hash TEXT, expires INTEGER NOT NULL);
 		CREATE TABLE IF NOT EXISTS http01_jobs (id TEXT PRIMARY KEY, certificate TEXT NOT NULL, worker TEXT NOT NULL, deadline INTEGER NOT NULL, status TEXT NOT NULL, body BLOB NOT NULL, result TEXT NOT NULL DEFAULT '');
 		CREATE UNIQUE INDEX IF NOT EXISTS one_active_http01_job ON http01_jobs(certificate) WHERE status='active';

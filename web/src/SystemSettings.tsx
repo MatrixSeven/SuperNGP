@@ -7,6 +7,7 @@ import { bytes } from './models'
 import type { NodeRow, Policy } from './models'
 import { Chip, Details, ErrorBox, Field, FormDialog, Heading, LinkButton, Panel, Refresh, Sheet, SideNavList } from './ui'
 import { useHashRoute } from './router'
+import { NetworkLists } from './NetworkLists'
 import GeoIP from './GeoIP'
 import Settings from './Settings'
 import { BlacklistSettings } from './BlockIP'
@@ -129,7 +130,7 @@ export function NginxPolicyDialog({
 }
 
 const settingsSections = [
-  ['runtime', '运行策略'], ['logs', '日志'], ['retention', '数据保留'],
+  ['runtime', '运行策略'], ['logs', '日志'], ['networks', 'IP 数据集'], ['retention', '数据保留'],
   ['notifications', '告警与通知'], ['security', '访问安全'], ['about', '关于'],
 ] as const
 
@@ -282,6 +283,7 @@ export default function SystemSettings() {
           </Panel>
           <GeoIP embedded />
         </>}
+        {section === 'networks' && <NetworkLists />}
         {section === 'retention' && <Panel title="数据保留" tools={<>
           <Button disabled={!data} onClick={() => setPrune(true)}>立即清理</Button>
           <Button disabled={!data} onClick={() => setEditMetricDays(data?.retention.days)}>修改指标保留</Button>

@@ -132,7 +132,7 @@ func outstandingRevision(db queryer, n Node, siteID string) (bool, error) {
 	query := `SELECT EXISTS(SELECT 1 FROM revisions r WHERE r.worker=? AND r.id>? AND r.id<? AND `
 	args := []any{n.ID, n.AppliedRevision, n.DesiredRevision}
 	if siteID == "" {
-		query += `(json_array_length(CAST(r.body AS TEXT),'$.sites')>0 OR json_array_length(CAST(r.body AS TEXT),'$.challenges')>0))`
+		query += `(json_array_length(CAST(r.body AS TEXT),'$.sites')>0 OR json_array_length(CAST(r.body AS TEXT),'$.streams')>0 OR json_array_length(CAST(r.body AS TEXT),'$.challenges')>0))`
 	} else {
 		query += `EXISTS(SELECT 1 FROM json_each(CAST(r.body AS TEXT),'$.sites') x WHERE json_extract(x.value,'$.id')=?))`
 		args = append(args, siteID)
@@ -167,6 +167,7 @@ func siteProjection(snap protocol.Snapshot, id string) protocol.Snapshot {
 	result := filterSites(snap, func(s protocol.Site) bool { return s.ID == id })
 	// A per-service comparison excludes instance-wide logging and ACME jobs.
 	result.LogPolicy = protocol.LogPolicy{}
+	result.Streams = nil
 	result.Challenges = nil
 	result.BlockedSources = nil
 	result.BlacklistExemptHosts = nil
@@ -453,6 +454,15 @@ func retirementStatus(db queryer, n Node) (retirement, error) {
 	if n.DetachPending {
 		res.Blockers = append(res.Blockers, "请先等待机器解除管理完成")
 	}
+	streams, e := list[streamDraft](db, "stream")
+	if e != nil {
+		return res, e
+	}
+	for _, stream := range streams {
+		if stream.NodeID == n.ID {
+			res.Blockers = append(res.Blockers, "请先移除四层入口 "+stream.Name+" 的机器绑定")
+		}
+	}
 	if n.recovering() && !n.recoveryRevoked() {
 		res.Blockers = append(res.Blockers, "Worker 正在恢复对账，实际运行配置尚未确认")
 	}
@@ -477,6 +487,9 @@ func retirementStatus(db queryer, n Node) (retirement, error) {
 		}
 		if len(d.Sites) > 0 || len(a.Sites) > 0 {
 			res.Blockers = append(res.Blockers, "节点目标配置或已生效配置仍在承载站点，请先下线或迁移并确认生效")
+		}
+		if len(d.Streams) > 0 || len(a.Streams) > 0 {
+			res.Blockers = append(res.Blockers, "节点仍在承载四层入口，请先发布移除配置并确认生效")
 		}
 		if len(d.Challenges) > 0 || len(a.Challenges) > 0 {
 			res.Blockers = append(res.Blockers, "节点仍在提供 HTTP-01 验证配置，请等待清理生效")

@@ -77,6 +77,9 @@ func renderUpstream(b *strings.Builder, u protocol.Upstream) error {
 	if u.Scheme != "" && u.Scheme != "http" && u.Scheme != "https" {
 		return fmt.Errorf("上游协议 %q 无效，请选 HTTP 或 HTTPS", u.Scheme)
 	}
+	if err := validateOriginTLS(u.OriginTLS, u.Scheme == "https"); err != nil {
+		return err
+	}
 	fmt.Fprintf(b, "  upstream ngp_%s {\n", u.ID)
 	switch u.Algorithm {
 	case "", "round_robin":
@@ -171,6 +174,9 @@ func routeBlock(b *strings.Builder, r protocol.Route, ups map[string]protocol.Up
 	if r.CacheStatic && (r.Type == "static" || r.SSE) {
 		return errors.New("缓存静态响应仅适用于非 SSE 的反向代理路由")
 	}
+	if r.OriginTLS != nil && (r.Type == "static" || r.UpstreamID != "") {
+		return errors.New("路由的证书校验仅用于 HTTPS 目标，上游组请在组内配置")
+	}
 	switch r.Type {
 	case "static":
 		if r.Match == "exact" || r.ProxyHost != "" {
@@ -229,8 +235,16 @@ func routeBlock(b *strings.Builder, r protocol.Route, ups map[string]protocol.Up
 	if r.CacheStatic {
 		writeAssetCacheLocation(b, policy.revision)
 	}
+	origin := r.OriginTLS
+	if r.UpstreamID != "" {
+		origin = ups[r.UpstreamID].OriginTLS
+	} else if err := validateOriginTLS(origin, strings.HasPrefix(target, "https://")); err != nil {
+		return err
+	}
 	if strings.HasPrefix(target, "https://") {
-		b.WriteString("      proxy_ssl_server_name on;\n")
+		if err := writeOriginTLS(b, policy.revisionDir, origin); err != nil {
+			return err
+		}
 	}
 	if r.WebSocket {
 		connection := "$ngp_connection"
@@ -301,6 +315,13 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 		return "", errors.New("invalid error log level")
 	}
 	var b strings.Builder
+	if len(s.Streams) > 0 && local.streamModule != "" {
+		path, err := nginxPath(local.streamModule)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&b, "load_module %s;\n", path)
+	}
 	if local.NginxUser != "" {
 		fmt.Fprintf(&b, "user %s;\n", local.NginxUser)
 	}
@@ -324,15 +345,25 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 	}) {
 		peer = "$realip_remote_addr"
 	}
+	var protectionFields string
+	if slices.ContainsFunc(s.Sites, func(site protocol.Site) bool { return site.Enabled && site.Protection != nil }) {
+		b.WriteString("  map $host $ngp_protection { default ''; }\n")
+		protectionFields = `"protection":"$ngp_protection",`
+		if slices.ContainsFunc(s.Sites, func(site protocol.Site) bool {
+			return site.Enabled && site.Protection != nil && site.Protection.Rate != nil
+		}) {
+			protectionFields += `"rateStatus":"$limit_req_status",`
+		}
+	}
 	fmt.Fprintf(&b, `  map $host $ngp_blocked_by { default ""; }
   map $host $ngp_upstream_id { default ""; }
   log_format ngp escape=json
     '{"time":"$time_iso8601","kind":"access","siteId":"$ngp_site","host":"$host","method":"$request_method","path":"$ngp_request_path",'
     '"scheme":"$scheme","authority":"$http_host","client":"$remote_addr","peer":"%s","httpProtocol":"$server_protocol",'
-    '"requestId":"$request_id","status":$status,"blockedBy":"$ngp_blocked_by","upstreamId":"$ngp_upstream_id","upstream":"$upstream_addr","seconds":$request_time,"bytes":$bytes_sent,"revision":%d,'
+    '%s"requestId":"$request_id","status":$status,"blockedBy":"$ngp_blocked_by","upstreamId":"$ngp_upstream_id","upstream":"$upstream_addr","seconds":$request_time,"bytes":$bytes_sent,"revision":%d,'
     '"headers":{"User-Agent":"$http_user_agent","Referer":"$ngp_referer","Origin":"$http_origin","Content-Type":"$http_content_type",'
     '"CF-Connecting-IP":"$http_cf_connecting_ip","X-Forwarded-For":"$http_x_forwarded_for","X-Real-IP":"$http_x_real_ip","X-Forwarded-Proto":"$http_x_forwarded_proto"}}';
-`, peer, s.Revision)
+`, peer, protectionFields, s.Revision)
 	b.WriteString("  access_log off;\n")
 	if s.LogPolicy.HTTPExtra != "" {
 		if err := ValidateHTTPExtra(s.LogPolicy.HTTPExtra); err != nil {
@@ -427,6 +458,7 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 		}
 	}
 	dualPorts := map[int]bool{}
+	included := map[string]bool{}
 	siteIDs := map[string]bool{}
 	for i, site := range s.Sites {
 		if !site.Enabled {
@@ -505,6 +537,16 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 		httpDomainGuard, tlsDomainGuard, err := renderDomainState(&b, site, i, challenges)
 		if err != nil {
 			return "", err
+		}
+		definitions, protection, err := protectionConfig(site, revisionDir, challenges, included)
+		if err != nil {
+			return "", err
+		}
+		b.WriteString(definitions)
+		if servers != nil && siteID == site.ID {
+			// A standalone service preview needs even the geo definitions shared with earlier sites.
+			preview, _, _ := protectionConfig(site, revisionDir, challenges, map[string]bool{})
+			servers.WriteString(preview)
 		}
 		httpBlacklist, tlsBlacklist := blacklist.guards(&b, site, i, challenges)
 		ipAccess, err := NormalizeIPAccess(site.IPAccess)
@@ -605,6 +647,7 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 			} else {
 				writeAccessRules(&b, policy, "    ")
 			}
+			b.WriteString(protection)
 			if site.MaxBodyMiB == -1 {
 				b.WriteString("    client_max_body_size 0;\n")
 			} else if site.MaxBodyMiB > 0 {
@@ -679,7 +722,7 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 					if r.Path == "/" && match == "prefix" {
 						root = true
 					}
-					if err := routeBlock(&b, r, up, routeIndex, routePolicy{hsts: site.HSTS, tls: tlsPort, revision: s.Revision, access: policies[r.AccessPolicyID]}); err != nil {
+					if err := routeBlock(&b, r, up, routeIndex, routePolicy{revisionDir: revisionDir, hsts: site.HSTS, tls: tlsPort, revision: s.Revision, access: policies[r.AccessPolicyID]}); err != nil {
 						return "", fmt.Errorf("site %s: %w", site.ID, err)
 					}
 				}
@@ -736,11 +779,17 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 		}
 	}
 	b.WriteString("}\n")
+	if err := renderStreams(&b, s.Streams, local, port, ports, dualPorts); err != nil {
+		return "", err
+	}
 	return b.String(), nil
 }
 func writeSnapshot(s protocol.Snapshot, dir string, port int, instance string, stub bool, local localConfig) error {
 	conf, err := render(s, dir, port, instance, stub, local)
 	if err != nil {
+		return err
+	}
+	if err := writeOriginCAs(s, dir); err != nil {
 		return err
 	}
 	for _, c := range s.Certificates {

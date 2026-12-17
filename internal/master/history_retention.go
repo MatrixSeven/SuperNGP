@@ -118,6 +118,9 @@ func (s *Server) pruneHistory() (int64, error) {
 			}
 			removed += count
 		}
+		if removed > 0 {
+			return pruneNetworks(tx, "")
+		}
 		return nil
 	})
 	return removed, e

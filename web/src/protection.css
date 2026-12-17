@@ -1,0 +1,16 @@
+.guard-section {
+  display: grid;
+  gap: 10px;
+  padding: 14px 0;
+}
+.guard-section + .guard-section { border-top: 1px solid var(--line-soft); }
+.guard-title, .guard-rule { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.guard-title { justify-content: space-between; }
+.guard-rate { display: grid; gap: 10px; grid-template-columns: 2fr 1fr 1fr; }
+.guard-rate > * { min-width: 0; }
+.guard-rule select { width: auto; }
+.guard-rule input { flex: 1 1 110px; min-width: 90px; }
+@media (max-width: 560px) {
+  .guard-rate { grid-template-columns: 1fr 1fr; }
+  .guard-rate > :first-child { grid-column: span 2; }
+}

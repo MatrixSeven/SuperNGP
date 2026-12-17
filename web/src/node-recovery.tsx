@@ -43,7 +43,7 @@ export function RecoveryPanel({ node, saved }: { node: RecoveryNode; saved: () =
           ['恢复批次', info.restoreId],
           ['状态', stages[info.state] || info.state],
           ['备份中的发布目标', version(info.backupDesired)],
-          ['备份快照中的站点', info.backupServices?.join('、') || '空配置'],
+          ['备份快照中的入口', info.backupServices?.join('、') || '空配置'],
           [
             '机器回报的运行 / 尝试版本',
             info.observedAt
@@ -103,11 +103,11 @@ export function RecoveryPanel({ node, saved }: { node: RecoveryNode; saved: () =
         >
           <p>
             确认原 Master 已停止，且该机器仍应受管。机器
-            将用备份快照替换当前站点配置，新版本生效后才会更新生效回执。
+            将用备份快照替换当前站点和四层转发配置，新版本生效后才会更新生效回执。
           </p>
           {empty && (
             <p className="danger-text">
-              备份中的站点清单为空，本次恢复会移除该节点当前承载的所有站点。
+              备份中的入口清单为空，本次恢复会移除该节点当前承载的所有站点和四层转发。
             </p>
           )}
           {!info.durableWatermark && (

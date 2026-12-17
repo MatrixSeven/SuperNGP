@@ -94,6 +94,7 @@ export default function GeoIP({ embedded = false }: { embedded?: boolean }) {
               <input type="url" maxLength={4096} value={proxy ?? data?.proxyPrefix ?? ''} disabled={busy}
                 placeholder="https://你的加速域名" onChange={(event) => setProxy(event.target.value)} />
             </Field>
+            <small className="hint">更新会重新生成<a className="link-button" href="#alerts?tab=settings&section=networks">地区数据集</a>。网段有变化时，已引用的机器会自动更新配置。</small>
             <div className="actions">
               <Button loading={busy} disabled={!data} htmlType="submit" type="primary">下载并更新</Button>
               <Button disabled={busy || !data} onClick={() => setSource('')}>使用本月 DB-IP</Button>

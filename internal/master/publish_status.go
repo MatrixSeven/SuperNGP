@@ -151,7 +151,7 @@ func (tx *publicationRead) plan(n Node, details bool) (plan publicationPlan, err
 	}
 	var desired protocol.Snapshot
 	if n.DesiredRevision == 0 {
-		if len(snap.Sites) == 0 {
+		if len(snap.Sites) == 0 && len(snap.Streams) == 0 {
 			plan.Reason = "暂无可下发配置"
 			return
 		}
@@ -187,7 +187,8 @@ func (tx *publicationRead) plan(n Node, details bool) (plan publicationPlan, err
 }
 
 func publicationChanges(previous, next protocol.Snapshot) ([]publishChange, bool) {
-	var changes []publishChange
+	changes := streamChanges(previous.Streams, next.Streams)
+	previous.Streams, next.Streams = nil, nil
 	previousIDs := make(map[string]bool, len(previous.Sites))
 	nextIDs := make(map[string]bool, len(next.Sites))
 	for _, site := range previous.Sites {
@@ -229,6 +230,9 @@ func publicationSiteDetails(before, after protocol.Snapshot) []string {
 	}
 	if a.CertificateID != b.CertificateID || !reflect.DeepEqual(before.Certificates, after.Certificates) {
 		details = append(details, "证书")
+	}
+	if !reflect.DeepEqual(a.Protection, b.Protection) {
+		details = append(details, "HTTP 防护与维护页")
 	}
 	if !reflect.DeepEqual(a.IPAccess, b.IPAccess) || a.AccessPolicyID != b.AccessPolicyID || !reflect.DeepEqual(before.AccessPolicies, after.AccessPolicies) {
 		details = append(details, "访问规则")

@@ -33,6 +33,13 @@ import type { Column } from './ui'
 import { routeURL, useHashRoute } from './router'
 import { clearLogFilters, logRange, logWindows, normalizeLogFilters } from './report-windows'
 
+function protectionReason(value?: string) {
+  if (!value) return undefined
+  const [kind, index] = value.split('_')
+  const fields: Record<string, string> = { ua: 'User-Agent', path: '路径', header: '请求头', list: 'IP 数据集' }
+  return fields[kind] ? fields[kind] + ' · 第 ' + index + ' 项' : value
+}
+
 function logQueryKey(params: URLSearchParams, nodeIds: string[]) {
   const filters = new URLSearchParams(params)
   filters.delete('view')
@@ -481,7 +488,9 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
             onClick={() => setStatus(String(row.status))}>
             <Chip tone={row.status >= 500 ? 'bad' : row.status >= 400 ? 'warn' : row.status >= 300 ? 'neutral' : 'good'}>{row.status}</Chip>
           </button>
-          {row.blockedBy && <small className="log-secondary">已拦截</small>}
+          {(row.blockedBy || row.protection) && <small className="log-secondary">已拦截</small>}
+          {row.rateStatus === 'REJECTED_DRY_RUN' && <small className="log-secondary">限流观察</small>}
+          {row.rateStatus === 'REJECTED' && <small className="log-secondary">已限流</small>}
         </div> : '—',
       }] : []),
       ...(show('耗时') || show('字节') ? [{
@@ -888,6 +897,8 @@ export default function Logs({ scope: embedded }: { scope?: LogScope } = {}) {
                 ['HTTP 协议', active.httpProtocol],
                 ['HTTP 状态', active.status],
                 ['封禁规则', active.blockedBy],
+                ['HTTP 防护命中', protectionReason(active.protection)],
+                ['请求限流', active.rateStatus === 'REJECTED_DRY_RUN' ? '仅观察 · 已超限' : active.rateStatus === 'REJECTED' ? '已拦截' : active.rateStatus === 'PASSED' ? '已通过' : undefined],
                 ['上游', <span className="mono">{active.upstream || '—'}</span>],
                 ['配置版本', active.revision],
                 ['响应字节', bytes(active.bytes)],

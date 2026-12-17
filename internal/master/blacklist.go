@@ -18,11 +18,13 @@ const blacklistRemovedKind = "blacklist-removed"
 
 type blacklistRule struct {
 	protocol.BlockedSource
-	Note      string     `json:"note,omitempty"`
-	NodeIDs   []string   `json:"nodeIds,omitempty"`
-	UpdatedAt string     `json:"updatedAt"`
-	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
-	Expired   bool       `json:"expired,omitempty"`
+	Automatic    bool       `json:"automatic,omitempty"`
+	PendingNodes []string   `json:"pendingNodes,omitempty"`
+	Note         string     `json:"note,omitempty"`
+	NodeIDs      []string   `json:"nodeIds,omitempty"`
+	UpdatedAt    string     `json:"updatedAt"`
+	ExpiresAt    *time.Time `json:"expiresAt,omitempty"`
+	Expired      bool       `json:"expired,omitempty"`
 }
 
 type blacklistNodeState struct {
@@ -51,6 +53,9 @@ type blacklistMachine struct {
 }
 
 func (s *Server) blacklistRoutes() {
+	s.conditionalRoute("GET /api/blacklist/auto", s.getAutoBan)
+	s.route("PUT /api/blacklist/auto", true, s.saveAutoBan)
+	s.route("POST /api/blacklist/auto/{id}/release", true, s.releaseAutoBan)
 	s.conditionalRoute("GET /api/blacklist", s.listBlacklist)
 	s.route("POST /api/blacklist", true, s.saveBlacklist)
 	s.route("PUT /api/blacklist/{id}", true, s.saveBlacklist)
@@ -279,6 +284,8 @@ func (s *Server) saveBlacklist(_ http.ResponseWriter, r *http.Request) (any, err
 		return nil, problem(400, "封禁到期时间须晚于当前时间")
 	}
 	input.Expired = false
+	input.Automatic = false
+	input.PendingNodes = nil
 	addresses := input.CIDRs
 	if !batch {
 		addresses = []string{input.CIDR}
@@ -492,6 +499,9 @@ func (s *Server) removeBlacklist(r *http.Request, ids []string, publish bool) (a
 			rule, err := load[blacklistRule](tx, blacklistKind, id)
 			if err != nil {
 				return err
+			}
+			if rule.Automatic {
+				rule.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 			}
 			if err := put(tx, blacklistRemovedKind, id, rule); err != nil {
 				return err

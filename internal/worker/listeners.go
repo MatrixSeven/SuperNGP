@@ -41,6 +41,7 @@ func RuntimeLimits(p protocol.LogPolicy, targetOS string) (string, int, error) {
 }
 
 type localConfig struct {
+	streamModule                                   string
 	IPv4, IPv6, LogsDir, OS, IngressDir, NginxUser string
 }
 

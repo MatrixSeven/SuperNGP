@@ -35,10 +35,15 @@ type runtimeState struct {
 	ActiveSince                         time.Time
 }
 type Runtime struct {
+	fetchNetwork         func(string, string) error
+	autoBan              *protocol.AutoBanPolicy
+	stream               streamSupport
 	Dir, Binary, Version string
 	state                runtimeState
 	stub                 bool
 	http2                bool
+	originTLS            bool
+	rateLimit            bool
 	realIP               bool
 	ipAccess             bool
 	accessControl        bool
@@ -78,12 +83,21 @@ func supportsHTTP2(version, build string) bool {
 	return false
 }
 func (r *Runtime) capabilities() []string {
-	features := []string{"static", "sse", protocol.HTTP01Capability, protocol.IPCertificateCapability, protocol.BodySizeCapability, protocol.RuntimeLimitsCapability, protocol.HTTPExtraCapability, protocol.RouteTuningCapability, protocol.HTTPPolicyCapability, protocol.LogFollowCapability, protocol.LogPageCapability, protocol.LogSeekCapability, protocol.LogStructuredCapability, protocol.HostMetricsCapability, "revision-high-water"}
+	features := []string{protocol.ProtectionCapability, "static", "sse", protocol.HTTP01Capability, protocol.IPCertificateCapability, protocol.BodySizeCapability, protocol.RuntimeLimitsCapability, protocol.HTTPExtraCapability, protocol.RouteTuningCapability, protocol.HTTPPolicyCapability, protocol.LogFollowCapability, protocol.LogPageCapability, protocol.LogSeekCapability, protocol.LogStructuredCapability, protocol.HostMetricsCapability, "revision-high-water"}
+	if r.rateLimit {
+		features = append(features, protocol.RateLimitCapability)
+	}
+	if r.stream.tcp {
+		features = append(features, protocol.StreamTCP)
+	}
+	if r.stream.udp {
+		features = append(features, protocol.StreamUDP)
+	}
 	if r.upstreamKeepalive {
 		features = append(features, protocol.UpstreamKeepaliveCapability)
 	}
 	if r.ipAccess {
-		features = append(features, protocol.IPAccessCapability, protocol.IPBlacklistCapability)
+		features = append(features, protocol.IPAccessCapability, protocol.IPBlacklistCapability, protocol.AutoBanCapability)
 	}
 	if r.accessControl {
 		features = append(features, protocol.AccessControlCapability)
@@ -99,6 +113,10 @@ func (r *Runtime) capabilities() []string {
 	}
 	features = append(features, protocol.ManagedIngressCapability, protocol.ServerNameRoutingCapability)
 	features = append(features, protocol.DomainStateCapability, protocol.TrafficDetailCapability)
+	features = append(features, protocol.UpstreamProbeCapability)
+	if r.originTLS {
+		features = append(features, protocol.OriginTLSCapability)
+	}
 	if r.local().checkIPv6() == nil {
 		features = append(features, protocol.IPv6Capability, protocol.HTTPIPv6Capability)
 	}
@@ -106,7 +124,8 @@ func (r *Runtime) capabilities() []string {
 }
 func (r *Runtime) local() localConfig {
 	return localConfig{
-		IPv4: r.state.BindIP, IPv6: r.state.BindIPv6, LogsDir: r.state.LogsDir,
+		streamModule: r.stream.module,
+		IPv4:         r.state.BindIP, IPv6: r.state.BindIPv6, LogsDir: r.state.LogsDir,
 		OS: runtime.GOOS, IngressDir: filepath.Join(r.Dir, "ingress"), NginxUser: r.state.NginxUser,
 	}
 }
@@ -150,7 +169,9 @@ func openRuntime(dataDir, binary string) (*Runtime, error) {
 	rt := &Runtime{Dir: dir, Binary: binary, Version: version, stub: strings.Contains(string(out), "--with-http_stub_status_module"), client: &http.Client{Timeout: 750 * time.Millisecond, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: noRedirect}, probeRequests: new(atomic.Int64)}
 	rt.http2 = supportsHTTP2(rt.Version, string(out))
 	flags := strings.Fields(string(out))
+	rt.originTLS = nginxVersionAtLeast(rt.Version, 1, 7, 0) && slices.Contains(flags, "--with-http_ssl_module")
 	rt.realIP = slices.Contains(flags, "--with-http_realip_module")
+	rt.rateLimit = nginxVersionAtLeast(rt.Version, 1, 17, 6) && !slices.Contains(flags, "--without-http_limit_req_module")
 	rt.ipAccess = !slices.Contains(flags, "--without-http_geo_module")
 	rt.accessControl = rt.ipAccess && !slices.Contains(flags, "--without-http_access_module")
 	rt.upstreamKeepalive = nginxVersionAtLeast(rt.Version, 1, 15, 3) && !strings.Contains(string(out), "--without-http_upstream_keepalive_module")
@@ -187,6 +208,7 @@ func openRuntime(dataDir, binary string) (*Runtime, error) {
 			return nil, err
 		}
 	}
+	rt.stream = rt.probeStream(flags)
 	return rt, nil
 }
 func noRedirect(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
@@ -337,6 +359,11 @@ func (r *Runtime) Apply(s protocol.Snapshot) error {
 	if s.Revision == r.state.Revision {
 		return r.recover()
 	}
+	for _, stream := range s.Streams {
+		if stream.Protocol == "tcp" && !r.stream.tcp || stream.Protocol == "udp" && !r.stream.udp {
+			return fmt.Errorf("本机 Nginx 不支持 %s 转发，请检查 stream 模块后重启 Worker", stream.Protocol)
+		}
+	}
 	for _, site := range s.Sites {
 		if site.Enabled && site.ListensIPv6() {
 			if err := r.local().checkIPv6(); err != nil {
@@ -370,6 +397,9 @@ func (r *Runtime) Apply(s protocol.Snapshot) error {
 			_ = os.RemoveAll(dir)
 		}
 	}()
+	if err = r.prepareNetworks(s, dir); err != nil {
+		return err
+	}
 	if err = writeSnapshot(s, dir, r.state.Port, r.state.Instance, r.stub, r.local()); err != nil {
 		return err
 	}

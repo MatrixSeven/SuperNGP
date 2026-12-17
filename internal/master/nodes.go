@@ -437,7 +437,7 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 			}
 		}
 		if m := in.Metrics; m != nil {
-			if len(m.Sites) > 4096 || len(m.Hosts) > protocol.MaxHostMetrics || len(m.BlocklistHits) > protocol.MaxHostMetrics {
+			if len(m.Sites) > 4096 || len(m.Hosts) > protocol.MaxHostMetrics || len(m.BlocklistHits) > protocol.MaxHostMetrics || len(m.AutoBanHits) > protocol.MaxAutoBanHits {
 				return problem(400, "指标数量超限")
 			}
 			if m.Time.IsZero() {
@@ -465,6 +465,8 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 				return e
 			}
 			m.BlocklistHits = nil // Counts have their own 24-hour retention.
+			events := m.AutoBanHits
+			m.AutoBanHits = nil
 			if n.Metrics == nil || !m.Time.Before(n.Metrics.Time) {
 				n.Metrics = m
 			}
@@ -472,8 +474,18 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 			if e != nil {
 				return e
 			}
-			if _, e = tx.Exec("INSERT OR IGNORE INTO samples(worker,time,body) VALUES(?,?,?)", node, m.Time.UnixMilli(), b); e != nil {
+			insert, e := tx.Exec("INSERT OR IGNORE INTO samples(worker,time,body) VALUES(?,?,?)", node, m.Time.UnixMilli(), b)
+			if e != nil {
 				return e
+			}
+			if len(events) > 0 {
+				if count, err := insert.RowsAffected(); err != nil {
+					return err
+				} else if count > 0 {
+					if err := recordAutoBans(tx, n, events); err != nil {
+						return err
+					}
+				}
 			}
 			if _, e = tx.Exec("DELETE FROM samples WHERE worker=? AND time<?", node, cutoff.UnixMilli()); e != nil {
 				return e
@@ -493,6 +505,9 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 	if in.Logs != nil {
 		s.finishLog(node, *in.Logs)
 	}
+	if in.UpstreamResult != nil {
+		s.finishUpstreamProbe(node, in.UpstreamResult)
+	}
 	advertiseCompact := !compact && slices.Contains(in.Capabilities, protocol.CompactHeartbeatCapability)
 	timer := time.NewTimer(workerLongPoll)
 	defer timer.Stop()
@@ -503,7 +518,7 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 		}
 		out, err := s.response(node, in)
 		out.CompactHeartbeat = advertiseCompact
-		if err != nil || out.Detach || out.Snapshot != nil || out.LogQuery != nil || out.Release != nil || out.CertificateJob != nil || fastMetricAck || in.ConfirmOnline {
+		if err != nil || out.Detach || out.Snapshot != nil || out.LogQuery != nil || out.UpstreamProbe != nil || out.Release != nil || out.CertificateJob != nil || fastMetricAck || in.ConfirmOnline {
 			return out, err
 		}
 		select {
@@ -608,6 +623,13 @@ func (s *Server) response(node string, in protocol.SyncRequest) (protocol.SyncRe
 		}
 	}
 	out.LogQuery = s.nextLog(node, in.ReadingLogPage)
+	out.AutoBan, out.AutoBanTag, err = workerAutoBan(s.db, n, in.AutoBanTag)
+	if err != nil {
+		return out, err
+	}
+	if out.Snapshot == nil && out.Release == nil && slices.Contains(in.Capabilities, protocol.UpstreamProbeCapability) {
+		out.UpstreamProbe = s.nextUpstreamProbe(node)
+	}
 	return out, nil
 }
 func revision(db queryer, node string, rev int64) (protocol.Snapshot, error) {

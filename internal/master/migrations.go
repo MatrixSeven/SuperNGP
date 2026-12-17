@@ -68,6 +68,10 @@ func sameRuntimeConfig(a, b protocol.Snapshot) bool {
 		s.Revision, s.Challenges = 0, nil
 		s.Sites = append([]protocol.Site(nil), s.Sites...)
 		s.Upstreams = append([]protocol.Upstream(nil), s.Upstreams...)
+		s.Streams = slices.Clone(s.Streams)
+		for i := range s.Streams {
+			s.Streams[i].Name = ""
+		}
 		// Nginx addresses listeners, upstreams and policies by ID.
 		for i := range s.Sites {
 			s.Sites[i].Name = ""
@@ -175,6 +179,8 @@ func (s *Server) stageMigration(_ http.ResponseWriter, r *http.Request) (any, er
 		if e != nil {
 			return e
 		}
+		// Site migration leaves node-local TCP/UDP listeners on the source.
+		draft.Streams = old.Streams
 		if !sameRuntimeConfig(draft, old) {
 			return problem(409, "来源节点有未发布的编辑，请先发布或还原")
 		}
@@ -190,7 +196,7 @@ func (s *Server) stageMigration(_ http.ResponseWriter, r *http.Request) (any, er
 			if !sameRuntimeConfig(current, installed) {
 				return problem(409, "目标节点有未发布的编辑，请先发布或还原")
 			}
-		} else if len(current.Sites) > 0 {
+		} else if len(current.Sites) > 0 || len(current.Streams) > 0 {
 			return problem(409, "请先发布目标节点上的现有服务")
 		}
 		sites, e := list[protocol.Site](tx, "site")

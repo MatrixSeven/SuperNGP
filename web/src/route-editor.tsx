@@ -2,9 +2,12 @@ import type { AccessPolicy, NodeRow, Route, Upstream } from './models'
 import { nodeName, scopeLabel, usable } from './upstream-editor'
 import { Field, LinkButton } from './ui'
 import { PolicySelect } from './AccessPolicies'
+import { OriginTLSFields, UpstreamProbe } from './origin'
 
 export function RouteEditor({
   route: r,
+  savedSiteId,
+  routeIndex,
   nodes,
   targetIds,
   upstreams,
@@ -13,6 +16,8 @@ export function RouteEditor({
   remove,
 }: {
   route: Route
+  savedSiteId?: string
+  routeIndex: number
   nodes: NodeRow[]
   targetIds: string[]
   upstreams: Upstream[]
@@ -184,7 +189,8 @@ export function RouteEditor({
                   type="url"
                   value={r.target || ''}
                   placeholder="http://127.0.0.1:8080"
-                  onChange={(e) => patch({ target: e.target.value })}
+                  onChange={(e) => patch({ target: e.target.value,
+                    originTls: /^http:\/\//i.test(e.target.value) ? undefined : r.originTls })}
                 />
               </Field>
             )}
@@ -202,6 +208,16 @@ export function RouteEditor({
           {incompatible && (
             <p className="danger-text">当前上游未覆盖全部目标机器，请更换上游组或调整目标节点。</p>
           )}
+          {!useGroup && (r.originTls || /^https:\/\//i.test(r.target || '')) && (
+            <OriginTLSFields policy={r.originTls} change={(originTls) => patch({ originTls })} />
+          )}
+          {useGroup && selected?.scheme === 'https' && (
+            <small className="hint">回源证书校验由上游组设置。{selected.originTls ? '期望域名为 ' + selected.originTls.serverName : '当前未开启校验。'}</small>
+          )}
+          {savedSiteId && (useGroup ? !!selected : !!r.target) ? (
+            <UpstreamProbe siteId={savedSiteId} routeIndex={routeIndex} group={selected}
+              nodes={nodes.filter((n) => targetIds.includes(n.id))} />
+          ) : <small className="hint">保存路由草稿后即可在目标机器测试连接，无需发布。</small>}
           <div className="checks">
             <label className="check">
               <input

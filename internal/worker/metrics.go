@@ -193,6 +193,9 @@ func queueMetrics(existing []protocol.Metrics, newest protocol.Metrics) []protoc
 		if age > 24*time.Hour {
 			m.BlocklistHits = nil
 		}
+		if age > 3*time.Minute {
+			m.AutoBanHits = nil
+		}
 		width := time.Minute
 		if age >= 48*time.Hour {
 			width = 24 * time.Hour
@@ -266,6 +269,10 @@ func mergeMetrics(a, b protocol.Metrics) (protocol.Metrics, bool) {
 		}
 	}
 	b.BlocklistHits = hits
+	if len(a.AutoBanHits) > 0 && len(b.AutoBanHits) < protocol.MaxAutoBanHits {
+		events := slices.Concat(a.AutoBanHits, b.AutoBanHits)
+		b.AutoBanHits = events[max(0, len(events)-protocol.MaxAutoBanHits):]
+	}
 	b.Hosts = slices.Collect(maps.Values(byHost))
 	sort.Slice(b.Hosts, func(i, j int) bool {
 		if b.Hosts[i].SiteID != b.Hosts[j].SiteID {

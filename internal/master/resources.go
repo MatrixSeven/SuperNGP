@@ -41,6 +41,18 @@ func normalizeRoutes(site *protocol.Site) {
 
 func resolveSite(db queryer, draft protocol.Site, node string) (protocol.Site, []protocol.Upstream, error) {
 	site := draft
+	if draft.Protection != nil {
+		p := *draft.Protection
+		p.Lists = slices.Clone(p.Lists)
+		for i, ref := range p.Lists {
+			item, err := snapshotRef[networkList](db, networkKind, ref.ID)
+			if err != nil {
+				return site, nil, problem(400, "IP 数据集不存在，请重新选择")
+			}
+			p.Lists[i].Digest = item.Digest
+		}
+		site.Protection = &p
+	}
 	site.NodeIDs = nil
 	if site.ManagedIngress != nil && site.RedirectHTTPS {
 		if site.HTTPPort == 0 || site.HTTPSPort == 0 {
@@ -124,6 +136,9 @@ func mappingNode(db queryer, id string) (Node, error) {
 }
 
 func validateSiteDraft(db queryer, site protocol.Site) error {
+	if err := checkSiteStreams(db, site); err != nil {
+		return err
+	}
 	for _, route := range site.Routes {
 		if route.StaticPath != "" {
 			return problem(400, "请通过 staticPaths 按 Worker 配置静态目录")
@@ -218,6 +233,17 @@ func validateUpstreamDraft(db queryer, u protocol.Upstream) error {
 			return err
 		}
 	}
+	streams, err := list[streamDraft](db, "stream")
+	if err != nil {
+		return err
+	}
+	for _, stream := range streams {
+		if stream.UpstreamID == u.ID {
+			if _, err := resolveStreamUpstream(u, stream); err != nil {
+				return err
+			}
+		}
+	}
 	sites, err := list[protocol.Site](db, "site")
 	if err != nil {
 		return err
@@ -239,6 +265,9 @@ func checkCapabilities(n Node, snap protocol.Snapshot) error {
 		return problem(409, "Worker %s 尚未报告 %s 能力，请升级后下发黑名单", n.Name, protocol.IPBlacklistCapability)
 	}
 	for _, u := range snap.Upstreams {
+		if u.OriginTLS != nil && !slices.Contains(n.Capabilities, protocol.OriginTLSCapability) {
+			return problem(409, "Worker %s 尚未报告 %s 能力，请升级后开启上游证书校验", n.Name, protocol.OriginTLSCapability)
+		}
 		if u.Keepalive > 0 && !slices.Contains(n.Capabilities, protocol.UpstreamKeepaliveCapability) {
 			return problem(409, "Worker %s 未报告 %s 能力，无法应用上游 %s 的 Keepalive 配置", n.Name, protocol.UpstreamKeepaliveCapability, u.Name)
 		}
@@ -286,6 +315,9 @@ func checkCapabilities(n Node, snap protocol.Snapshot) error {
 			return err
 		}
 		for _, r := range site.Routes {
+			if err := check(r.OriginTLS != nil, protocol.OriginTLSCapability); err != nil {
+				return err
+			}
 			if err := check(r.CacheStatic, protocol.HTTPPolicyCapability); err != nil {
 				return err
 			}

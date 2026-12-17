@@ -129,6 +129,27 @@ func (s *Server) updateGeoIP(settings geoIPSettings) error {
 			return err
 		}
 	}
+	resp, err := networkDownload(ctx, target.String())
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.ContentLength > geoIPMaxBytes {
+		return errors.New("地理位置库超过 192 MiB")
+	}
+	g := &s.geoIP
+	g.mu.Lock()
+	g.status.Total = max(0, resp.ContentLength)
+	g.mu.Unlock()
+	progress := &geoIPDownloadProgress{Reader: io.LimitReader(resp.Body, geoIPMaxBytes+1), store: g}
+	return s.readGeoIP(progress)
+}
+
+func networkDownload(ctx context.Context, raw string) (*http.Response, error) {
+	target, err := geoIPHTTPS(raw)
+	if err != nil {
+		return nil, err
+	}
 	transport := &http.Transport{
 		DialContext: dialGeoIPSource, TLSHandshakeTimeout: 10 * time.Second, ForceAttemptHTTP2: true,
 		ResponseHeaderTimeout: 20 * time.Second, MaxResponseHeaderBytes: 1 << 20,
@@ -142,28 +163,25 @@ func (s *Server) updateGeoIP(settings geoIPSettings) error {
 	}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
-		return errors.New("下载地址无效")
+		return nil, errors.New("下载地址无效")
 	}
 	resp, err := client.Do(req)
 	if err != nil {
 		var ue *url.Error
 		if errors.As(err, &ue) {
-			return fmt.Errorf("下载失败：%v", ue.Err)
+			return nil, fmt.Errorf("下载失败：%v", ue.Err)
 		}
-		return errors.New("无法连接下载地址")
+		return nil, errors.New("无法连接下载地址")
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("下载地址返回 HTTP %d", resp.StatusCode)
+		resp.Body.Close()
+		return nil, fmt.Errorf("下载地址返回 HTTP %d", resp.StatusCode)
 	}
-	if resp.ContentLength > geoIPMaxBytes {
-		return errors.New("地理位置库超过 192 MiB")
-	}
+	return resp, nil
+}
+
+func (s *Server) readGeoIP(progress *geoIPDownloadProgress) error {
 	g := &s.geoIP
-	g.mu.Lock()
-	g.status.Total = max(0, resp.ContentLength)
-	g.mu.Unlock()
-	progress := &geoIPDownloadProgress{Reader: io.LimitReader(resp.Body, geoIPMaxBytes+1), store: g}
 	body := bufio.NewReader(progress)
 	var stream io.Reader = body
 	if head, _ := body.Peek(2); len(head) == 2 && head[0] == 0x1f && head[1] == 0x8b {

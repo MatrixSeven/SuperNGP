@@ -59,6 +59,7 @@ type JoinResponse struct {
 }
 
 type Route struct {
+	OriginTLS      *OriginTLS        `json:"originTls,omitempty"`
 	CacheStatic    bool              `json:"cacheStatic,omitempty"`
 	Path           string            `json:"path"`
 	Match          string            `json:"match,omitempty"` // prefix (default) or exact
@@ -84,6 +85,7 @@ type UpstreamServer struct {
 }
 
 type Upstream struct {
+	OriginTLS   *OriginTLS                  `json:"originTls,omitempty"`
 	ID          string                      `json:"id"`
 	Name        string                      `json:"name"`
 	Algorithm   string                      `json:"algorithm"`        // round_robin, least_conn, ip_hash
@@ -99,6 +101,7 @@ type Upstream struct {
 }
 
 type Site struct {
+	Protection          *Protection     `json:"protection,omitempty"`
 	LocalIngress        string          `json:"localIngress,omitempty"`
 	ManagedIngress      *ManagedIngress `json:"managedIngress,omitempty"`
 	DefaultHTTP         bool            `json:"defaultHttp,omitempty"`
@@ -212,6 +215,7 @@ type LogPolicy struct {
 const HTTPExtraCapability = "http-extra"
 
 type Snapshot struct {
+	Streams              []Stream        `json:"streams,omitempty"`
 	Revision             int64           `json:"revision"`
 	Sites                []Site          `json:"sites"`
 	Upstreams            []Upstream      `json:"upstreams"`
@@ -224,6 +228,7 @@ type Snapshot struct {
 }
 
 type Metrics struct {
+	AutoBanHits     []AutoBanHit     `json:"autoBanHits,omitempty"`
 	LogPendingBytes int64            `json:"logPendingBytes,omitempty"`
 	LogSkippedBytes int64            `json:"logSkippedBytes,omitempty"`
 	LogLagSeconds   int64            `json:"logLagSeconds,omitempty"`
@@ -297,6 +302,8 @@ type TrafficDetail struct {
 }
 
 type LogEntry struct {
+	RateStatus     string            `json:"rateStatus,omitempty"`
+	Protection     string            `json:"protection,omitempty"`
 	Time           time.Time         `json:"time"`
 	Kind           string            `json:"kind"`
 	SiteID         string            `json:"siteId,omitempty"`
@@ -365,24 +372,29 @@ func (r *UpgradeResult) Matches(releaseID, attempt string) bool {
 }
 
 type SyncRequest struct {
-	ConfirmOnline        bool           `json:"confirmOnline,omitempty"`
-	RevisionHighWater    int64          `json:"revisionHighWater,omitempty"`
-	NodeID               string         `json:"nodeId"`
-	NodeInfoTag          string         `json:"nodeInfoTag,omitempty"`
-	Version              string         `json:"version,omitempty"`
-	NginxVersion         string         `json:"nginxVersion,omitempty"`
-	Capabilities         []string       `json:"capabilities,omitempty"`
-	AppliedRevision      int64          `json:"appliedRevision"`
-	AttemptedRevision    int64          `json:"attemptedRevision"`
-	ApplyError           string         `json:"applyError,omitempty"`
-	Metrics              *Metrics       `json:"metrics,omitempty"`
-	Logs                 *LogResult     `json:"logs,omitempty"`
-	ReadingLogPage       bool           `json:"readingLogPage,omitempty"`
-	Upgrade              *UpgradeResult `json:"upgrade,omitempty"`
-	ActiveCertificateJob string         `json:"activeCertificateJob,omitempty"`
+	AutoBanTag           string          `json:"autoBanTag,omitempty"`
+	UpstreamResult       *UpstreamResult `json:"upstreamResult,omitempty"`
+	ConfirmOnline        bool            `json:"confirmOnline,omitempty"`
+	RevisionHighWater    int64           `json:"revisionHighWater,omitempty"`
+	NodeID               string          `json:"nodeId"`
+	NodeInfoTag          string          `json:"nodeInfoTag,omitempty"`
+	Version              string          `json:"version,omitempty"`
+	NginxVersion         string          `json:"nginxVersion,omitempty"`
+	Capabilities         []string        `json:"capabilities,omitempty"`
+	AppliedRevision      int64           `json:"appliedRevision"`
+	AttemptedRevision    int64           `json:"attemptedRevision"`
+	ApplyError           string          `json:"applyError,omitempty"`
+	Metrics              *Metrics        `json:"metrics,omitempty"`
+	Logs                 *LogResult      `json:"logs,omitempty"`
+	ReadingLogPage       bool            `json:"readingLogPage,omitempty"`
+	Upgrade              *UpgradeResult  `json:"upgrade,omitempty"`
+	ActiveCertificateJob string          `json:"activeCertificateJob,omitempty"`
 }
 
 type SyncResponse struct {
+	AutoBanTag       string          `json:"autoBanTag,omitempty"`
+	AutoBan          *AutoBanPolicy  `json:"autoBan,omitempty"`
+	UpstreamProbe    *UpstreamProbe  `json:"upstreamProbe,omitempty"`
 	Detach           bool            `json:"detach,omitempty"`
 	CompactHeartbeat bool            `json:"compactHeartbeat,omitempty"`
 	NeedNodeInfo     bool            `json:"needNodeInfo,omitempty"`

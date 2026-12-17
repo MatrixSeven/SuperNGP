@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"super-ngp/internal/protocol"
@@ -290,6 +291,7 @@ func (s *Server) changeBlacklistScope(_ http.ResponseWriter, r *http.Request) (a
 			seen[rule.CIDR] = true
 			original = append(original, rule)
 			rule.SiteID, rule.Domain, rule.NodeIDs = input.SiteID, input.Domain, input.NodeIDs
+			rule.Automatic, rule.PendingNodes = false, nil
 			rule.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 			if err := put(tx, blacklistKind, rule.ID, rule); err != nil {
 				return err
@@ -322,6 +324,11 @@ func (s *Server) changeBlacklistScope(_ http.ResponseWriter, r *http.Request) (a
 }
 
 func (s *Server) expireBlacklist(now time.Time) error {
+	_, err := s.updateTemporaryBans(now, "")
+	return err
+}
+
+func (s *Server) updateTemporaryBans(now time.Time, releaseID string) (map[string]int64, error) {
 	revisions := map[string]int64{}
 	err := transaction(s.db, func(tx *sql.Tx) error {
 		rules, err := list[blacklistRule](tx, blacklistKind)
@@ -334,10 +341,16 @@ func (s *Server) expireBlacklist(now time.Time) error {
 		}
 		expired := []blacklistRule{}
 		for _, rule := range rules {
-			if rule.ExpiresAt == nil || rule.ExpiresAt.After(now) {
+			if releaseID != "" {
+				if rule.ID != releaseID || !rule.Automatic {
+					continue
+				}
+				rule.ExpiresAt = &now
+			} else if rule.ExpiresAt == nil || rule.ExpiresAt.After(now) {
 				continue
 			}
 			rule.Expired, rule.UpdatedAt = true, now.UTC().Format(time.RFC3339Nano)
+			rule.PendingNodes = nil
 			if err := put(tx, blacklistRemovedKind, rule.ID, rule); err != nil {
 				return err
 			}
@@ -350,10 +363,24 @@ func (s *Server) expireBlacklist(now time.Time) error {
 			expired = append(expired, rule)
 			pending = append(pending, rule.ID)
 		}
-		if len(pending) == 0 {
+		var additions []blacklistRule
+		var protected []string
+		action, source := "expired", "system"
+		if releaseID != "" {
+			if len(expired) == 0 {
+				return problem(409, "该自动封禁已解除或不存在")
+			}
+			action, source = "released", "manual"
+		} else {
+			additions, protected, err = s.newAutoBans(tx, rules, now)
+			if err != nil {
+				return err
+			}
+		}
+		if len(pending) == 0 && len(additions) == 0 {
 			return nil
 		}
-		if err := s.recordBlacklistAudit(tx, "expired", "system", "", expired); err != nil {
+		if err := s.recordBlacklistAudit(tx, action, source, "", expired); err != nil {
 			return err
 		}
 		nodes, err := list[Node](tx, "node")
@@ -361,6 +388,7 @@ func (s *Server) expireBlacklist(now time.Time) error {
 			return err
 		}
 		expiryIDs, retry := make(map[string]bool, len(pending)), make(map[string]bool)
+		deferred := make(map[string][]string)
 		for _, id := range pending {
 			expiryIDs[id] = true
 		}
@@ -373,7 +401,8 @@ func (s *Server) expireBlacklist(now time.Time) error {
 				return err
 			}
 			var removed []string
-			// Expiry only revokes existing rules, without publishing any draft.
+			// Only alter the named rules in the desired snapshot. Publishing
+			// the full blacklist here would also deploy unrelated drafts.
 			snap.BlockedSources = slices.DeleteFunc(snap.BlockedSources, func(rule protocol.BlockedSource) bool {
 				if !expiryIDs[rule.ID] {
 					return false
@@ -381,7 +410,24 @@ func (s *Server) expireBlacklist(now time.Time) error {
 				removed = append(removed, rule.ID)
 				return true
 			})
-			if len(removed) == 0 {
+			before := len(snap.BlockedSources)
+			for _, rule := range additions {
+				if len(rule.PendingNodes) > 0 && !slices.Contains(rule.PendingNodes, node.ID) ||
+					!blacklistTarget(node.ID, snap, rule) ||
+					slices.ContainsFunc(snap.BlockedSources, func(b protocol.BlockedSource) bool { return b.ID == rule.ID }) {
+					continue
+				}
+				if !slices.Contains(node.Capabilities, protocol.IPBlacklistCapability) {
+					deferred[rule.ID] = append(deferred[rule.ID], node.ID)
+					continue
+				}
+				snap.BlockedSources = append(snap.BlockedSources, rule.BlockedSource)
+			}
+			if len(snap.BlockedSources) > before {
+				exempt := slices.Concat(snap.BlacklistExemptHosts, protected)
+				slices.Sort(exempt)
+				snap.BlacklistExemptHosts = slices.Compact(exempt)
+			} else if len(removed) == 0 {
 				continue
 			}
 			if len(snap.BlockedSources) == 0 {
@@ -400,8 +446,12 @@ func (s *Server) expireBlacklist(now time.Time) error {
 				for _, id := range removed {
 					retry[id] = true
 				}
+				for _, addition := range snap.BlockedSources[before:] {
+					deferred[addition.ID] = append(deferred[addition.ID], node.ID)
+				}
 				continue
 			}
+			slices.SortFunc(snap.BlockedSources, func(a, b protocol.BlockedSource) int { return strings.Compare(a.ID, b.ID) })
 			if _, err := validateRendered(snap); err != nil {
 				return err
 			}
@@ -409,6 +459,14 @@ func (s *Server) expireBlacklist(now time.Time) error {
 				return err
 			}
 			revisions[node.ID] = node.DesiredRevision
+		}
+		for _, rule := range additions {
+			if !slices.Equal(rule.PendingNodes, deferred[rule.ID]) {
+				rule.PendingNodes = deferred[rule.ID]
+				if err := put(tx, blacklistKind, rule.ID, rule); err != nil {
+					return err
+				}
+			}
 		}
 		for _, id := range pending {
 			if !retry[id] {
@@ -420,10 +478,10 @@ func (s *Server) expireBlacklist(now time.Time) error {
 		return nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for id := range revisions {
 		s.wake(id)
 	}
-	return nil
+	return revisions, nil
 }

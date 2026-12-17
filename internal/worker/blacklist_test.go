@@ -110,6 +110,10 @@ func TestRealBlacklistScopeRealIPAndExistingAccessRules(t *testing.T) {
 	// unprivileged test process while retaining Nginx's location processing.
 	snap.Revision++
 	snap.Sites[0].HTTPPort = 80
+	snap.Sites[0].Protection = &protocol.Protection{
+		Maintenance: &protocol.Maintenance{},
+		Blocks:      []protocol.MatchRule{{Field: "path", Match: "prefix", Value: "/.well-known/"}},
+	}
 	snap.Challenges = []protocol.Challenge{{Domain: alpha, Token: "Valid_Test", KeyAuthorization: "Valid_Test.challenge"}}
 	const fixture = "blacklist-http01"
 	dir := filepath.Join(r.Dir, "revisions", fixture)
@@ -139,4 +143,6 @@ func TestRealBlacklistScopeRealIPAndExistingAccessRules(t *testing.T) {
 	}
 	check("http", acmePort, "127.0.0.2", blocked, alpha, "/.well-known/acme-challenge/Valid_Test", 200, "Valid_Test.challenge")
 	check("http", acmePort, "127.0.0.2", blocked, alpha, "/.well-known/acme-challenge/valid_test", 403, "")
+	check("http", acmePort, "127.0.0.2", allowed, beta, "/.well-known/acme-challenge/Valid_Test", 403, "")
+	check("http", acmePort, "127.0.0.2", allowed, alpha, "/.well-known/acme-challenge/valid_test", 403, "")
 }

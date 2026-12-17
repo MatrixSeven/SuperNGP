@@ -12,9 +12,10 @@ import (
 const hstsHeader = `add_header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload" always;`
 
 type routePolicy struct {
-	hsts, tls bool
-	revision  int64
-	access    *protocol.IPAccess
+	revisionDir string
+	hsts, tls   bool
+	revision    int64
+	access      *protocol.IPAccess
 }
 
 func writeHTTPStorage(b *strings.Builder, s protocol.Snapshot, local localConfig, instance string) {

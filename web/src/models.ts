@@ -58,7 +58,13 @@ export interface AccessPolicy {
   entries: { cidr: string; note?: string }[]
   updatedAt?: string
 }
+export interface OriginTLS {
+  serverName: string
+  disableSni?: boolean
+  caPem?: string
+}
 export interface Route {
+  originTls?: OriginTLS
   accessPolicyId?: string
   type?: 'proxy' | 'static'
   match?: 'prefix' | 'exact'
@@ -89,7 +95,20 @@ export interface ConfigPreview {
   comparisonWarning?: string
 }
 
+export interface MatchRule {
+  field: 'ua' | 'path' | 'header'
+  match: 'contains' | 'prefix' | 'equals'
+  header?: string
+  value: string
+}
+export interface Protection {
+  rate?: { prefix?: string; rps: number; burst?: number; observe?: boolean }
+  blocks?: MatchRule[]
+  lists?: { id: string }[]
+  maintenance?: { message?: string; except?: string[] }
+}
 export interface Site {
+  protection?: Protection
   accessPolicyId?: string
   id: string
   name: string
@@ -122,6 +141,7 @@ export interface Backend {
   backup: boolean
 }
 export interface Upstream {
+  originTls?: OriginTLS
   scope?: '' | 'shared' | 'workers'
   nodeIds?: string[]
   nodeServers?: Record<string, Backend[]>
@@ -215,6 +235,8 @@ export interface Policy {
 export interface LogRow {
   nodeId?: string
   blockedBy?: string
+  protection?: string
+  rateStatus?: string
   time: string
   kind: string
   siteId?: string

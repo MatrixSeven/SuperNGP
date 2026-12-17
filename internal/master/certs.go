@@ -650,6 +650,7 @@ func (s *Server) startBackground() {
 				return
 			case <-timer.C:
 				s.maintenance(first)
+				s.updateNetworkLists(false)
 				first = false
 				timer.Reset(time.Hour)
 			}

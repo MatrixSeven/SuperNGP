@@ -127,6 +127,9 @@ func (s *Server) startGeoIPUpdate(_ http.ResponseWriter, r *http.Request) (any, 
 	go func() {
 		defer s.wg.Done()
 		err := s.updateGeoIP(resolved)
+		if err == nil {
+			s.updateNetworkLists(true)
+		}
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		g.status.Phase = "idle"

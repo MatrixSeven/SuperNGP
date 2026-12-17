@@ -95,6 +95,9 @@ func armRecovery(db queryer, n *Node, label string) error {
 		for _, site := range snap.Sites {
 			r.BackupServices = append(r.BackupServices, site.Name)
 		}
+		for _, stream := range snap.Streams {
+			r.BackupServices = append(r.BackupServices, "四层转发 · "+stream.Name)
+		}
 	}
 	n.Recovery = r
 	n.AppliedRevision, n.AttemptedRevision, n.ApplyError = 0, 0, ""
@@ -228,7 +231,7 @@ func (s *Server) recoverNode(_ http.ResponseWriter, req *http.Request) (any, err
 		} else if snap.LogPolicy, e = logPolicy(tx); e != nil {
 			return e
 		}
-		if len(snap.Sites) == 0 && !in.AllowEmpty {
+		if len(snap.Sites) == 0 && len(snap.Streams) == 0 && !in.AllowEmpty {
 			return problem(409, "备份目标未包含站点，须明确确认空配置")
 		}
 		if e = checkExistingSites(tx, snap); e != nil {

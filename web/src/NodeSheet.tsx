@@ -174,6 +174,8 @@ export function NodeDetail({
                               static: '静态目录',
                               sse: 'SSE',
                               http2: 'HTTP/2',
+                              'stream-tcp': 'TCP 转发',
+                              'stream-udp': 'UDP 转发',
                               'acme-http01': 'HTTP-01 签发',
                               'revision-high-water': '持久化修订水位',
                               ipv6: 'IPv4/IPv6 双栈',

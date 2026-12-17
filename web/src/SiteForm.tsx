@@ -7,6 +7,7 @@ import type { AccessPolicy, Cert, NodeRow, Site, Upstream } from './models'
 import { bindingNodes, NodeChecks } from './node-ui'
 import { usable } from './upstream-editor'
 import { RouteEditor } from './route-editor'
+import { ProtectionEditor } from './Protection'
 import { PolicySelect } from './AccessPolicies'
 
 function editorDefaults(site: Site) {
@@ -63,6 +64,7 @@ export default function SiteForm({
   const automaticHTTP = !!(site.managedIngress && site.redirectHttps)
   const hasCustomHTTP = !!site.managedIngress?.http?.trim()
   const needs = [
+    ...(site.protection ? ['http-protection'] : []),
     ...(site.localIngress ? ['local-ingress-profile'] : []),
     ...(site.managedIngress ? ['managed-ingress'] : []),
     ...(domainPatterns.trim() || site.defaultHttps ? ['server-name-routing'] : []),
@@ -71,6 +73,7 @@ export default function SiteForm({
     ...(site.ipAccess && site.ipAccess.mode !== 'off' ? ['site-ip-access'] : []),
     ...(site.ipAccess?.sourceHeader ? ['site-ip-realip'] : []),
     ...(site.routes.some((route) => route.match === 'exact' || route.proxyHost) ? ['route-tuning'] : []),
+    ...(site.routes.some((route) => route.originTls || upstreams.some((u) => u.id === route.upstreamId && u.originTls)) ? ['origin-tls'] : []),
     ...(site.routes.some((route) => upstreams.some((upstream) => upstream.id === route.upstreamId && !!upstream.keepalive)) ? ['upstream-keepalive'] : []),
     ...(site.accessPolicyId || site.routes.some((route) => route.accessPolicyId) ? ['access-control'] : []),
     ...(site.httpPort && (site.httpIpv6 ?? site.ipv6) || site.httpsPort && site.ipv6 ? ['ipv6'] : []),
@@ -116,6 +119,10 @@ export default function SiteForm({
         .filter(Boolean),
       serverNamePatterns: custom ? domainPatterns.split('\n').map((pattern) => pattern.trim()).filter(Boolean) : [],
     }
+    const maintenance = payload.protection?.maintenance
+    if (maintenance?.except) payload.protection = { ...payload.protection, maintenance: {
+      ...maintenance, except: maintenance.except.map(p => p.trim()).filter(Boolean),
+    } }
     if (!payload.domains.length || !site.routes.length && !custom) throw Error('请至少添加一个域名和一条路由')
     if (site.managedIngress && (
       site.httpPort > 0 && !automaticHTTP && !hasCustomHTTP ||
@@ -258,6 +265,8 @@ export default function SiteForm({
           <RouteEditor
             key={i}
             route={r}
+            savedSiteId={!configChanged ? site.id : undefined}
+            routeIndex={i}
             targetIds={targets}
             nodes={options}
             upstreams={upstreams}
@@ -378,6 +387,7 @@ export default function SiteForm({
         </div>}
       </section>
 
+      <ProtectionEditor value={site.protection} change={(p) => field('protection', p)} />
       {!custom && <details className="form-section-collapse" open={hasAdvanced || undefined}>
         <summary>高级 HTTP 与安全策略 <small className="hint">{[site.http2 && 'H2', site.hsts && 'HSTS', site.ipv6 && '双栈'].filter(Boolean).join(' · ')}</small></summary>
         <div className="stack">

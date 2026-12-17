@@ -82,7 +82,7 @@ export async function request<T>(
       validators.delete(path)
     }
   }
-  if (method !== 'GET' && /^(?:\/(?:services|upstreams|access-policies|blacklist|log-policy|publish)(?:\/|$)|\/nodes\/[^/]+\/(?:publish|rollback|reapply)$)/.test(path)) {
+  if (method !== 'GET' && path !== '/upstreams/probe' && /^(?:\/(?:services|upstreams|streams|access-policies|blacklist|log-policy|publish)(?:\/|$)|\/nodes\/[^/]+\/(?:publish|rollback|reapply)$)/.test(path)) {
     window.dispatchEvent(new Event('publication-changed'))
   }
   return result as T

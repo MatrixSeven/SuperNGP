@@ -399,6 +399,7 @@ type fileCursor struct {
 	Skipping     bool  `json:"skipping,omitempty"`
 }
 type sampler struct {
+	autoBan                          map[autoBanKey]autoBanWindow
 	catchUp                          bool
 	previousRequests, previousProbes int64
 	hasRequests                      bool
@@ -471,6 +472,7 @@ func (s *sampler) collect(r *Runtime) (*protocol.Metrics, error) {
 	stats := map[string]*protocol.SiteMetrics{}
 	hosts := map[protocol.HostKey]protocol.HostMetrics{}
 	hits := map[string]int64{}
+	counter := s.autoBanCounter(r, m)
 	// Limit both work per pass and backlog. Prefer the newest segments and
 	// discard only statistics, never the underlying log. Keep at most two
 	// additional passes queued even when input outpaces sampling.
@@ -513,7 +515,7 @@ func (s *sampler) collect(r *Runtime) (*protocol.Metrics, error) {
 		}
 		if budget > 0 && size > pos.Offset {
 			n := min(size-pos.Offset, budget)
-			err = countLogLines(io.NewSectionReader(f, pos.Offset, n), &pos, stats, hosts, hits)
+			err = countLogLines(io.NewSectionReader(f, pos.Offset, n), &pos, stats, hosts, hits, counter)
 			budget -= n
 		}
 		f.Close()
@@ -557,7 +559,7 @@ func (s *sampler) collect(r *Runtime) (*protocol.Metrics, error) {
 	}
 	return m, nil
 }
-func countLogLines(r io.Reader, pos *fileCursor, stats map[string]*protocol.SiteMetrics, hosts map[protocol.HostKey]protocol.HostMetrics, hits map[string]int64) error {
+func countLogLines(r io.Reader, pos *fileCursor, stats map[string]*protocol.SiteMetrics, hosts map[protocol.HostKey]protocol.HostMetrics, hits map[string]int64, counter *autoBanCounter) error {
 	return readLogLines(r, pos, func(line []byte) bool {
 		var entry struct {
 			SiteID    string  `json:"siteId"`
@@ -575,6 +577,8 @@ func countLogLines(r io.Reader, pos *fileCursor, stats map[string]*protocol.Site
 			if _, seen := hits[id]; seen || len(hits) < protocol.MaxHostMetrics {
 				hits[id]++
 			}
+		} else if counter != nil && entry.Status/100 == 4 && entry.BlockedBy == "" {
+			counter.observe(entry.SiteID, entry.Host, entry.Status, line)
 		}
 		v := stats[entry.SiteID]
 		if v == nil {

@@ -40,6 +40,7 @@ type Server struct {
 	logs               map[string]*logJob
 	nodeMu             sync.Mutex
 	watch              map[string]chan struct{}
+	upstreamProbes     map[string]*upstreamProbeJob
 	dnsMu              sync.Mutex
 	issueMu            sync.Mutex
 	issuing            map[string]bool
@@ -48,6 +49,7 @@ type Server struct {
 	maintenanceStarted time.Time
 	deltas             releaseDeltaCache
 	geoIP              geoIPStore
+	networkMu          sync.Mutex
 	consoleIP          consoleIPStore
 }
 type attempt struct {
@@ -200,6 +202,7 @@ func (s *Server) routes() {
 	s.tagRoutes()
 	s.observationRoutes()
 	s.geoIPRoutes()
+	s.networkRoutes()
 	s.certificateRoutes()
 	s.sslMonitorRoutes()
 	s.wechatRoutes()

@@ -10,6 +10,7 @@ import (
 )
 
 func (s *Server) upstreamRoutes() {
+	s.route("POST /api/upstreams/probe", true, s.probeUpstream)
 	s.route("POST /api/upstreams/preview", true, s.previewUpstream)
 	s.route("POST /api/upstreams/batch-delete", true, s.batchDeleteUpstreams)
 	s.route("DELETE /api/upstreams/{id}", true, func(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -88,6 +89,15 @@ func (s *Server) deleteUpstreams(ids []string) error {
 		selected[id] = true
 	}
 	return transaction(s.db, func(tx *sql.Tx) error {
+		streams, err := list[streamDraft](tx, "stream")
+		if err != nil {
+			return err
+		}
+		for _, stream := range streams {
+			if selected[stream.UpstreamID] {
+				return problem(409, "四层入口 %s 正在使用上游 %s", stream.Name, stream.UpstreamID)
+			}
+		}
 		sites, err := list[protocol.Site](tx, "site")
 		if err != nil {
 			return err

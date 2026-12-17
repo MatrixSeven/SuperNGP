@@ -368,7 +368,12 @@ func Agent(ctx context.Context, dataDir, version string) error {
 			stopMetrics()
 			return r.runDetached(ctx, id)
 		}
+		if report.AutoBanTag != resp.AutoBanTag {
+			r.autoBan = resp.AutoBan
+			report.AutoBanTag = resp.AutoBanTag
+		}
 		report.Logs = nil
+		report.UpstreamResult = nil
 		if report.Metrics != nil {
 			metricAck = report.Metrics.Time
 			// Offer the acknowledgement before the next poll so the metrics
@@ -381,7 +386,13 @@ func Agent(ctx context.Context, dataDir, version string) error {
 			if rev != report.AttemptedRevision || time.Since(lastAttempt) > 30*time.Second {
 				lastAttempt = time.Now()
 				report.AttemptedRevision = rev
-				if err := r.Apply(*resp.Snapshot); err != nil {
+				// Bound the total download time, even when the revision uses several lists.
+				files, cancel := context.WithTimeout(ctx, 25*time.Second)
+				r.fetchNetwork = func(digest, dst string) error { return client.fetchNetwork(files, digest, dst) }
+				err := r.Apply(*resp.Snapshot)
+				cancel()
+				r.fetchNetwork = nil
+				if err != nil {
 					report.ApplyError = err.Error()
 					r.note("error", fmt.Sprintf("apply %d: %s", rev, err))
 				} else {
@@ -396,6 +407,9 @@ func Agent(ctx context.Context, dataDir, version string) error {
 		}
 		if resp.CertificateJob != nil {
 			jobs.offer(*resp.CertificateJob)
+		}
+		if resp.UpstreamProbe != nil {
+			report.UpstreamResult = probeUpstream(ctx, *resp.UpstreamProbe)
 		}
 		if query := resp.LogQuery; query != nil {
 			if !query.Page {
@@ -440,7 +454,7 @@ func Agent(ctx context.Context, dataDir, version string) error {
 			}
 		}
 		// Supports servers returning an empty response immediately and avoids busy polling.
-		if resp.Snapshot == nil && resp.LogQuery == nil {
+		if resp.Snapshot == nil && resp.LogQuery == nil && resp.UpstreamProbe == nil {
 			delay := 250 * time.Millisecond
 			if resp.Release != nil && download != nil {
 				// Older Masters continue offering the same release in every response.

@@ -31,6 +31,7 @@ class Console(unittest.TestCase):
 
     def setUp(self):
         self.site, self.node = SITE.copy(), NODE.copy()
+        self.streams = []
         self.targets = ["n"]
         self.monitors = [MONITOR, dict(MONITOR, id="b", name="Beta", status="down")]
         self.errors, self.writes = [], []
@@ -82,8 +83,20 @@ class Console(unittest.TestCase):
         elif path == "services/s/preview":
             data = dict(config="include /local/entry;", desiredConfig="include /local/entry;",
                         comparisonWarning="本地引用 /local/entry 的内容不可比")
+        elif path == "network-lists":
+            item = dict(id="geo", name="地区名单", regions=["CN/Guangdong"],
+                        size=270016, count=13402, digest="abc", updated="2026-12-17T00:00:00Z")
+            data = item if request.method == "POST" else [item]
         elif path == "nodes":
             data = [self.node]
+        elif path in ("streams", "streams/forward"):
+            if request.method == "POST":
+                self.streams.append(dict(request.post_data_json, id="forward"))
+            elif request.method == "PUT":
+                self.streams[0] = request.post_data_json
+            elif request.method == "DELETE":
+                self.streams.clear()
+            data = self.streams
         elif path == "nodes/n":
             data = self.node
         elif path == "nodes/n/preview":
@@ -127,6 +140,66 @@ class Console(unittest.TestCase):
     def button(self, name):
         return self.page.get_by_role("button", name=name, exact=True)
 
+    def test_auto_ban_observation_and_release(self):
+        self.node["capabilities"] = ["auto-ban", "ip-blacklist"]
+        settings = dict(policy=dict(mode="off", rules=[], exempt=[]), events=[])
+        blocked = dict(id="auto1", automatic=True, domain="demo.test", siteId="s", cidr="203.0.113.4/32")
+        released = []
+
+        def policy(route):
+            if route.request.method == "PUT":
+                settings["policy"] = route.request.post_data_json
+            route.fulfill(json=settings)
+
+        def release(route):
+            released.append(route.request.method)
+            route.fulfill(json=dict(revisions=dict(n=2)))
+
+        self.page.route("**/api/blacklist/auto", policy)
+        self.page.route("**/api/blacklist/auto/auto1/release", release)
+        self.page.route("**/api/blacklist", lambda route: route.fulfill(json=dict(
+            rules=[] if released else [blocked], machines={}, protectedHosts=[])))
+        self.open("security?tab=blacklist")
+        self.page.get_by_role("tab", name="自动封禁", exact=True).click()
+        self.button("自动封禁设置").click()
+        self.button("添加触发规则").click()
+        expect(self.page.get_by_label("运行模式")).to_have_value("observe")
+        self.page.get_by_label("服务", exact=True).select_option("s")
+        self.page.get_by_label("客户端来源").select_option("direct")
+        self.page.get_by_label("路径前缀").fill("/login")
+        self.page.get_by_label("豁免 IP 或 CIDR").fill("192.0.2.1, 198.51.100.0/24")
+        self.button("保存设置").click()
+        expect(self.page.get_by_text("300 秒内 10 次")).to_be_visible()
+        self.assertEqual(settings["policy"]["mode"], "observe")
+        self.assertEqual(settings["policy"]["rules"][0]["codes"], [401])
+        self.assertEqual(settings["policy"]["exempt"], ["192.0.2.1", "198.51.100.0/24"])
+        self.page.get_by_role("tab", name="规则清单", exact=True).click()
+        self.button("提前解封").click()
+        self.button("确认解封").click()
+        expect(self.page.get_by_text("暂无黑名单规则")).to_be_visible()
+        self.assertEqual(released, ["POST"])
+
+    def test_stream_draft(self):
+        self.node["capabilities"] = ["stream-tcp"]
+        self.open("streams")
+        self.button("新建转发").click()
+        self.page.get_by_label("入口名称").fill("Forward")
+        self.page.get_by_label("转发协议").select_option("udp")
+        expect(self.button("保存草稿")).to_be_disabled()
+        self.page.get_by_label("转发协议").select_option("tcp")
+        self.page.get_by_label("监听端口").fill("1234")
+        self.page.get_by_label("后端地址").fill("127.0.0.1:9000")
+        self.button("保存草稿").click()
+        expect(self.page.get_by_text("127.0.0.1:1234")).to_be_visible()
+        self.button("编辑").click()
+        self.page.get_by_label("监听端口").fill("5678")
+        self.button("保存草稿").click()
+        expect(self.page.get_by_text("127.0.0.1:5678")).to_be_visible()
+        self.button("删除").click()
+        self.button("删除草稿").click()
+        expect(self.page.get_by_text("暂无四层入口")).to_be_visible()
+        self.assertEqual([row[0] for row in self.writes], ["POST", "PUT", "DELETE"])
+
     def test_saved_editor_can_leave(self):
         self.open(ROUTING)
         for action in ("保存", "保存草稿", "保存并立即发布"):
@@ -146,6 +219,72 @@ class Console(unittest.TestCase):
         self.assertEqual([row[0] for row in self.writes], ["PUT", "PUT", "PUT"])
         self.assertEqual(self.site["name"], "Renamed")
         self.assertIn("review.test", self.site["domains"])
+
+    def test_http_protection(self):
+        self.node["capabilities"] = ["http-protection", "limit-req", "ip-blacklist"]
+        self.open("alerts?tab=settings&section=networks")
+        self.button("新建数据集").click()
+        self.page.get_by_label("数据集名称").fill("地区名单")
+        self.page.locator(".arco-modal textarea").fill("CN/Guangdong")
+        self.button("生成数据集").click()
+        expect(self.page.locator(".arco-modal")).to_have_count(0)
+        self.assertEqual(self.writes[-1][2], dict(name="地区名单", regions=["CN/Guangdong"]))
+        self.open(ROUTING + "&edit=1")
+        self.page.locator("summary").filter(has_text="HTTP 防护与维护页").click()
+        self.page.get_by_label("按来源 IP 限流").check()
+        self.page.get_by_label("每秒次数").fill("42")
+        self.button("添加条件").click()
+        self.page.get_by_label("匹配文字").fill("unwanted-bot")
+        self.page.get_by_label("地区名单").check()
+        self.page.get_by_label("启用维护页").check()
+        self.page.get_by_label("例外路径前缀").fill("/health\n")
+        self.button("保存草稿").click()
+        expect(self.page).to_have_url(ORIGIN + "#" + ROUTING)
+        protection = self.site["protection"]
+        self.assertEqual(protection["lists"], [dict(id="geo")])
+        self.assertEqual(protection["maintenance"]["except"], ["/health"])
+        self.assertEqual(protection["rate"]["rps"], 42)
+        self.assertTrue(protection["rate"]["observe"])
+        self.assertEqual(protection["blocks"][0]["value"], "unwanted-bot")
+
+    def test_origin_probe_and_tls_draft(self):
+        self.node["capabilities"] = ["upstream-probe", "origin-tls"]
+        self.site.update(routes=[dict(path="/", target="https://origin.test")])
+        probes = []
+
+        def probe(route):
+            probes.append(route.request.post_data_json)
+            route.fulfill(json=dict(target="https://origin.test/", host="demo.test",
+                                    steps=[dict(stage="HTTP", detail="HEAD · HTTP 302", millis=3)]))
+
+        self.page.route("**/api/upstreams/probe", probe)
+        self.open(ROUTING + "&edit=1")
+        self.page.get_by_text("上游连接测试", exact=True).click()
+        self.page.get_by_label("发送 HTTP HEAD").check()
+        self.button("测试连接").click()
+        expect(self.page.get_by_text("HEAD · HTTP 302", exact=True)).to_be_visible()
+        self.assertEqual(probes, [dict(siteId="s", routeIndex=0, nodeId="n", serverIndex=0, head=True)])
+        self.page.get_by_label("校验 HTTPS 回源证书").check()
+        self.page.get_by_label("后端证书期望域名").fill("origin.test")
+        self.page.get_by_label("握手时发送期望域名作为 SNI").uncheck()
+        expect(self.button("测试连接")).to_have_count(0)
+        self.button("保存草稿").click()
+        expect(self.button("编辑配置")).to_be_visible()
+        self.assertEqual(self.site["routes"][0]["originTls"], dict(serverName="origin.test", disableSni=True))
+
+    def test_upstream_probe_uses_node_override(self):
+        self.node["capabilities"] = ["upstream-probe", "origin-tls"]
+        group = dict(id="u", name="Origin", scheme="https", algorithm="round_robin",
+                     servers=[dict(address="default.test:443")],
+                     nodeServers=dict(n=[dict(address="custom.test:8443")]))
+        self.page.route("**/api/upstreams", lambda route: route.fulfill(json=[group]))
+        self.open("upstreams")
+        self.button("Origin").click()
+        self.page.get_by_text("上游连接测试", exact=True).click()
+        expect(self.page.get_by_label("测试后端")).to_contain_text("custom.test:8443")
+        self.page.get_by_label("校验 HTTPS 回源证书").check()
+        expect(self.page.get_by_label("后端证书期望域名")).to_be_visible()
+        expect(self.page.get_by_label("握手时发送期望域名作为 SNI")).to_be_checked()
 
     def test_back_keeps_unsaved_input_until_discard(self):
         self.open(ROUTING)
