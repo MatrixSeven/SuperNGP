@@ -1,0 +1,156 @@
+package master
+
+import (
+	"crypto/ed25519"
+	"database/sql"
+	"debug/elf"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"super-ngp/internal/protocol"
+)
+
+var nginxReleaseName = regexp.MustCompile(`^nginx-linux-(amd64|arm64)-([0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4})$`)
+
+// Only binaries staged by the operator under the Master artifact directory
+// are eligible for signing. The console cannot upload or execute arbitrary files.
+func (s *Server) nginxReleases() ([]protocol.Release, error) {
+	out := []protocol.Release{}
+	entries, err := os.ReadDir(filepath.Join(s.opts.ArtifactsDir, "nginx"))
+	if errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		m := nginxReleaseName.FindStringSubmatch(entry.Name())
+		if m == nil || !entry.Type().IsRegular() {
+			continue
+		}
+		f, info, sha, err := s.nginxPackage(entry.Name())
+		if err != nil {
+			continue
+		}
+		bin, err := elf.NewFile(f)
+		f.Close()
+		if err != nil || bin.Class != elf.ELFCLASS64 || bin.Machine != map[string]elf.Machine{"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64}[m[1]] {
+			continue
+		}
+		out = append(out, protocol.Release{ID: "nginx-" + sha, Version: m[2], OS: "linux", Arch: m[1], Size: info.Size(), SHA256: sha})
+	}
+	slices.SortStableFunc(out, func(a, b protocol.Release) int {
+		x, y := strings.Split(a.Version, "."), strings.Split(b.Version, ".")
+		for i := range x {
+			l, _ := strconv.Atoi(x[i])
+			r, _ := strconv.Atoi(y[i])
+			if l != r {
+				return r - l
+			}
+		}
+		return 0
+	})
+	return out, nil
+}
+
+func (s *Server) targetNginx(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var in struct {
+		ReleaseID string `json:"releaseId"`
+		Rollback  bool   `json:"rollback"`
+	}
+	if err := read(r, &in); err != nil {
+		return nil, err
+	}
+	if in.Rollback == (in.ReleaseID != "") {
+		return nil, problem(400, "请选择要切换的 Nginx 包或回退上一版")
+	}
+	task := &protocol.NginxUpgrade{Attempt: id(), Status: "pending", Rollback: in.Rollback, ReleaseID: in.ReleaseID}
+	if !in.Rollback {
+		releases, err := s.nginxReleases()
+		if err != nil {
+			return nil, err
+		}
+		i := slices.IndexFunc(releases, func(rel protocol.Release) bool { return rel.ID == in.ReleaseID })
+		if i < 0 {
+			return nil, problem(404, "Nginx 版本包不存在或平台无效")
+		}
+		task.Release = &releases[i]
+		task.Version = task.Release.Version
+	}
+	var n Node
+	err := transaction(s.db, func(tx *sql.Tx) error {
+		var err error
+		n, err = activeNode(tx, r.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		if n.OS != "linux" || !slices.Contains(n.Capabilities, protocol.NginxUpgradeCapability) {
+			return problem(409, "需要已支持 Nginx 升级的 Linux 机器接入程序")
+		}
+		if nodeStatus(n).Status != "online" || n.recovering() || n.AppliedRevision != n.DesiredRevision {
+			return problem(409, "请等待机器在线、恢复完成且配置已同步后再切换")
+		}
+		if n.NginxUpgrade.Active() || n.UpgradeStatus == "pending" || n.UpgradeStatus == protocol.UpgradeDownloading || n.UpgradeStatus == "staged" {
+			return problem(409, "已有升级任务正在执行")
+		}
+		if err := guardMigration(tx, n.ID); err != nil {
+			return err
+		}
+		if task.Rollback {
+			if n.NginxPreviousVersion == "" {
+				return problem(409, "没有可回退的 Nginx 版本")
+			}
+			task.Version = n.NginxPreviousVersion
+		} else {
+			if task.Release.Arch != n.Arch {
+				return problem(409, "Nginx 安装包与机器架构不匹配")
+			}
+			if n.NginxReleaseID == task.ReleaseID {
+				return problem(409, "已在使用该 Nginx 包")
+			}
+			key, err := releaseKey(tx)
+			if err != nil {
+				return err
+			}
+			task.Release.Sign(ed25519.PrivateKey(key))
+		}
+		n.NginxUpgrade = task
+		return put(tx, "node", n.ID, n)
+	})
+	if err == nil {
+		s.wake(n.ID)
+	}
+	return nodeStatus(n), err
+}
+
+func (n *Node) acceptNginxResult(result *protocol.UpgradeResult) {
+	task := n.NginxUpgrade
+	if !task.Active() || result == nil || result.Attempt != task.Attempt {
+		return
+	}
+	switch result.Status {
+	case protocol.UpgradeDownloading, "switching":
+		task.Status = result.Status
+	case "failed":
+		task.Status, task.Error = "failed", result.Error[:min(len(result.Error), 2048)]
+	case "applied":
+		expected := "nginx/" + task.Version
+		if task.Rollback {
+			expected = task.Version
+		}
+		if n.NginxVersion != expected || (!task.Rollback && n.NginxReleaseID != task.ReleaseID) {
+			task.Status, task.Error = "failed", "机器回报的 Nginx 版本或安装包与目标不符"
+		} else {
+			task.Status = "applied"
+		}
+	}
+	if !task.Active() {
+		task.Release = nil
+	}
+}

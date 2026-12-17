@@ -517,6 +517,54 @@ class Console(unittest.TestCase):
         self.page.clock.fast_forward(11000)
         expect(header).to_have_count(0)
 
+    def test_nginx_upgrade_receipt_and_rollback(self):
+        self.node.update(nginxVersion="nginx/1.26.3", capabilities=["nginx-upgrade"])
+        package = dict(id="ngx1", version="1.30.8", os="linux", arch="amd64", size=4096, sha256="d" * 64)
+        self.page.route("**/api/nginx/releases", lambda route: route.fulfill(json=[
+            package, dict(package, id="other", arch="arm64", version="1.31.0")]))
+
+        def update(route):
+            body = route.request.post_data_json
+            self.writes.append(body)
+            rollback = body.get("rollback", False)
+            self.node["nginxUpgrade"] = dict(attempt=str(len(self.writes)), releaseId=body.get("releaseId"),
+                                             rollback=rollback, version="nginx/1.26.3" if rollback else "1.30.8",
+                                             status="pending")
+            route.fulfill(json=self.node)
+
+        self.page.route("**/api/nodes/n/nginx-update", update)
+        self.open("nodes?tab=releases")
+        self.button("升级 Nginx").click()
+        drawer = self.page.locator(".arco-drawer")
+        expect(drawer.get_by_role("radio")).to_have_count(1)
+        expect(drawer).to_contain_text("新连接")
+        expect(self.button("确认切换 Nginx")).to_be_disabled()
+        drawer.get_by_role("radio").check()
+        self.button("确认切换 Nginx").click()
+        expect(drawer).to_contain_text("等待机器回报")
+        expect(self.button("确认切换 Nginx")).to_have_count(0)
+        expect(drawer).not_to_contain_text("已切换")
+        self.node.update(nginxVersion="nginx/1.30.8", nginxReleaseId="ngx1", nginxPreviousVersion="nginx/1.26.3")
+        self.node["nginxUpgrade"]["status"] = "applied"
+        drawer.get_by_role("button", name="刷新").click()
+        expect(drawer).to_contain_text("已切换")
+        expect(drawer.get_by_role("radio", name=re.compile("1.30.8"))).to_be_disabled()
+        drawer.get_by_role("radio", name=re.compile("切回上一版")).check()
+        self.button("确认切回上一版").click()
+        expect(drawer).to_contain_text("等待机器回报")
+        self.assertEqual(self.writes, [dict(releaseId="ngx1"), dict(rollback=True)])
+        self.node["nginxUpgrade"].update(status="failed", error="现有配置检查未通过")
+        drawer.get_by_role("button", name="刷新").click()
+        expect(drawer).to_contain_text("现有配置检查未通过")
+        expect(drawer).to_contain_text("nginx/1.30.8")
+
+    def test_nginx_upgrade_requires_capability(self):
+        self.open("nodes")
+        self.page.get_by_label("更多操作").first.click()
+        self.page.get_by_text("升级 Nginx", exact=True).click()
+        expect(self.page.locator(".arco-drawer")).to_contain_text("请先升级这台机器的接入程序")
+        expect(self.button("确认切换 Nginx")).to_have_count(0)
+
     def test_upgrade_then_downgrade(self):
         self.open("nodes?tab=releases")
         self.button("升级到 v3.0.0").click()

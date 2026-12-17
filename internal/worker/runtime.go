@@ -109,7 +109,7 @@ func (r *Runtime) capabilities() []string {
 		features = append(features, "http2")
 	}
 	if runtime.GOOS == "linux" {
-		features = append(features, protocol.LocalIngressCapability)
+		features = append(features, protocol.LocalIngressCapability, protocol.NginxUpgradeCapability)
 	}
 	features = append(features, protocol.ManagedIngressCapability, protocol.ServerNameRoutingCapability)
 	features = append(features, protocol.DomainStateCapability, protocol.TrafficDetailCapability)

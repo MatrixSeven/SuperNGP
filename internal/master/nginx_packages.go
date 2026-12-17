@@ -17,7 +17,7 @@ var nginxPackageNames = []string{"debian-13-amd64.deb", "debian-13-arm64.deb", "
 const maxNginxPackageBytes = 32 << 20
 
 func (s *Server) nginxPackage(name string) (*os.File, os.FileInfo, string, error) {
-	if !slices.Contains(nginxPackageNames, name) {
+	if !slices.Contains(nginxPackageNames, name) && !nginxReleaseName.MatchString(name) {
 		return nil, nil, "", os.ErrNotExist
 	}
 	path := filepath.Join(s.opts.ArtifactsDir, "nginx", name)
@@ -43,6 +43,10 @@ func (s *Server) nginxPackage(name string) (*os.File, os.FileInfo, string, error
 
 func (s *Server) availableNginxPackages() []string {
 	names := []string{}
+	releases, _ := s.nginxReleases()
+	for _, rel := range releases {
+		names = append(names, "nginx-linux-"+rel.Arch+"-"+rel.Version)
+	}
 	for _, name := range nginxPackageNames {
 		if file, _, _, err := s.nginxPackage(name); err == nil {
 			_ = file.Close()
@@ -59,6 +63,21 @@ func (s *Server) bootstrapNginx(w http.ResponseWriter, r *http.Request) (any, er
 		}
 	}
 	name := r.PathValue("package")
+	if name == "nginx-linux-amd64" || name == "nginx-linux-arm64" {
+		releases, err := s.nginxReleases()
+		if err != nil {
+			return nil, err
+		}
+		for _, rel := range releases {
+			if name == "nginx-linux-"+rel.Arch {
+				return s.serveNginxPackage(w, r, name+"-"+rel.Version, rel.SHA256)
+			}
+		}
+	}
+	return s.serveNginxPackage(w, r, name, "")
+}
+
+func (s *Server) serveNginxPackage(w http.ResponseWriter, r *http.Request, name, pinned string) (any, error) {
 	file, info, expected, err := s.nginxPackage(name)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, problem(404, "Master 暂无对应的 Nginx 包")
@@ -67,6 +86,9 @@ func (s *Server) bootstrapNginx(w http.ResponseWriter, r *http.Request) (any, er
 		return nil, err
 	}
 	defer file.Close()
+	if pinned != "" && pinned != expected {
+		return nil, problem(409, "Nginx 安装包已更换，请刷新版本列表")
+	}
 	digest := sha256.New()
 	n, err := io.Copy(digest, io.LimitReader(file, maxNginxPackageBytes+1))
 	if err != nil {
@@ -79,8 +101,15 @@ func (s *Server) bootstrapNginx(w http.ResponseWriter, r *http.Request) (any, er
 		return nil, err
 	}
 	w.Header().Set("X-NGP-SHA256", expected)
+	w.Header().Set("Cache-Control", "private, no-store, no-transform")
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	if nginxReleaseName.MatchString(name) {
+		w.Header().Add("Vary", "Accept-Encoding")
+		if gzipRelease(w, r, file) {
+			return nil, nil
+		}
+	}
 	http.ServeContent(w, r, name, info.ModTime(), file)
 	return nil, nil
 }

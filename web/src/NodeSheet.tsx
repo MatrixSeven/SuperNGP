@@ -5,7 +5,7 @@ import { fmt, ident, request, time, useResource } from './api'
 import { Chip, Copy, Details, DiffView, ErrorBox, FormDialog, Grid, LinkButton, PageTabs, Panel, Refresh, Segments, TaskProgress } from './ui'
 import type { ConfigPreview, Join, Site } from './models'
 import type { RecoveryNode } from './node-recovery'
-import { hasUpgradePlatform, upgradeActive } from './worker-upgrade'
+import { hasUpgradePlatform, nginxUpgradeActive, upgradeActive } from './worker-upgrade'
 import { NodeStatus, Revisions, rev } from './node-ui'
 import { RetirementDialog, type ExitMode } from './node-dialogs'
 import { routeURL, useHashRoute } from './router'
@@ -26,6 +26,7 @@ export function NodeDetail({
   close,
   saved,
   upgrade,
+  nginxUpgrade,
   initialTab = 'overview',
   initialAction,
 }: {
@@ -34,6 +35,7 @@ export function NodeDetail({
   close: () => void
   saved: () => void
   upgrade: () => void
+  nginxUpgrade: () => void
   initialTab?: NodeTab
   initialAction?: 'reapply'
 }) {
@@ -151,6 +153,9 @@ export function NodeDetail({
                   {upgradeActive(node) ? '查看程序升级' : '接入程序版本'}
                 </Button>
               )}
+              {!unavailable && node.os === 'linux' && <Button size="small" onClick={nginxUpgrade}>
+                {nginxUpgradeActive(node) ? '查看 Nginx 升级' : '升级 Nginx'}
+              </Button>}
             </>
           }>
             <Details
@@ -176,6 +181,7 @@ export function NodeDetail({
                               http2: 'HTTP/2',
                               'stream-tcp': 'TCP 转发',
                               'stream-udp': 'UDP 转发',
+                              'nginx-upgrade': 'Nginx 升级',
                               'acme-http01': 'HTTP-01 签发',
                               'revision-high-water': '持久化修订水位',
                               ipv6: 'IPv4/IPv6 双栈',
@@ -308,7 +314,7 @@ export function NodeDetail({
         }} />}
 
       {tab === 'logs' && <Logs scope={{ kind: 'node', id: node.id }} />}
-      {tab === 'tasks' && <NodeTasks node={node} retry={reload} openPublish={() => open('publish')} upgrade={upgrade} />}
+      {tab === 'tasks' && <NodeTasks node={node} retry={reload} openPublish={() => open('publish')} upgrade={upgrade} nginxUpgrade={nginxUpgrade} />}
       {tab === 'history' && <Panel title="接入程序升级历史" flush tools={<Refresh click={upgrades.reload} loading={upgrades.loading} />}>
         <ErrorBox error={upgrades.error} />
         <Grid rows={upgrades.data} rowKey={(row) => row.attempt} loading={upgrades.loading} empty="尚无升级记录" columns={[

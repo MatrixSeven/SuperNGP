@@ -372,6 +372,9 @@ func (r *UpgradeResult) Matches(releaseID, attempt string) bool {
 }
 
 type SyncRequest struct {
+	NginxReleaseID       string          `json:"nginxReleaseId,omitempty"`
+	NginxPreviousVersion string          `json:"nginxPreviousVersion,omitempty"`
+	NginxResult          *UpgradeResult  `json:"nginxResult,omitempty"`
 	AutoBanTag           string          `json:"autoBanTag,omitempty"`
 	UpstreamResult       *UpstreamResult `json:"upstreamResult,omitempty"`
 	ConfirmOnline        bool            `json:"confirmOnline,omitempty"`
@@ -392,6 +395,7 @@ type SyncRequest struct {
 }
 
 type SyncResponse struct {
+	NginxUpgrade     *NginxUpgrade   `json:"nginxUpgrade,omitempty"`
 	AutoBanTag       string          `json:"autoBanTag,omitempty"`
 	AutoBan          *AutoBanPolicy  `json:"autoBan,omitempty"`
 	UpstreamProbe    *UpstreamProbe  `json:"upstreamProbe,omitempty"`

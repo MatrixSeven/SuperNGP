@@ -72,6 +72,10 @@ func (n *Node) settleUpgradeAtTarget() {
 }
 
 func (s *Server) releaseRoutes() {
+	s.conditionalRoute("GET /api/nginx/releases", func(http.ResponseWriter, *http.Request) (any, error) {
+		return s.nginxReleases()
+	})
+	s.route("POST /api/nodes/{id}/nginx-update", true, s.targetNginx)
 	s.conditionalRoute("GET /api/releases", func(http.ResponseWriter, *http.Request) (any, error) {
 		releases, err := list[protocol.Release](s.db, "release")
 		return releaseCatalog(releases), err
@@ -198,6 +202,9 @@ func (s *Server) targetRelease(_ http.ResponseWriter, r *http.Request) (any, err
 		if n.recovering() {
 			return problem(409, "Worker 正在恢复对账")
 		}
+		if n.NginxUpgrade.Active() {
+			return problem(409, "请等待 Nginx 切换完成")
+		}
 		rel, e := load[protocol.Release](tx, "release", in.ReleaseID)
 		if e != nil {
 			return e
@@ -253,6 +260,9 @@ func (s *Server) downloadRelease(w http.ResponseWriter, r *http.Request) (any, e
 	if n.recovering() {
 		return nil, problem(409, "Worker 正在恢复对账")
 	}
+	if u := n.NginxUpgrade; u.Active() && u.Release != nil && u.Release.ID == r.PathValue("id") && !n.DetachPending && n.RetiredAt == nil {
+		return s.serveNginxPackage(w, r, "nginx-linux-"+u.Release.Arch+"-"+u.Release.Version, u.Release.SHA256)
+	}
 	if n.ReleaseID == "" || n.ReleaseID != r.PathValue("id") {
 		return nil, problem(403, "此版本未分配给节点")
 	}
@@ -274,18 +284,25 @@ func (s *Server) downloadRelease(w http.ResponseWriter, r *http.Request) (any, e
 	if s.releaseDelta(w, r, n, rel) {
 		return nil, nil
 	}
-	if r.Method == http.MethodGet && r.Header.Get("Range") == "" && acceptsGzip(r.Header.Get("Accept-Encoding")) {
-		// Go Workers decompress this transport encoding before checking the signed size and SHA-256.
-		w.Header().Set("Content-Encoding", "gzip")
-		w.WriteHeader(http.StatusOK)
-		compressed := gzip.NewWriter(w)
-		_, _ = io.Copy(compressed, f)
-		_ = compressed.Close()
+	if gzipRelease(w, r, f) {
 		return nil, nil
 	}
 	w.Header().Set("ETag", `"`+rel.SHA256+`"`)
 	http.ServeContent(w, r, "worker", time.Time{}, f)
 	return nil, nil
+}
+
+// Workers verify the signed size and SHA-256 after HTTP decompression.
+func gzipRelease(w http.ResponseWriter, r *http.Request, f io.Reader) bool {
+	if r.Method != http.MethodGet || r.Header.Get("Range") != "" || !acceptsGzip(r.Header.Get("Accept-Encoding")) {
+		return false
+	}
+	w.Header().Set("Content-Encoding", "gzip")
+	w.WriteHeader(http.StatusOK)
+	compressed := gzip.NewWriter(w)
+	_, _ = io.Copy(compressed, f)
+	_ = compressed.Close()
+	return true
 }
 
 func acceptsGzip(value string) bool {

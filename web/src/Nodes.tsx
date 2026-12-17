@@ -9,7 +9,8 @@ import { NodeForm, rejoinNode, RetirementDialog, type ExitMode } from './node-di
 import { NodeStatus, rev } from './node-ui'
 import Migrations from './Migrations'
 import Releases, { BatchRollout, newerUpgradeTargets } from './Releases'
-import { hasUpgradePlatform, upgradeActive, WorkerUpgradeDialog } from './worker-upgrade'
+import { hasUpgradePlatform, nginxUpgradeActive, upgradeActive, WorkerUpgradeDialog } from './worker-upgrade'
+import { NginxUpgradeDialog, NginxStatus } from './nginx-upgrade'
 import type { Join, NodeRow, Release, Site } from './models'
 import { freshMetrics } from './service-health'
 import { availableUpgrade, displayVersion, latestCompatible, matchesWorker, nodeRecovering, normalizeVersion } from './release-version'
@@ -29,6 +30,7 @@ export default function Nodes() {
   const search = params.get('q') || ''
   const focus = detail ? params.get('id') || '' : ''
   const [upgrading, setUpgrading] = useState('')
+  const [nginx, setNginx] = useState('')
   const [bulkUpgrade, setBulkUpgrade] = useState<'all' | 'selected'>()
   const [selected, setSelected] = useState<string[]>([])
   const [batchDetach, setBatchDetach] = useState(false)
@@ -110,9 +112,11 @@ export default function Nodes() {
     !nodeRecovering(node) && node.capabilities?.includes('detach'))
 
   const upgradeNode = data?.find((n) => n.id === upgrading)
+  const nginxNode = data?.find((n) => n.id === nginx)
   const focused = data?.find((n) => n.id === focus)
 
-  const upgradeDialog = upgradeNode && <WorkerUpgradeDialog key={upgradeNode.id} node={upgradeNode}
+  const upgradeDialog = nginxNode ? <NginxUpgradeDialog key={nginxNode.id} node={nginxNode} machines={machines} close={() => setNginx('')} />
+    : upgradeNode && <WorkerUpgradeDialog key={upgradeNode.id} node={upgradeNode}
     track={detail && params.get('tab') === 'tasks'} machines={machines} releases={catalog}
     close={() => setUpgrading('')} manage={() => {
       setUpgrading('')
@@ -123,6 +127,7 @@ export default function Nodes() {
     <ErrorBox error={error || siteCatalog.error} />
     {focused ? <NodeDetail key={focused.id} node={focused} sites={siteCatalog.data || []} saved={reload} close={close}
       upgrade={() => setUpgrading(focused.id)}
+      nginxUpgrade={() => setNginx(focused.id)}
       initialAction={params.get('nodeAction') === 'reapply' ? 'reapply' : undefined} />
       : <p className="note">{loading ? '正在读取机器…' : '未找到该机器。'}</p>}
     {upgradeDialog}
@@ -218,7 +223,11 @@ export default function Nodes() {
                         {n.version && <small className="hint mono" title={'接入程序 · ' + [n.os, n.arch].join('/')}>{displayVersion(n.version)}</small>}
                       </div>
                       <div className="worker-line"><small className="subline mono" title={[n.hostname, n.address, n.os, n.arch].filter(Boolean).join(' · ')}>{[n.hostname, n.address, [n.os, n.arch].filter(Boolean).join('/')].filter(Boolean).join(' · ') || '—'}</small>
-                        {n.status !== 'retired' && !n.detachPending && (next && hasUpgradePlatform(n) && !upgradeActive(n)
+                        {n.status !== 'retired' && !n.detachPending && (nginxUpgradeActive(n) || n.nginxUpgrade?.status === 'failed'
+                          ? <button type="button" className="link-button machine-upgrade-link" onClick={() => setNginx(n.id)}>
+                              Nginx <NginxStatus node={n} />
+                            </button>
+                          : next && hasUpgradePlatform(n) && !upgradeActive(n)
                           ? <button type="button" className="link-button machine-upgrade-link" onClick={() => setUpgrading(n.id)}>
                               <Chip tone="blue">升级到 {displayVersion(next.version)}</Chip>
                             </button>
@@ -297,7 +306,9 @@ export default function Nodes() {
                         ? [{ label: '查看详情', run: () => open(n) }, remove]
                         : [
                           ...(offline ? [{ label: '查看配置与发布', run: () => open(n, 'publish') }, history] : []),
-                          ...upgrade, migration,
+                          ...upgrade,
+                          ...(n.os === 'linux' ? [{ label: nginxUpgradeActive(n) ? '查看 Nginx 升级' : '升级 Nginx', run: () => setNginx(n.id) }] : []),
+                          migration,
                           ...(!offline ? [{ label: '编辑机器', run: () => setEdit(n) },
                             ...(n.desiredRevision ? [{ label: '重应用已发布配置', disabled: recovering, run: () => open(n, 'danger', 'reapply') }] : []), rejoin] : []),
                           detach, remove,

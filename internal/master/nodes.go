@@ -19,35 +19,38 @@ const (
 )
 
 type Node struct {
-	Recovery          *nodeRecovery             `json:"recovery,omitempty"`
-	RetiredAt         *time.Time                `json:"retiredAt,omitempty"`
-	DetachRequestedAt *time.Time                `json:"detachRequestedAt,omitempty"`
-	DetachPending     bool                      `json:"detachPending,omitempty"`
-	Detached          bool                      `json:"detached,omitempty"`
-	ID                string                    `json:"id"`
-	Name              string                    `json:"name"`
-	Address           string                    `json:"address"`
-	Status            string                    `json:"status"`
-	Hostname          string                    `json:"hostname"`
-	OS                string                    `json:"os"`
-	Arch              string                    `json:"arch"`
-	Version           string                    `json:"version"`
-	Capabilities      []string                  `json:"capabilities"`
-	NginxVersion      string                    `json:"nginxVersion"`
-	DesiredRevision   int64                     `json:"desiredRevision"`
-	AppliedRevision   int64                     `json:"appliedRevision"`
-	AttemptedRevision int64                     `json:"attemptedRevision"`
-	ApplyError        string                    `json:"applyError"`
-	LastSeen          time.Time                 `json:"lastSeen,omitempty"`
-	ReleaseID         string                    `json:"releaseId,omitempty"`
-	ExpectedVersion   string                    `json:"expectedVersion,omitempty"`
-	UpgradeAttempt    string                    `json:"upgradeAttempt,omitempty"`
-	UpgradeStartedAt  *time.Time                `json:"upgradeStartedAt,omitempty"`
-	UpgradeStatus     string                    `json:"upgradeStatus,omitempty"`
-	UpgradeError      string                    `json:"upgradeError,omitempty"`
-	UpgradeTransfer   *protocol.ReleaseTransfer `json:"upgradeTransfer,omitempty"`
-	RequestsPerSecond *float64                  `json:"requestsPerSecond"`
-	Metrics           *protocol.Metrics         `json:"metrics,omitempty"`
+	Recovery             *nodeRecovery             `json:"recovery,omitempty"`
+	RetiredAt            *time.Time                `json:"retiredAt,omitempty"`
+	DetachRequestedAt    *time.Time                `json:"detachRequestedAt,omitempty"`
+	DetachPending        bool                      `json:"detachPending,omitempty"`
+	Detached             bool                      `json:"detached,omitempty"`
+	ID                   string                    `json:"id"`
+	Name                 string                    `json:"name"`
+	Address              string                    `json:"address"`
+	Status               string                    `json:"status"`
+	Hostname             string                    `json:"hostname"`
+	OS                   string                    `json:"os"`
+	Arch                 string                    `json:"arch"`
+	Version              string                    `json:"version"`
+	Capabilities         []string                  `json:"capabilities"`
+	NginxVersion         string                    `json:"nginxVersion"`
+	NginxReleaseID       string                    `json:"nginxReleaseId,omitempty"`
+	NginxPreviousVersion string                    `json:"nginxPreviousVersion,omitempty"`
+	NginxUpgrade         *protocol.NginxUpgrade    `json:"nginxUpgrade,omitempty"`
+	DesiredRevision      int64                     `json:"desiredRevision"`
+	AppliedRevision      int64                     `json:"appliedRevision"`
+	AttemptedRevision    int64                     `json:"attemptedRevision"`
+	ApplyError           string                    `json:"applyError"`
+	LastSeen             time.Time                 `json:"lastSeen,omitempty"`
+	ReleaseID            string                    `json:"releaseId,omitempty"`
+	ExpectedVersion      string                    `json:"expectedVersion,omitempty"`
+	UpgradeAttempt       string                    `json:"upgradeAttempt,omitempty"`
+	UpgradeStartedAt     *time.Time                `json:"upgradeStartedAt,omitempty"`
+	UpgradeStatus        string                    `json:"upgradeStatus,omitempty"`
+	UpgradeError         string                    `json:"upgradeError,omitempty"`
+	UpgradeTransfer      *protocol.ReleaseTransfer `json:"upgradeTransfer,omitempty"`
+	RequestsPerSecond    *float64                  `json:"requestsPerSecond"`
+	Metrics              *protocol.Metrics         `json:"metrics,omitempty"`
 }
 
 func machineID(n Node) string {
@@ -313,6 +316,7 @@ func (s *Server) join(_ http.ResponseWriter, r *http.Request) (any, error) {
 		}
 		n.Detached, n.RetiredAt = false, nil
 		n.Capabilities = nil
+		n.NginxUpgrade, n.NginxReleaseID, n.NginxPreviousVersion = nil, "", ""
 		if n.recovering() {
 			n.Recovery.State = "waiting"
 			n.Recovery.ObservedAt = nil
@@ -374,7 +378,8 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 	if in.NodeID != node {
 		return nil, problem(403, "节点身份不匹配")
 	}
-	if len(in.Version) > 128 || len(in.ApplyError) > 8192 || len(in.NginxVersion) > 512 {
+	if len(in.Version) > 128 || len(in.ApplyError) > 8192 || len(in.NginxVersion) > 512 ||
+		len(in.NginxPreviousVersion) > 512 || len(in.NginxReleaseID) > 100 {
 		return nil, problem(400, "回执过长")
 	}
 	compact := r.URL.Path == protocol.HeartbeatPath
@@ -405,6 +410,10 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 				}
 			}
 			n.Version, n.NginxVersion, n.Capabilities = in.Version, in.NginxVersion, in.Capabilities
+			n.NginxReleaseID, n.NginxPreviousVersion = in.NginxReleaseID, in.NginxPreviousVersion
+			if task := n.NginxUpgrade; task.Active() && !slices.Contains(in.Capabilities, protocol.NginxUpgradeCapability) {
+				task.Status, task.Error, task.Release = "failed", "当前接入程序已不支持 Nginx 升级，请先更新接入程序", nil
+			}
 		}
 		oldFailure, oldAttempt := n.ApplyError, n.AttemptedRevision
 		if err := recordRevisionReport(tx, &n, in); err != nil {
@@ -414,6 +423,7 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 			failure, failedRevision = n.ApplyError, n.AttemptedRevision
 		}
 		n.LastSeen = time.Now().UTC()
+		n.acceptNginxResult(in.NginxResult)
 		oldUpgradeStatus, oldUpgradeError := n.UpgradeStatus, n.UpgradeError
 		if u := in.Upgrade; u != nil && u.ReleaseID != "" && u.ReleaseID == n.ReleaseID {
 			transfer := u.Transfer
@@ -518,7 +528,7 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 		}
 		out, err := s.response(node, in)
 		out.CompactHeartbeat = advertiseCompact
-		if err != nil || out.Detach || out.Snapshot != nil || out.LogQuery != nil || out.UpstreamProbe != nil || out.Release != nil || out.CertificateJob != nil || fastMetricAck || in.ConfirmOnline {
+		if err != nil || out.Detach || out.Snapshot != nil || out.LogQuery != nil || out.UpstreamProbe != nil || out.Release != nil || out.NginxUpgrade != nil || out.CertificateJob != nil || fastMetricAck || in.ConfirmOnline || in.NginxResult != nil {
 			return out, err
 		}
 		select {
@@ -629,6 +639,13 @@ func (s *Server) response(node string, in protocol.SyncRequest) (protocol.SyncRe
 	}
 	if out.Snapshot == nil && out.Release == nil && slices.Contains(in.Capabilities, protocol.UpstreamProbeCapability) {
 		out.UpstreamProbe = s.nextUpstreamProbe(node)
+	}
+	if n.NginxUpgrade.Active() && slices.Contains(in.Capabilities, protocol.NginxUpgradeCapability) &&
+		out.Snapshot == nil && out.Release == nil && out.CertificateJob == nil && in.ActiveCertificateJob == "" {
+		out.NginxUpgrade = n.NginxUpgrade
+		if in.NginxResult != nil && in.NginxResult.Attempt == n.NginxUpgrade.Attempt {
+			out.NginxUpgrade.Release = nil
+		}
 	}
 	return out, nil
 }

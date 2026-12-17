@@ -117,3 +117,34 @@ func TestMasterNginxExtractsVerifiedPackage(t *testing.T) {
 		t.Fatalf("missing private executable: %v", err)
 	}
 }
+
+func TestStandardNginxBootstrap(t *testing.T) {
+	content := []byte("verified nginx")
+	sum := sha256.Sum256(content)
+	digest := hex.EncodeToString(sum[:])
+	for _, code := range []int{200, 404, 503} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/bootstrap/nginx/nginx-linux-"+runtime.GOARCH || r.Header.Get("Authorization") != "Bearer ticket" {
+					t.Error("wrong package request")
+				}
+				w.Header().Set("X-NGP-SHA256", digest)
+				w.WriteHeader(code)
+				_, _ = w.Write(content)
+			}))
+			defer server.Close()
+			opts := LocalOptions{Master: server.URL, Token: "ticket", DataDir: t.TempDir()}
+			path, err := installStandardNginx(t.Context(), opts, server.Client().Transport)
+			if code != 200 {
+				if err == nil || errors.Is(err, os.ErrNotExist) != (code == 404) {
+					t.Fatalf("only 404 should use the local fallback: %v", err)
+				}
+				return
+			}
+			b, e := os.ReadFile(path)
+			if err != nil || e != nil || !bytes.Equal(b, content) || nginxReleaseID(path) != "nginx-"+digest {
+				t.Fatalf("standard package install failed: %v %v", err, e)
+			}
+		})
+	}
+}

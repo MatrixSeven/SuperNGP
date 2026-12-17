@@ -5,7 +5,8 @@ import { ident, message, request, time, useResource } from './api'
 import { bytes } from './models'
 import type { NodeRow, Release } from './models'
 import { Chip, Details, ErrorBox, Field, FormDialog, Grid, Heading, LinkButton, Panel, Refresh, RowMenu, Sheet } from './ui'
-import { hasUpgradePlatform, scheduleUpgrade, upgradeActive, UpgradeImpact, UpgradeStatus, WorkerUpgradeDialog } from './worker-upgrade'
+import { hasUpgradePlatform, nginxUpgradeActive, scheduleUpgrade, upgradeActive, UpgradeImpact, UpgradeStatus, WorkerUpgradeDialog } from './worker-upgrade'
+import { NginxStatus, NginxUpgradeDialog } from './nginx-upgrade'
 import { availableUpgrade, compareVersion, displayVersion, latestCompatible, matchesWorker, normalizeVersion } from './release-version'
 import { useHashRoute } from './router'
 
@@ -100,6 +101,7 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
   const [focus, setFocus] = useState<Release>()
   const [remove, setRemove] = useState<Release>()
   const [selected, setSelected] = useState<{ id: string; track: boolean }>()
+  const [nginx, setNginx] = useState('')
   const packages = useResource((signal) => request<Release[]>('/releases', 'GET', undefined, signal), [])
   const workerState = useResource((signal) => request<NodeRow[]>('/nodes?view=summary', 'GET', undefined, signal), [], 8000)
   const reload = () => { packages.reload(); workerState.reload() }
@@ -110,6 +112,7 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
   const upToDate = nodes.filter((node) => latest(node) && normalizeVersion(node.version) === normalizeVersion(latest(node)!.version))
   const platforms = [...new Map(releases.map((r) => [r.os + '/' + r.arch, latestCompatible(releases, r)!])).entries()]
   const worker = nodes.find((node) => node.id === selected?.id)
+  const nginxNode = nodes.find((node) => node.id === nginx)
   const nodeFilter = params.get('node')
   const using = (release: Release) => nodes.filter((node) => (node.releaseId === release.id && node.upgradeStatus !== 'failed')
     || (matchesWorker(release, node) && normalizeVersion(node.version) === normalizeVersion(release.version)))
@@ -125,7 +128,7 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
     <Panel flush>
       <div className="panel-toolbar release-summary">
         <div>
-          <b>当前最新包</b>{' '}
+          <b>接入程序最新包</b>{' '}
           {platforms.length ? platforms.map(([name, r]) => <Chip key={name}>{name} {displayVersion(r.version)}</Chip>) : '—'}
           <small className="subline">{upToDate.length} 台已是最新 · {upgradeTargets.length} 台可升级</small>
         </div>
@@ -142,7 +145,7 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
       {nodeFilter && <div className="panel-toolbar"><a className="link-button" href="#nodes?tab=releases">显示全部机器</a></div>}
       <Grid loading={workerState.loading || packages.loading} rows={nodeFilter ? nodes.filter((node) => node.id === nodeFilter) : nodes} rowKey={(node) => node.id} columns={[
         { title: '机器', cell: (node) => <><b>{node.name}</b><small className="subline">{[node.os, node.arch].filter(Boolean).join(' / ') || '平台未知'}</small></> },
-        { title: '运行版本', cell: (node) => displayVersion(node.version) || '—' },
+        { title: '接入程序', cell: (node) => displayVersion(node.version) || '—' },
         { title: '目标版本', cell: (node) => displayVersion(node.expectedVersion || '') || '—' },
         { title: '状态', cell: (node) => {
           const next = upgradeTargets.find((item) => item.node.id === node.id)?.release
@@ -150,8 +153,17 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
             : next ? <Chip tone="blue">可升级至 {displayVersion(next.version)}</Chip>
             : upToDate.includes(node) ? <Chip tone="good">已是最新</Chip> : <UpgradeStatus node={node} />
         } },
+        { title: 'Nginx 版本', cell: (node) => <>
+          {node.nginxVersion || '—'}
+          {node.os === 'linux' && !node.detachPending && <div>
+            <LinkButton onClick={() => setNginx(node.id)}>
+              {nginxUpgradeActive(node) || node.nginxUpgrade?.status === 'failed' ? <NginxStatus node={node} /> : '升级 Nginx'}
+            </LinkButton>
+          </div>}
+        </> },
         { title: '最近心跳', cell: (node) => time(node.lastSeen) },
-        { title: '操作', width: 148, cell: (node) => {
+        { title: '接入程序操作', width: 148, cell: (node) => {
+          if (nginxUpgradeActive(node)) return <span className="hint">等待 Nginx 切换</span>
           if (!hasUpgradePlatform(node)) return <span className="hint">等待接入或恢复</span>
           const open = (track: boolean) => setSelected({ id: node.id, track })
           const next = upgradeTargets.find((item) => item.node.id === node.id)?.release
@@ -168,7 +180,7 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
       ]} />
     </Panel>
     <div id="release-packages">
-      <Panel title="已上传版本包" flush>
+      <Panel title="已上传接入程序包" flush>
         <Grid loading={packages.loading} rows={releases} rowKey={(r) => r.id} empty="尚未上传接入程序版本包" columns={[
           { title: '版本号', cell: (r) => <LinkButton onClick={() => setFocus(r)}>{displayVersion(r.version)}</LinkButton> },
           { title: '目标平台', cell: (r) => r.os + ' / ' + r.arch },
@@ -183,6 +195,7 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
     </div>
     {worker && selected && <WorkerUpgradeDialog key={worker.id} node={worker} track={selected.track}
       close={() => setSelected(undefined)} machines={workerState} releases={packages} manage={() => { setSelected(undefined); setUpload(true) }} />}
+    {nginxNode && <NginxUpgradeDialog key={nginxNode.id} node={nginxNode} machines={workerState} close={() => setNginx('')} />}
     {upload && <Upload close={() => setUpload(false)} saved={reload} />}
     {rollout && <BatchRollout targets={targets} preselect={!rolloutRelease} close={() => setRollout(undefined)} saved={reload} />}
     {focus && <Sheet title="版本包详情" close={() => setFocus(undefined)}>

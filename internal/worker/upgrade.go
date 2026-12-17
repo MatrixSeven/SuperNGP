@@ -95,7 +95,7 @@ func downloadUpgrade(ctx context.Context, dir string, api *api, r protocol.Relea
 	if err := r.Verify(api.id.ReleasePublicKey); err != nil {
 		return nil, err
 	}
-	if r.OS != runtime.GOOS || r.Arch != runtime.GOARCH || !identifier.MatchString(r.ID) || r.Version == "" || r.Size <= 0 || r.Size > 128<<20 {
+	if r.OS != runtime.GOOS || r.Arch != runtime.GOARCH || !identifier.MatchString(r.ID) || strings.HasPrefix(r.ID, "nginx-") || r.Version == "" || r.Size <= 0 || r.Size > 128<<20 {
 		return nil, errors.New("signed release has invalid platform, ID or size")
 	}
 	path, err := upgradeBinary(dir, r.SHA256)

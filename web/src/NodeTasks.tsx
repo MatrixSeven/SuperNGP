@@ -2,22 +2,25 @@ import { ago, ident, request, useResource } from './api'
 import { Chip, ErrorBox, Grid, LinkButton, Panel, TaskProgress } from './ui'
 import { RecoveryPanel, type RecoveryNode } from './node-recovery'
 import { routeURL } from './router'
-import { upgradeActive } from './worker-upgrade'
+import { nginxUpgradeActive, upgradeActive } from './worker-upgrade'
+import { NginxStatus } from './nginx-upgrade'
 import { rev } from './node-ui'
 
 type MigrationTask = { id: string; sourceId: string; targetId: string; status: string; createdAt: string; lastError?: string }
 
-export function NodeTasks({ node, retry, openPublish, upgrade }: {
+export function NodeTasks({ node, retry, openPublish, upgrade, nginxUpgrade }: {
   node: RecoveryNode
   retry: () => void
   openPublish: () => void
   upgrade: () => void
+  nginxUpgrade: () => void
 }) {
   const migrations = useResource((signal) => request<MigrationTask[]>('/migrations', 'GET', undefined, signal), [], 10000)
   const rows = migrations.data?.filter((m) => (m.sourceId === node.id || m.targetId === node.id) &&
     ['staged', 'verified'].includes(m.status))
   const pending = node.desiredRevision !== node.appliedRevision
   const activeUpgrade = upgradeActive(node)
+  const nginxTask = nginxUpgradeActive(node) || node.nginxUpgrade?.status === 'failed'
   const revision = useResource((signal) => pending ? request<{ revision: number; createdAt: string }[]>(
     '/nodes/' + ident(node.id) + '/revisions', 'GET', undefined, signal) : Promise.resolve(undefined),
   [node.id, node.desiredRevision, pending])
@@ -36,11 +39,16 @@ export function NodeTasks({ node, retry, openPublish, upgrade }: {
       <TaskProgress steps={['等待下载', '下载与校验', '等待新版本心跳', '已升级']} current={upgradeStep}
         elapsed={elapsed(node.upgradeStartedAt)} waiting={node.status === 'offline' ? '等待机器重新在线' : undefined} error={node.upgradeError} />
     </Panel>}
+    {nginxTask && <Panel title={'Nginx 升级 · ' + node.nginxUpgrade?.version}
+      tools={<LinkButton onClick={nginxUpgrade}>查看 Nginx 升级</LinkButton>}>
+      <NginxStatus node={node} />
+      <ErrorBox error={node.nginxUpgrade?.error} />
+    </Panel>}
     {node.detachPending && <Panel title="解除管理">
       <TaskProgress steps={['已下发', '等待机器确认', '已解除']} current={1} elapsed={elapsed(node.detachRequestedAt)}
         waiting={node.status === 'offline' ? '等待机器重新在线' : '等待机器停止管理连接'} retry={retry} />
     </Panel>}
-    {!pending && !activeUpgrade && !node.upgradeError && !node.detachPending && <Panel title="进行中的机器任务">
+    {!pending && !activeUpgrade && !node.upgradeError && !nginxTask && !node.detachPending && <Panel title="进行中的机器任务">
       <p className="hint">暂无进行中的发布、升级或解除任务。</p>
     </Panel>}
     <RecoveryPanel node={node} saved={retry} />

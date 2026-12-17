@@ -43,6 +43,15 @@ func selectNginx(ctx context.Context, opts LocalOptions) (string, error) {
 		}
 		return dest, nil
 	}
+	if runtime.GOOS == "linux" && strings.HasPrefix(opts.Master, "https://") && opts.Token != "" {
+		path, err := installStandardNginx(ctx, opts, nil)
+		if err == nil {
+			return path, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
 	if p, err := installedNginx(name); err == nil {
 		if progress != nil {
 			progress("复用本机已有的 Nginx（" + p + "）。")

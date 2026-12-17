@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -84,29 +85,81 @@ func copyNginxPackage(res *http.Response, w io.Writer, expected string) (int64, 
 	return n, nil
 }
 
-func installMasterNginx(ctx context.Context, opts LocalOptions, pkg, dest string, transport http.RoundTripper) error {
+func masterNginxResponse(ctx context.Context, opts LocalOptions, pkg string, transport http.RoundTripper) (*http.Response, error) {
 	master, err := url.Parse(opts.Master)
 	if err != nil || master.Scheme != "https" || master.Host == "" || master.User != nil || master.RawQuery != "" || master.Fragment != "" || opts.Token == "" {
-		return errors.New("Nginx package download requires an enrolled Master's HTTPS address and join token")
+		return nil, errors.New("Nginx package download requires an enrolled Master's HTTPS address and join token")
 	}
 	if opts.Progress != nil {
 		opts.Progress("正在从 Master 下载 " + pkg + " 并校验 SHA-256。")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(opts.Master, "/")+"/api/bootstrap/nginx/"+pkg, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+opts.Token)
 	resp, err := (&http.Client{Transport: transport, CheckRedirect: noRedirect}).Do(req)
 	if err != nil {
+		return nil, err
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound {
+			return nil, fmt.Errorf("Master 软件包 HTTP 404: %w", os.ErrNotExist)
+		}
+		return nil, fmt.Errorf("Master 软件包 HTTP %d", resp.StatusCode)
+	}
+	return resp, nil
+}
+
+// New Linux enrollments prefer the platform build. A Master without one
+// returns 404, preserving the existing system / distro selection path.
+func installStandardNginx(ctx context.Context, opts LocalOptions, transport http.RoundTripper) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	resp, err := masterNginxResponse(ctx, opts, "nginx-linux-"+runtime.GOARCH, transport)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	expected := resp.Header.Get("X-NGP-SHA256")
+	path, err := nginxInstallPath(opts.DataDir, "nginx-"+expected)
+	if err != nil {
+		return "", err
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return "", err
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), ".nginx-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(file.Name())
+	_, err = copyNginxPackage(resp, file, expected)
+	if err == nil {
+		err = file.Chmod(0700)
+	}
+	if ce := file.Close(); err == nil {
+		err = ce
+	}
+	if err != nil {
+		return "", err
+	}
+	if err = os.Rename(file.Name(), path); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+func installMasterNginx(ctx context.Context, opts LocalOptions, pkg, dest string, transport http.RoundTripper) error {
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	resp, err := masterNginxResponse(ctx, opts, pkg, transport)
+	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Master 软件包 HTTP %d", resp.StatusCode)
-	}
 	expected := resp.Header.Get("X-NGP-SHA256")
 	if pkg == "windows.zip" && !strings.EqualFold(expected, nginxWindowsSHA256) {
 		return errors.New("Windows archive differs from the pinned official SHA-256")

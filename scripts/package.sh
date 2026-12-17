@@ -20,8 +20,18 @@ for target in linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
     -o "$release_dir/worker-$platform-$architecture$extension" ./cmd/worker
 done
 
+nginx_dir=${NGINX_PACKAGE_DIR:-"$build_dir/nginx"}
+for file in "$nginx_dir"/nginx-linux-{amd64,arm64}-*; do
+  [[ -f "$file" && "$file" != *.sha256 ]] || continue
+  [[ ${file##*/} =~ ^nginx-linux-(amd64|arm64)-[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+  printf '%s  %s\n' "$(cat "$file.sha256")" "$file" | sha256sum -c -
+  mkdir -p "$release_dir/nginx"
+  cp "$file" "$file.sha256" "$release_dir/nginx/"
+done
+
 (
   cd "$release_dir"
-  sha256sum master-* worker-* > SHA256SUMS
+  shopt -s nullglob
+  sha256sum master-* worker-* nginx/nginx-linux-* > SHA256SUMS
   sha256sum -c SHA256SUMS
 )

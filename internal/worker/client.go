@@ -24,7 +24,10 @@ import (
 
 type identity struct {
 	Master, NodeID, Token, ReleasePublicKey, Nginx string
-	DetachPending                                  bool `json:",omitempty"`
+	PreviousNginx                                  string `json:"previousNginx,omitempty"`
+	PreviousNginxVersion                           string `json:"previousNginxVersion,omitempty"`
+	NginxAttempt                                   string `json:"nginxAttempt,omitempty"`
+	DetachPending                                  bool   `json:",omitempty"`
 }
 type LocalOptions struct {
 	DataDir, Master, Token, Nginx, Version string
@@ -229,10 +232,19 @@ func Agent(ctx context.Context, dataDir, version string) error {
 		return err
 	}
 	client := newAPI(id)
-	report := protocol.SyncRequest{NodeID: id.NodeID, Version: version, NginxVersion: r.Version, Capabilities: r.capabilities()}
-	report.Capabilities = append(report.Capabilities, protocol.CompactHeartbeatCapability, protocol.DetachCapability)
-	nodeInfoTag := protocol.NodeInfoTag(report.Version, report.NginxVersion, report.Capabilities)
+	report := protocol.SyncRequest{NodeID: id.NodeID, Version: version}
+	if id.NginxAttempt != "" {
+		report.NginxResult = &protocol.UpgradeResult{Attempt: id.NginxAttempt, Status: "applied"}
+	}
+	var nodeInfoTag string
 	compactHeartbeat := false
+	refreshRuntime := func() {
+		report.NginxVersion, report.NginxPreviousVersion, report.NginxReleaseID = r.Version, id.PreviousNginxVersion, nginxReleaseID(r.Binary)
+		report.Capabilities = append(r.capabilities(), protocol.CompactHeartbeatCapability, protocol.DetachCapability)
+		nodeInfoTag = protocol.NodeInfoTag(report.Version, report.NginxVersion, report.Capabilities)
+		compactHeartbeat = false
+	}
+	refreshRuntime()
 	var upgrade upgradeState
 	if err = loadUpgrade(dataDir, &upgrade); err != nil {
 		return err
@@ -262,8 +274,10 @@ func Agent(ctx context.Context, dataDir, version string) error {
 	var lastNetwork string
 	var onlineReceipt onlineRecord
 	var download *upgradeDownload
+	var updating *nginxUpdate
 	var page *logPageRead
 	defer func() {
+		updating.close()
 		if download != nil {
 			download.cancel()
 		}
@@ -317,6 +331,7 @@ func Agent(ctx context.Context, dataDir, version string) error {
 			path = protocol.HeartbeatPath
 			payload.NodeInfoTag = nodeInfoTag
 			payload.Version, payload.NginxVersion, payload.Capabilities = "", "", nil
+			payload.NginxReleaseID, payload.NginxPreviousVersion = "", ""
 		}
 		if page != nil && report.Logs == nil {
 			poll, endPoll := page.syncContext(ctx)
@@ -374,6 +389,7 @@ func Agent(ctx context.Context, dataDir, version string) error {
 		}
 		report.Logs = nil
 		report.UpstreamResult = nil
+		report.NginxResult = nil
 		if report.Metrics != nil {
 			metricAck = report.Metrics.Time
 			// Offer the acknowledgement before the next poll so the metrics
@@ -429,6 +445,21 @@ func Agent(ctx context.Context, dataDir, version string) error {
 			download = nil
 		}
 		if jobs.activeID() == "" && resp.CertificateJob == nil {
+			if task := resp.NginxUpgrade; task != nil && download == nil && resp.Release == nil && resp.Snapshot == nil {
+				if updating == nil || updating.attempt != task.Attempt {
+					updating.close()
+					updating = &nginxUpdate{}
+				}
+				r, report.NginxResult = updating.advance(ctx, client, dataDir, &id, r, task)
+				switch report.NginxResult.Status {
+				case "applied":
+					refreshRuntime()
+					updating = nil
+				case "failed":
+					updating.close()
+					updating = nil
+				}
+			}
 			if download == nil && resp.Release != nil && !upgrade.Result.Matches(resp.Release.ID, resp.UpgradeAttempt) {
 				download = startUpgradeDownload(ctx, dataDir, client, *resp.Release, resp.UpgradeAttempt)
 			}
@@ -456,7 +487,7 @@ func Agent(ctx context.Context, dataDir, version string) error {
 		// Supports servers returning an empty response immediately and avoids busy polling.
 		if resp.Snapshot == nil && resp.LogQuery == nil && resp.UpstreamProbe == nil {
 			delay := 250 * time.Millisecond
-			if resp.Release != nil && download != nil {
+			if resp.Release != nil && download != nil || report.NginxResult != nil && report.NginxResult.Status == protocol.UpgradeDownloading {
 				// Older Masters continue offering the same release in every response.
 				delay = time.Second
 			}

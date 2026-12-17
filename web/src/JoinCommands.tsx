@@ -51,6 +51,12 @@ export function JoinCommands({
   const foreground = os === 'linux' ? info.linux_foreground_command : info.windows_foreground_command
   const install = os === 'linux' ? info.linux_command : info.windows_command
   const packages = nginxPackages[os].filter((pkg) => info.nginx_packages?.includes(pkg.file))
+  if (os === 'linux') {
+    for (const file of info.nginx_packages || []) {
+      const match = /^nginx-linux-(amd64|arm64)-(\d+\.\d+\.\d+)$/.exec(file)
+      if (match) packages.push({ file, label: `Linux · ${match[1]} · Nginx ${match[2]}（内置 Stream）` })
+    }
+  }
   const [selected, setSelected] = useState<Mode>()
   const [format, setFormat] = useState<'quick' | 'script'>('quick')
   const [liveNode, setLiveNode] = useState<NodeRow>()
@@ -216,7 +222,9 @@ export function JoinCommands({
             <section className="form-block">
               <h3>Nginx 安装包</h3>
               <p className="hint">
-                机器优先使用本机已有的 Nginx，缺少时会优先从 HTTPS Master 下载匹配的安装包。
+                {os === 'linux'
+                  ? '新接入的 Linux 机器优先从 HTTPS Master 下载对应架构的最新标准包。没有标准包时会查找本机 Nginx。'
+                  : '优先使用本机已有的 Nginx，缺少时从 HTTPS Master 下载匹配的安装包。'}
               </p>
               <div className="actions gap-top">
                 {packages.map(({ file, label }) => (

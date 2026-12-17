@@ -26,6 +26,16 @@ export interface NodeRow {
   arch: string
   version: string
   nginxVersion: string
+  nginxReleaseId?: string
+  nginxPreviousVersion?: string
+  nginxUpgrade?: {
+    attempt: string
+    releaseId?: string
+    rollback?: boolean
+    version: string
+    status: 'pending' | 'downloading' | 'switching' | 'applied' | 'failed'
+    error?: string
+  }
   capabilities?: string[]
   desiredRevision: number
   appliedRevision: number

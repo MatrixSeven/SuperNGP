@@ -22,8 +22,13 @@ export const upgradeActive = (node: NodeRow) => {
   return status === 'pending' || status === 'downloading' || status === 'staged'
 }
 
+export const nginxUpgradeActive = (node: NodeRow) => {
+  const status = node.nginxUpgrade?.status
+  return status === 'pending' || status === 'downloading' || status === 'switching'
+}
+
 export const hasUpgradePlatform = (node: NodeRow) =>
-  node.status !== 'retired' && !nodeRecovering(node) && !!node.os && !!node.arch
+  node.status !== 'retired' && !nodeRecovering(node) && !nginxUpgradeActive(node) && !!node.os && !!node.arch
 
 export const scheduleUpgrade = (node: NodeRow, release: Release) =>
   request<NodeRow>('/nodes/' + ident(node.id) + '/update', 'POST', { release_id: release.id })

@@ -100,6 +100,9 @@ func armRecovery(db queryer, n *Node, label string) error {
 		}
 	}
 	n.Recovery = r
+	if n.NginxUpgrade.Active() {
+		n.NginxUpgrade.Status, n.NginxUpgrade.Error = "failed", "已取消备份中未确认的 Nginx 切换"
+	}
 	n.AppliedRevision, n.AttemptedRevision, n.ApplyError = 0, 0, ""
 	n.LastSeen = time.Time{}
 	if n.ReleaseID != "" && (n.UpgradeStatus == "pending" || n.UpgradeStatus == "staged" || n.UpgradeStatus == "" || n.UpgradeStatus == protocol.UpgradeDownloading) {
