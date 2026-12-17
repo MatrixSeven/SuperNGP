@@ -13,6 +13,7 @@ mkdir -p "${OUTPUT_DIR:-bin/nginx}"
 target="$(realpath "${OUTPUT_DIR:-bin/nginx}")/nginx-linux-$arch-openresty-$version"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+bundle=$(realpath "$(dirname "$0")/../internal/master/openresty-bundle.sh")
 cd "$tmp"
 fetch() {
   local digest=$2
@@ -26,13 +27,7 @@ fetch openresty-$version b0505507966d507e704441a97f6ea1988b72553f8a405af6255ee22
 fetch openresty-openssl3-3.5.10 872ca675f44e90357d81023f3888452c2b8732995940b7d7cb8c997d21516960 14084beb2d5d1bf9cbaaeaec92117b16e4155809be3fb403309c6494e355f71f
 fetch openresty-pcre2-10.49 8453ef9f5dc6bdd5b9b0d1856db859dc5527189b185f0c3fb8113812d5033831 dfde9fc63cf060d5b04ec62cffe4f15e52c411465a472c6800fbc34c0cf26fcb
 fetch openresty-zlib-1.3.2 05ca0f7e28d64f10208a5a8aa3b89282a8d7383d07f7eec841bfc3ccaad95d82 2521caf1b94d5dcdf4c2d98041384a1b087b7ad88915b44891576002b5070d48
-mkdir -p bundle/lib
-cd usr/local/openresty
-cp -p nginx/sbin/nginx COPYRIGHT "$tmp/bundle/"
-cp -rL --preserve=timestamps lualib "$tmp/bundle/"
-cp -Lp luajit/lib/libluajit-5.1.so.2 pcre2/lib/libpcre2-8.so.0 openssl3/lib/lib{crypto,ssl}.so.3 zlib/lib/libz.so.1 "$tmp/bundle/lib/"
-cd "$tmp/bundle"
-find . -type f -printf '%P\n' | LC_ALL=C sort | TZ=UTC zip -Xq bundle.zip -@
-sha256sum bundle.zip | cut -d' ' -f1 >"$target.sha256"
-mv bundle.zip "$target"
+bash "$bundle" --offline
+mv bundle/bundle.zip.sha256 "$target.sha256"
+mv bundle/bundle.zip "$target"
 echo "$target"

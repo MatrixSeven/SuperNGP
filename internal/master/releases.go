@@ -72,6 +72,8 @@ func (n *Node) settleUpgradeAtTarget() {
 }
 
 func (s *Server) releaseRoutes() {
+	s.conditionalRoute("GET /api/nginx/openresty", func(http.ResponseWriter, *http.Request) (any, error) { return s.openRestyStatus() })
+	s.route("POST /api/nginx/openresty/check", true, func(http.ResponseWriter, *http.Request) (any, error) { return s.startOpenRestyCheck(true) })
 	s.conditionalRoute("GET /api/nginx/releases", func(http.ResponseWriter, *http.Request) (any, error) {
 		return s.nginxReleases()
 	})

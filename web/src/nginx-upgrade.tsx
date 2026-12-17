@@ -57,9 +57,9 @@ export function NginxVersion({ node, upgrades, compact = false }: {
   const version = node.nginxVersion?.replace(/^(nginx|openresty)\//, '') || '—'
   const canOpen = node.os === 'linux' && node.status !== 'retired' && !node.detachPending
   const label = status ? { pending: '已下发', downloading: '下载中', switching: '切换中', failed: '切换失败' }[status]
-    : !compact ? next ? '升级 Nginx' : '管理版本'
-    : next ? '升至 ' + next.version : openResty ? 'OpenResty' : channel
-  const hint = openResty && !status ? node.nginxVersion! : status ? (task?.error || statusText[status]) + ' · 目标 ' + task?.version
+    : !compact ? next ? (openResty ? '升级 OpenResty' : '升级 Nginx') : '管理版本'
+    : next ? '升至 ' + next.version.replace(/^openresty-/, '') : openResty ? 'OpenResty' : channel
+  const hint = openResty && !status ? node.nginxVersion! + (next ? ' → ' + next.version : '') : status ? (task?.error || statusText[status]) + ' · 目标 ' + task?.version
     : next ? channel + ' · 可升级至 ' + next.version : '查看 Nginx 版本和可用安装包'
   return <>
     <div className="nginx-version mono" title={node.nginxVersion}>{version}
@@ -141,7 +141,7 @@ function NginxUpgradeDialog({ node, machines, catalog, initial, close }: {
       <ErrorBox error={catalog.error} />
       {catalog.loading && <p className="hint">正在读取版本包…</p>}
       {!catalog.error && !catalog.loading && !releases.length &&
-        <p className="hint">暂无匹配的版本包。请用 scripts/package-nginx.sh 或 scripts/package-openresty.sh 准备对应平台的包，放入 Master 安装包目录下的 nginx 子目录。</p>}
+        <p className="hint">暂无匹配的版本包。可在「机器管理 → 版本与升级」检查并下载 OpenResty，或在 Master 上准备原生 Nginx 包。</p>}
       {!!releases.length && channel && !availableNginxUpgrade(releases, node) &&
         <p className="hint">Master 暂无适用于这台机器的更新{channel}安装包。</p>}
       <div className="upgrade-choice-list">

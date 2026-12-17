@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"super-ngp/internal/protocol"
@@ -21,32 +20,42 @@ import (
 
 var nginxReleaseName = regexp.MustCompile(`^nginx-linux-(amd64|arm64)-((?:openresty-[0-9]{1,4}\.)?[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4})$`)
 
-// Only binaries staged by the operator under the Master artifact directory
-// are eligible for signing. The console cannot upload or execute arbitrary files.
+// Local artifacts and verified official OpenResty packages share the same signing flow.
 func (s *Server) nginxReleases() ([]protocol.Release, error) {
 	out := []protocol.Release{}
-	entries, err := os.ReadDir(filepath.Join(s.opts.ArtifactsDir, "nginx"))
-	if errors.Is(err, os.ErrNotExist) {
-		return out, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	for _, entry := range entries {
-		m := nginxReleaseName.FindStringSubmatch(entry.Name())
-		if m == nil || !entry.Type().IsRegular() {
+	seen := map[string]bool{}
+	for _, dir := range []string{s.openRestyDir(), filepath.Join(s.opts.ArtifactsDir, "nginx")} {
+		entries, err := os.ReadDir(dir)
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		f, info, sha, err := s.nginxPackage(entry.Name())
 		if err != nil {
-			continue
+			return nil, err
 		}
-		bin, err := nginxELF(f, info.Size(), m[2])
-		f.Close()
-		if err != nil || bin.Class != elf.ELFCLASS64 || bin.Machine != map[string]elf.Machine{"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64}[m[1]] {
-			continue
+		for _, entry := range entries {
+			if seen[entry.Name()] || (dir == s.openRestyDir() && !strings.Contains(entry.Name(), "-openresty-")) {
+				continue
+			}
+			m := nginxReleaseName.FindStringSubmatch(entry.Name())
+			if m == nil || !entry.Type().IsRegular() {
+				continue
+			}
+			f, info, sha, err := s.nginxPackage(entry.Name())
+			if err != nil {
+				continue
+			}
+			// Managed ZIPs were checked at download. Don't inflate every
+			// archived executable when the inventory is refreshed.
+			if dir != s.openRestyDir() {
+				err = checkNginxBinary(f, info.Size(), m[1], strings.HasPrefix(m[2], "openresty-"))
+			}
+			f.Close()
+			if err != nil {
+				continue
+			}
+			seen[entry.Name()] = true
+			out = append(out, protocol.Release{ID: "nginx-" + sha, Version: m[2], OS: "linux", Arch: m[1], Size: info.Size(), SHA256: sha})
 		}
-		out = append(out, protocol.Release{ID: "nginx-" + sha, Version: m[2], OS: "linux", Arch: m[1], Size: info.Size(), SHA256: sha})
 	}
 	slices.SortStableFunc(out, func(a, b protocol.Release) int {
 		ax, by := strings.HasPrefix(a.Version, "openresty-"), strings.HasPrefix(b.Version, "openresty-")
@@ -56,37 +65,41 @@ func (s *Server) nginxReleases() ([]protocol.Release, error) {
 			}
 			return -1
 		}
-		x, y := strings.Split(strings.TrimPrefix(a.Version, "openresty-"), "."), strings.Split(strings.TrimPrefix(b.Version, "openresty-"), ".")
-		for i := range x {
-			l, _ := strconv.Atoi(x[i])
-			r, _ := strconv.Atoi(y[i])
-			if l != r {
-				return r - l
-			}
-		}
-		return 0
+		return slices.Compare(versionNumbers(strings.TrimPrefix(b.Version, "openresty-")), versionNumbers(strings.TrimPrefix(a.Version, "openresty-")))
 	})
 	return out, nil
 }
 
-func nginxELF(f *os.File, size int64, version string) (*elf.File, error) {
-	if !strings.HasPrefix(version, "openresty-") {
-		return elf.NewFile(f)
+func checkNginxBinary(f *os.File, size int64, arch string, bundled bool) error {
+	var src io.ReaderAt = f
+	if bundled {
+		z, err := zip.NewReader(f, size)
+		if err != nil {
+			return err
+		}
+		remaining := int64(maxNginxPackageBytes)
+		for _, entry := range z.File {
+			if !entry.Mode().IsRegular() || !filepath.IsLocal(entry.Name) || entry.UncompressedSize64 > uint64(remaining) {
+				return errors.New("OpenResty 包内容无效或超出机器解压限制")
+			}
+			remaining -= int64(entry.UncompressedSize64)
+		}
+		file, err := z.Open("nginx")
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		b, err := io.ReadAll(io.LimitReader(file, maxNginxPackageBytes))
+		if err != nil {
+			return err
+		}
+		src = bytes.NewReader(b)
 	}
-	z, err := zip.NewReader(f, size)
-	if err != nil {
-		return nil, err
+	bin, err := elf.NewFile(src)
+	if err != nil || bin.Class != elf.ELFCLASS64 || bin.Machine != map[string]elf.Machine{"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64}[arch] {
+		return errors.New("Nginx 程序架构校验失败")
 	}
-	file, err := z.Open("nginx")
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	b, err := io.ReadAll(io.LimitReader(file, maxNginxPackageBytes))
-	if err != nil {
-		return nil, err
-	}
-	return elf.NewFile(bytes.NewReader(b))
+	return nil
 }
 
 func (s *Server) targetNginx(_ http.ResponseWriter, r *http.Request) (any, error) {

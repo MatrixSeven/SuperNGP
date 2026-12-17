@@ -167,6 +167,7 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
         </div>
       </div>
     </Panel>
+    <OpenRestyUpdates catalog={nginx.catalog} />
     <Panel title="机器与升级任务" flush>
       {nodeFilter && <div className="panel-toolbar"><a className="link-button" href="#nodes?tab=releases">显示全部机器</a></div>}
       <Grid loading={workerState.loading || packages.loading} rows={visibleNodes} rowKey={(node) => node.id} columns={[
@@ -228,4 +229,59 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
       <p>删除后此版本将从分发列表移除。</p>
     </FormDialog>}
   </>
+}
+
+type OpenRestyCheck = {
+  running: boolean
+  checkedAt: string
+  platforms?: Record<string, { latest?: string; error?: string }>
+}
+
+function OpenRestyUpdates({ catalog }: { catalog: ReturnType<typeof useNginxUpgrades>['catalog'] }) {
+  const [starting, setStarting] = useState(false)
+  const status = useResource((signal) => request<OpenRestyCheck>('/nginx/openresty', 'GET', undefined, signal), [])
+  const { data, reload } = status
+  const running = data?.running
+  const checkedAt = time(data?.checkedAt)
+  const refreshPackages = catalog.reload
+  useEffect(() => {
+    if (!running) return
+    const timer = window.setInterval(() => { if (!document.hidden) reload() }, 2500)
+    return () => { window.clearInterval(timer); refreshPackages() }
+  }, [running, reload, refreshPackages])
+
+  async function check() {
+    setStarting(true)
+    try {
+      status.setData(await request<OpenRestyCheck>('/nginx/openresty/check', 'POST', {}))
+    } catch (e) { Message.error(message(e)) }
+    finally { setStarting(false) }
+  }
+
+  return <Panel flush>
+    <div className="panel-toolbar openresty-updates">
+      <div>
+        <b>OpenResty 官方包</b>
+        <small className="subline">每天检查一次 · 每种架构保留最近两版 · 不自动升级机器</small>
+      </div>
+      {['amd64', 'arm64'].map((arch) => {
+        const info = data?.platforms?.[arch]
+        const pkg = catalog.data?.find((r) => r.arch === arch && r.version.startsWith('openresty-'))
+        const version = pkg?.version.slice('openresty-'.length)
+        return <div key={arch}>
+          <b>Linux / {arch}</b>{' '}
+          {version ? <Chip tone="good">{version}</Chip> : <span className="hint">暂无包</span>}
+          <small className="subline">{pkg && version && 'Nginx ' + version.split('.').slice(0, 3).join('.') + ' · ' + bytes(pkg.size)}
+            {info?.latest && info.latest !== version && ' 官方最新 ' + info.latest}</small>
+        </div>
+      })}
+      <div className="actions push-right">
+        <span className="hint">{running ? '正在检查并准备安装包…' : checkedAt === '—' ? '尚未检查' : '上次检查 ' + checkedAt}</span>
+        <Button onClick={check} disabled={status.loading} loading={starting || running}>检查并下载</Button>
+      </div>
+    </div>
+    <ErrorBox error={status.error} />
+    {!running && Object.entries(data?.platforms || {}).map(([arch, p]) =>
+      p.error && <ErrorBox key={arch} error={arch + ' · ' + p.error} />)}
+  </Panel>
 }

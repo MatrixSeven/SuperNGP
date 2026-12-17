@@ -32,3 +32,13 @@ test('one-click Nginx upgrades skip downgrades, installed packages and ambiguous
   assert.equal(availableNginxUpgrade(packages, { ...machine, nginxReleaseId: '1.30.9' }), undefined)
   assert.equal(availableNginxUpgrade([pkg('1.30.9', { os: 'windows' })], { ...machine, os: 'windows' }), undefined)
 })
+
+test('OpenResty upgrades compare all four version components and stay in the same runtime', () => {
+  const node = { ...machine, nginxVersion: 'openresty/1.31.9.2', capabilities: ['openresty-upgrade'] }
+  const packages = [pkg('1.33.0'), pkg('openresty-1.31.9.10'), pkg('openresty-1.31.9.3'),
+    pkg('openresty-1.33.0.1', { arch: 'arm64' }), pkg('openresty-1.32.1.0-rc')]
+  assert.equal(availableNginxUpgrade(packages, node), packages[1])
+  assert.equal(availableNginxUpgrade(packages, { ...node, capabilities: [] }), undefined)
+  assert.equal(availableNginxUpgrade(packages, { ...node, nginxVersion: 'openresty/1.31.10.1' }), undefined)
+  assert.equal(availableNginxUpgrade(packages.slice(1), machine), undefined)
+})

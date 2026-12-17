@@ -47,7 +47,25 @@ export function nginxChannel(version: string): '稳定版' | '主线版' | undef
 }
 
 export function availableNginxUpgrade(releases: Release[], node: NodeRow): Release | undefined {
-  if (node.os !== 'linux' || !node.nginxVersion?.startsWith('nginx/')) return
+  if (node.os !== 'linux') return
+  if (node.nginxVersion?.startsWith('openresty/')) {
+    if (!node.capabilities?.includes('openresty-upgrade')) return
+    const current = node.nginxVersion.slice('openresty/'.length)
+    const valid = /^\d{1,4}(?:\.\d{1,4}){3}$/
+    if (!valid.test(current)) return
+    const rank = (v: string) => v.split('.').reduce((n, part) => n * 10000n + BigInt(part), 0n)
+    let newest = rank(current), next: Release | undefined
+    for (const item of releases) {
+      if (!matchesWorker(item, node) || item.id === node.nginxReleaseId || !item.version.startsWith('openresty-')) continue
+      const version = item.version.slice('openresty-'.length)
+      if (valid.test(version) && rank(version) > newest) {
+        newest = rank(version)
+        next = item
+      }
+    }
+    return next
+  }
+  if (!node.nginxVersion?.startsWith('nginx/')) return
   const channel = nginxChannel(node.nginxVersion)
   if (!channel) return
   const current = node.nginxVersion.slice('nginx/'.length)

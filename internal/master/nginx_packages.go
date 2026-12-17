@@ -21,6 +21,12 @@ func (s *Server) nginxPackage(name string) (*os.File, os.FileInfo, string, error
 		return nil, nil, "", os.ErrNotExist
 	}
 	path := filepath.Join(s.opts.ArtifactsDir, "nginx", name)
+	if strings.Contains(name, "-openresty-") {
+		cached := filepath.Join(s.openRestyDir(), name)
+		if _, err := os.Stat(cached); err == nil {
+			path = cached
+		}
+	}
 	checksum, err := os.ReadFile(path + ".sha256")
 	if err != nil {
 		return nil, nil, "", err
@@ -89,13 +95,8 @@ func (s *Server) serveNginxPackage(w http.ResponseWriter, r *http.Request, name,
 	if pinned != "" && pinned != expected {
 		return nil, problem(409, "Nginx 安装包已更换，请刷新版本列表")
 	}
-	digest := sha256.New()
-	n, err := io.Copy(digest, io.LimitReader(file, maxNginxPackageBytes+1))
-	if err != nil {
+	if err := checkPackageHash(file, info.Size(), expected); err != nil {
 		return nil, err
-	}
-	if n != info.Size() || hex.EncodeToString(digest.Sum(nil)) != expected {
-		return nil, problem(503, "Master 的 Nginx 包校验不匹配")
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil, err
@@ -104,7 +105,8 @@ func (s *Server) serveNginxPackage(w http.ResponseWriter, r *http.Request, name,
 	w.Header().Set("Cache-Control", "private, no-store, no-transform")
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
-	if nginxReleaseName.MatchString(name) {
+	// OpenResty bundles are already ZIP-compressed.
+	if nginxReleaseName.MatchString(name) && !strings.Contains(name, "-openresty-") {
 		w.Header().Add("Vary", "Accept-Encoding")
 		if gzipRelease(w, r, file) {
 			return nil, nil
@@ -112,4 +114,16 @@ func (s *Server) serveNginxPackage(w http.ResponseWriter, r *http.Request, name,
 	}
 	http.ServeContent(w, r, name, info.ModTime(), file)
 	return nil, nil
+}
+
+func checkPackageHash(file *os.File, size int64, expected string) error {
+	digest := sha256.New()
+	n, err := io.Copy(digest, io.LimitReader(file, maxNginxPackageBytes+1))
+	if err != nil {
+		return err
+	}
+	if n != size || hex.EncodeToString(digest.Sum(nil)) != expected {
+		return problem(503, "Master 的 Nginx 包校验不匹配")
+	}
+	return nil
 }

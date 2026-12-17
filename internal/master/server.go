@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -50,6 +51,7 @@ type Server struct {
 	deltas             releaseDeltaCache
 	geoIP              geoIPStore
 	networkMu          sync.Mutex
+	openRestyRunning   atomic.Bool
 	consoleIP          consoleIPStore
 }
 type attempt struct {

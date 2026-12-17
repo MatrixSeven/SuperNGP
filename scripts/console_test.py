@@ -116,6 +116,8 @@ class Console(unittest.TestCase):
             data = self.node
         elif path == "releases":
             data = [dict(id=f"r{i}", version=f"v{i}.0.0", os="linux", arch="amd64", size=1024) for i in (3, 2)]
+        elif path == "nginx/openresty":
+            data = dict(running=False, platforms={})
         elif path == "nginx/releases" and request.method == "GET":
             self.nginx_reads += 1
             data = self.nginx_releases
@@ -634,6 +636,24 @@ class Console(unittest.TestCase):
         expect(row).to_contain_text("下载中")
         expect(self.button("一键升级 Nginx (1)")).to_be_visible()
         self.assertEqual(self.writes, [("POST", {"releaseId": "stable"})])
+
+    def test_openresty_download_and_manual_upgrade(self):
+        self.node.update(nginxVersion="openresty/1.31.9.1", capabilities=["nginx-upgrade", "openresty-upgrade"])
+
+        def check(route):
+            self.nginx_releases = [dict(id="or", version="openresty-1.31.10.1", os="linux",
+                                        arch="amd64", size=4718611, sha256="a" * 64)]
+            route.fulfill(json=dict(running=True))
+
+        self.page.route("**/api/nginx/openresty/check", check)
+        self.open("nodes?tab=releases")
+        self.button("检查并下载").click()
+        expect(self.page.get_by_text("正在检查并准备安装包…")).to_be_visible()
+        expect(self.page.get_by_text("Nginx 1.31.10", exact=False)).to_be_visible()
+        self.assertEqual(self.writes, [])
+        self.button("升级 OpenResty").click()
+        expect(self.page.locator(".arco-drawer")).to_contain_text("OpenResty 1.31.10.1")
+        expect(self.button("确认切换 Nginx")).to_be_disabled()
 
     def test_nginx_upgrade_receipt_and_rollback(self):
         self.node.update(nginxVersion="nginx/1.26.3", capabilities=["nginx-upgrade"])

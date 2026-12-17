@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/mail"
@@ -634,6 +635,9 @@ func (s *Server) startBackground() {
 				return
 			case <-t.C:
 				s.maintainNodes()
+				if _, err := s.startOpenRestyCheck(false); err != nil {
+					log.Printf("OpenResty 检查状态读取失败 %v", err)
+				}
 				s.expireHTTPJobs()
 			}
 		}
