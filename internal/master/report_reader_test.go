@@ -135,3 +135,31 @@ func TestLiveLogBudgetRedistributesAndPinsHistory(t *testing.T) {
 		t.Fatal(history)
 	}
 }
+
+func TestTopologyReportSeparatesWorkers(t *testing.T) {
+	f := newFixture(t)
+	a, b := f.joined("a"), f.joined("b")
+	site := f.site(a.NodeID, "shared", 8123)
+	now := time.Now().UTC()
+	for node, count := range map[string]int{a.NodeID: 3, b.NodeID: 8} {
+		body := fmt.Sprintf(`{"time":%q,"sites":[{"siteId":%q,"requests":%d,"bytes":%d}]}`, now.Format(time.RFC3339Nano), site.ID, count, count*100)
+		if _, err := f.core.db.Exec("INSERT INTO samples(worker,time,body) VALUES(?,?,?)", node, now.UnixMilli(), []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var rows []reportRow
+	f.call("GET", "/api/reports?group=topology&range=1h", nil, 200, "", &rows)
+	if len(rows) != 2 || rows[0].NodeID != b.NodeID || rows[0].Requests != 8 || rows[1].NodeID != a.NodeID || rows[1].Bytes != 300 {
+		t.Fatalf("per worker %+v", rows)
+	}
+	rows = nil
+	f.call("GET", "/api/reports?group=service&range=1h", nil, 200, "", &rows)
+	if len(rows) != 1 || rows[0].Requests != 11 || rows[0].NodeID != "" {
+		t.Fatalf("service total %+v", rows)
+	}
+	var points []seriesPoint
+	f.call("GET", "/api/metrics/series?group=service&range=1h&id="+site.ID+"&nodeId="+a.NodeID, nil, 200, "", &points)
+	if len(points) != 1 || points[0].Requests != 3 {
+		t.Fatalf("per worker trend %+v", points)
+	}
+}

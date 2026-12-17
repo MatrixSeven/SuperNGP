@@ -352,6 +352,8 @@ func (s *Server) metricsSeries(_ http.ResponseWriter, r *http.Request) (any, err
 	worker := ""
 	if group == "node" {
 		worker = targetID
+	} else if group == "service" {
+		worker = r.URL.Query().Get("nodeId")
 	}
 	policy, err := retention(s.db)
 	if err != nil {
@@ -462,6 +464,7 @@ func (s *Server) metricsSeries(_ http.ResponseWriter, r *http.Request) (any, err
 
 type reportRow struct {
 	reportCoverage
+	NodeID            string `json:"nodeId,omitempty"`
 	sources           map[string]bool
 	ID                string  `json:"id"`
 	Name              string  `json:"name"`
@@ -496,7 +499,8 @@ func (s *Server) reports(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if group == "host" {
 		return s.hostReports(r.Context(), d, window, now)
 	}
-	if group != "node" && group != "machine" && group != "service" {
+	byService := group == "service" || group == "topology"
+	if group != "node" && group != "machine" && !byService {
 		return nil, problem(400, "分组无效")
 	}
 	nodes, e := list[Node](s.db, "node")
@@ -512,31 +516,41 @@ func (s *Server) reports(_ http.ResponseWriter, r *http.Request) (any, error) {
 		names[site.ID] = site.Name
 	}
 	workers := map[string]Node{}
-	out := map[string]*reportRow{}
-	get := func(id, name string) *reportRow {
-		v := out[id]
+	type reportKey struct{ id, node string }
+	out := map[reportKey]*reportRow{}
+	get := func(id, name, node string) *reportRow {
+		key := reportKey{id, node}
+		v := out[key]
 		if v == nil {
 			if name == "" {
 				name = id
 			}
-			v = &reportRow{ID: id, Name: name, sources: map[string]bool{}}
-			out[id] = v
+			v = &reportRow{ID: id, Name: name, NodeID: node, sources: map[string]bool{}}
+			out[key] = v
 		}
 		return v
 	}
 	for _, n := range nodes {
 		workers[n.ID] = n
 		if group == "node" {
-			get(n.ID, n.Name).sources[n.ID] = true
+			get(n.ID, n.Name, "").sources[n.ID] = true
 		} else if group == "machine" {
-			get(machineID(n), machineID(n)).sources[n.ID] = true
+			get(machineID(n), machineID(n), "").sources[n.ID] = true
 		}
 	}
-	if group == "service" {
+	serviceRow := func(id, node string) *reportRow {
+		if group == "service" {
+			node = ""
+		}
+		return get(id, names[id], node)
+	}
+	if byService {
 		for _, site := range sites {
-			row := get(site.ID, site.Name)
+			if group == "service" && len(site.NodeIDs) == 0 {
+				serviceRow(site.ID, "")
+			}
 			for _, nid := range site.NodeIDs {
-				row.sources[nid] = true
+				serviceRow(site.ID, nid).sources[nid] = true
 			}
 		}
 	}
@@ -556,13 +570,13 @@ func (s *Server) reports(_ http.ResponseWriter, r *http.Request) (any, error) {
 		}
 		spans.record(node, ms, m.LogSkippedBytes, m.LogPendingBytes)
 		var target *reportRow
-		if group != "service" {
+		if !byService {
 			n := workers[node]
 			key, label := node, n.Name
 			if group == "machine" {
 				key, label = machineID(n), machineID(n)
 			}
-			target = get(key, label)
+			target = get(key, label, "")
 			target.sources[node] = true
 			target.Requests += m.Requests
 			target.CPUPercent += m.CPUPercent
@@ -572,8 +586,8 @@ func (s *Server) reports(_ http.ResponseWriter, r *http.Request) (any, error) {
 		}
 		for _, sm := range m.Sites {
 			row := target
-			if group == "service" {
-				row = get(sm.SiteID, names[sm.SiteID])
+			if byService {
+				row = serviceRow(sm.SiteID, node)
 				row.sources[node] = true
 				row.Requests += sm.Requests
 				row.SampleCount++

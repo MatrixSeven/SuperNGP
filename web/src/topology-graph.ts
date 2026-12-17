@@ -30,52 +30,66 @@ function targetFor(route: Route, worker: string, groups: Map<string, Upstream>):
   }
 }
 
-export function topologyGraph(
-  sites: Site[], nodes: NodeRow[], upstreams: Upstream[], certificates: Map<string, Cert>, requests: Map<string, number>,
+export function topologyBranches(
+  sites: Site[], nodes: NodeRow[], upstreams: Upstream[], certificates: Map<string, Cert>,
 ) {
   const workers = new Map(nodes.map((node) => [node.id, node]))
   const groups = new Map(upstreams.map((group) => [group.id, group]))
-  const ingresses: Ingress[] = []
-  const egresses = new Map<string, Egress>()
-  const targets = new Map<string, Target>()
-  const targetVariants = new Map<string, Set<string>>()
-  const unassignedTargets = new Map<string, Set<string>>()
-
+  const branches = []
   for (const site of sites) {
     const cert = certificateHealth(site, certificates.get(site.certificateId || ''))
     const bound = (site.nodeIds || []).flatMap((id) => {
       const node = workers.get(id)
       return node ? [node] : []
     })
-    const traffic = requests.get(site.id) || 0
     for (const worker of bound.length ? bound : [undefined]) {
       const flow: Flow = !site.enabled || !worker ? 'idle'
         : worker.applyError || worker.status === 'offline' || cert.tone === 'bad' ? 'bad'
         : worker.status !== 'online' || worker.desiredRevision !== worker.appliedRevision || !worker.appliedRevision || cert.tone === 'warn' ? 'warn'
         : 'good'
-      if (worker) ingresses.push({ site, worker, flow, traffic })
+      const destinations = new Map<string, { target: Target; paths: string[]; flow: Flow; group?: Upstream }>()
       for (const route of site.routes) {
         const target = targetFor(route, worker?.id || '', groups)
         if (!target) continue
-        targets.set(target.id, target)
-        const variants = targetVariants.get(target.id) || new Set()
-        variants.add(target.description)
-        targetVariants.set(target.id, variants)
-        if (!worker) {
-          const ids = unassignedTargets.get(site.id) || new Set()
-          ids.add(target.id)
-          unassignedTargets.set(site.id, ids)
-          continue
-        }
-        const key = JSON.stringify([worker.id, target.id])
-        const edge = egresses.get(key) || { worker, target, owners: new Map() }
         const group = groups.get(route.upstreamId || '')
-        edge.owners.set(site.id, {
-          flow: flow !== 'idle' && route.upstreamId && (!group || !usable(group, [worker.id])) ? 'bad' : flow,
-          traffic,
-        })
-        egresses.set(key, edge)
+        const unavailable = worker && flow !== 'idle' && route.upstreamId && (!group || !usable(group, [worker.id]))
+        const destination = destinations.get(target.id) || { target, group, paths: [], flow: unavailable ? 'bad' as const : flow }
+        destination.paths.push(route.path)
+        destinations.set(target.id, destination)
       }
+      branches.push({ site, worker, flow, destinations: [...destinations.values()] })
+    }
+  }
+  return branches
+}
+
+export function topologyGraph(
+  sites: Site[], nodes: NodeRow[], upstreams: Upstream[], certificates: Map<string, Cert>, requests: Map<string, number>,
+) {
+  const ingresses: Ingress[] = []
+  const egresses = new Map<string, Egress>()
+  const targets = new Map<string, Target>()
+  const targetVariants = new Map<string, Set<string>>()
+  const unassignedTargets = new Map<string, Set<string>>()
+
+  for (const { site, worker, flow, destinations } of topologyBranches(sites, nodes, upstreams, certificates)) {
+    const traffic = requests.get(site.id) || 0
+    if (worker) ingresses.push({ site, worker, flow, traffic })
+    for (const { target, flow: targetFlow } of destinations) {
+      targets.set(target.id, target)
+      const variants = targetVariants.get(target.id) || new Set()
+      variants.add(target.description)
+      targetVariants.set(target.id, variants)
+      if (!worker) {
+        const ids = unassignedTargets.get(site.id) || new Set()
+        ids.add(target.id)
+        unassignedTargets.set(site.id, ids)
+        continue
+      }
+      const key = JSON.stringify([worker.id, target.id])
+      const edge = egresses.get(key) || { worker, target, owners: new Map() }
+      edge.owners.set(site.id, { flow: targetFlow, traffic })
+      egresses.set(key, edge)
     }
   }
 
