@@ -32,6 +32,7 @@ class Console(unittest.TestCase):
     def setUp(self):
         self.site, self.node = SITE.copy(), NODE.copy()
         self.streams = []
+        self.nginx_releases, self.nginx_reads = [], 0
         self.targets = ["n"]
         self.monitors = [MONITOR, dict(MONITOR, id="b", name="Beta", status="down")]
         self.errors, self.writes = [], []
@@ -108,6 +109,9 @@ class Console(unittest.TestCase):
             data = self.node
         elif path == "releases":
             data = [dict(id=f"r{i}", version=f"v{i}.0.0", os="linux", arch="amd64", size=1024) for i in (3, 2)]
+        elif path == "nginx/releases" and request.method == "GET":
+            self.nginx_reads += 1
+            data = self.nginx_releases
         elif path == "publish/status":
             if params.get("view") == ["summary"]:
                 data = dict(failed=0, syncing=1, offline=0)
@@ -517,11 +521,51 @@ class Console(unittest.TestCase):
         self.page.clock.fast_forward(11000)
         expect(header).to_have_count(0)
 
+    def test_nginx_upgrade_inventory_and_selected_rollout(self):
+        self.node.update(name="Primary", hostname="node-" + "long-hostname-" * 5,
+                         address="203.0.113.254", nginxVersion="nginx/1.26.3", capabilities=["nginx-upgrade"])
+        stable = dict(id="stable", version="1.30.9", os="linux", arch="amd64", size=4096, sha256="d" * 64)
+        self.nginx_releases = [dict(stable, id="mainline", version="1.31.7"), stable]
+        excluded = dict(Newer=dict(nginxVersion="nginx/1.31.9"), Current=dict(nginxVersion="nginx/1.30.9"),
+                        Offline=dict(status="offline"), Legacy=dict(capabilities=[]), Arm=dict(arch="arm64"),
+                        Pending=dict(desiredRevision=2), Updating=dict(upgradeStatus="pending", expectedVersion="v3.0.0"),
+                        Switching=dict(nginxUpgrade=dict(attempt="a", status="switching", version="1.30.9")))
+        nodes = [self.node, dict(self.node, id="backup", name="Backup")]
+        nodes.extend(dict(self.node, id=name, name=name, **flags) for name, flags in excluded.items())
+        self.page.route("**/api/nodes?view=summary", lambda route: route.fulfill(json=nodes))
+
+        def update(route):
+            self.writes.append((route.request.method, route.request.post_data_json))
+            self.node["nginxUpgrade"] = dict(attempt="b", status="downloading", version="1.30.9", releaseId="stable")
+            route.fulfill(json=self.node)
+
+        self.page.route("**/api/nodes/n/nginx-update", update)
+        self.open("nodes")
+        row = self.page.get_by_role("row").filter(has_text="Primary")
+        address = row.locator(".machine-address")
+        expect(address).to_have_text(self.node["address"])
+        expect(address).to_be_in_viewport(ratio=1)
+        self.assertTrue(address.evaluate("el => el.scrollWidth <= el.clientWidth"))
+        expect(row).to_contain_text("1.26.3")
+        self.button("一键升级 Nginx (2)").click()
+        modal = self.page.locator(".arco-modal")
+        expect(modal.get_by_role("checkbox")).to_have_count(2)
+        expect(modal).to_contain_text(re.compile(r"1\.26\.3.*→.*1\.30\.9"))
+        expect(modal).not_to_contain_text("1.31.7")
+        modal.get_by_role("checkbox", name=re.compile("Backup")).uncheck()
+        modal.get_by_role("checkbox", name=re.compile("Primary")).check()
+        self.assertEqual(self.nginx_reads, 1)
+        self.assertEqual(self.writes, [])
+        self.button("确认升级 Nginx").click()
+        expect(modal).to_have_count(0)
+        expect(row).to_contain_text("下载中")
+        expect(self.button("一键升级 Nginx (1)")).to_be_visible()
+        self.assertEqual(self.writes, [("POST", {"releaseId": "stable"})])
+
     def test_nginx_upgrade_receipt_and_rollback(self):
         self.node.update(nginxVersion="nginx/1.26.3", capabilities=["nginx-upgrade"])
         package = dict(id="ngx1", version="1.30.8", os="linux", arch="amd64", size=4096, sha256="d" * 64)
-        self.page.route("**/api/nginx/releases", lambda route: route.fulfill(json=[
-            package, dict(package, id="other", arch="arm64", version="1.31.0")]))
+        self.nginx_releases = [package, dict(package, id="other", arch="arm64", version="1.31.0")]
 
         def update(route):
             body = route.request.post_data_json
@@ -560,6 +604,9 @@ class Console(unittest.TestCase):
 
     def test_nginx_upgrade_requires_capability(self):
         self.open("nodes")
+        expect(self.button("一键升级接入程序 (1)")).to_be_visible()
+        self.page.locator(".worker-inventory tbody .arco-checkbox").first.click()
+        expect(self.button("批量升级接入程序")).to_be_enabled()
         self.page.get_by_label("更多操作").first.click()
         self.page.get_by_text("升级 Nginx", exact=True).click()
         expect(self.page.locator(".arco-drawer")).to_contain_text("请先升级这台机器的接入程序")

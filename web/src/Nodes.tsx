@@ -8,12 +8,12 @@ import { NodeDetail, type NodeTab as DetailTab } from './NodeSheet'
 import { NodeForm, rejoinNode, RetirementDialog, type ExitMode } from './node-dialogs'
 import { NodeStatus, rev } from './node-ui'
 import Migrations from './Migrations'
-import Releases, { BatchRollout, newerUpgradeTargets } from './Releases'
+import Releases, { BatchRollout, newerUpgradeTargets, NginxQuickUpgrade } from './Releases'
 import { hasUpgradePlatform, nginxUpgradeActive, upgradeActive, WorkerUpgradeDialog } from './worker-upgrade'
-import { NginxUpgradeDialog, NginxStatus } from './nginx-upgrade'
+import { NginxVersion, useNginxUpgrades } from './nginx-upgrade'
 import type { Join, NodeRow, Release, Site } from './models'
 import { freshMetrics } from './service-health'
-import { availableUpgrade, displayVersion, latestCompatible, matchesWorker, nodeRecovering, normalizeVersion } from './release-version'
+import { availableUpgrade, displayVersion, matchesWorker, nodeRecovering, normalizeVersion } from './release-version'
 import { navigate, routeURL, useHashRoute } from './router'
 import PublishCenter from './PublishCenter'
 import { canPublish, PublishDialog, usePublication } from './Publishing'
@@ -30,7 +30,6 @@ export default function Nodes() {
   const search = params.get('q') || ''
   const focus = detail ? params.get('id') || '' : ''
   const [upgrading, setUpgrading] = useState('')
-  const [nginx, setNginx] = useState('')
   const [bulkUpgrade, setBulkUpgrade] = useState<'all' | 'selected'>()
   const [selected, setSelected] = useState<string[]>([])
   const [batchDetach, setBatchDetach] = useState(false)
@@ -49,6 +48,7 @@ export default function Nodes() {
     : Promise.resolve(undefined), [tab])
   const machines = useResource((signal) => (tab === 'list' || tab === 'publish')
     ? request<NodeRow[]>('/nodes?view=summary', 'GET', undefined, signal) : Promise.resolve(undefined), [tab], tab === 'list' ? 7000 : 0)
+  const nginx = useNginxUpgrades(machines, tab === 'list' && scope === 'active')
   const { data, error, loading, reload: reloadLive } = machines
   const open = (node: NodeRow, nodeTab: DetailTab = 'overview', nodeAction?: 'reapply') =>
     navigate('nodes/detail', { id: node.id, tab: nodeTab, nodeAction, from: location.hash })
@@ -77,6 +77,7 @@ export default function Nodes() {
     reloadLive()
     siteCatalog.reload()
     catalog.reload()
+    nginx.catalog.reload()
     if (showPublication) publication.reload()
   }
   const scopedNodes = (data || []).filter((n) => (scope === 'retired') === (n.status === 'retired'))
@@ -112,22 +113,20 @@ export default function Nodes() {
     !nodeRecovering(node) && node.capabilities?.includes('detach'))
 
   const upgradeNode = data?.find((n) => n.id === upgrading)
-  const nginxNode = data?.find((n) => n.id === nginx)
   const focused = data?.find((n) => n.id === focus)
 
-  const upgradeDialog = nginxNode ? <NginxUpgradeDialog key={nginxNode.id} node={nginxNode} machines={machines} close={() => setNginx('')} />
-    : upgradeNode && <WorkerUpgradeDialog key={upgradeNode.id} node={upgradeNode}
+  const upgradeDialog = nginx.dialog || (upgradeNode && <WorkerUpgradeDialog key={upgradeNode.id} node={upgradeNode}
     track={detail && params.get('tab') === 'tasks'} machines={machines} releases={catalog}
     close={() => setUpgrading('')} manage={() => {
       setUpgrading('')
       navigate('nodes', { tab: 'releases', view: 'packages' })
-    }} />
+    }} />)
 
   if (detail) return <>
     <ErrorBox error={error || siteCatalog.error} />
     {focused ? <NodeDetail key={focused.id} node={focused} sites={siteCatalog.data || []} saved={reload} close={close}
       upgrade={() => setUpgrading(focused.id)}
-      nginxUpgrade={() => setNginx(focused.id)}
+      nginxUpgrade={() => nginx.open(focused.id)}
       initialAction={params.get('nodeAction') === 'reapply' ? 'reapply' : undefined} />
       : <p className="note">{loading ? '正在读取机器…' : '未找到该机器。'}</p>}
     {upgradeDialog}
@@ -143,8 +142,9 @@ export default function Nodes() {
     <>
       {tab !== 'publish' && <Heading title="机器管理">
         {tab === 'list' && <Refresh click={reload} loading={loading} />}
+        {tab === 'list' && scope === 'active' && !chosen.length && <NginxQuickUpgrade nodes={nodes} machines={machines} upgrades={nginx} />}
         {tab === 'list' && upgradeTargets.length > 0 && (
-          <Button onClick={() => setBulkUpgrade('all')}>一键升级落后机器 ({upgradeTargets.length})</Button>
+          <Button onClick={() => setBulkUpgrade('all')}>一键升级接入程序 ({upgradeTargets.length})</Button>
         )}
         {tab === 'list' && (
           <Button type="primary" icon={<IconPlus />} onClick={() => setEdit(null)}>
@@ -152,7 +152,7 @@ export default function Nodes() {
           </Button>
         )}
       </Heading>}
-      <ErrorBox error={error || siteCatalog.error || catalog.error} />
+      <ErrorBox error={error || siteCatalog.error || catalog.error || nginx.catalog.error} />
       {tab !== 'publish' && tabs}
 
       {tab === 'migrations' ? (
@@ -198,7 +198,8 @@ export default function Nodes() {
               <Button disabled={!chosenPublish.length} onClick={() => setPublish({
                 title: '发布所选机器配置', nodeIds: chosenPublish.map((plan) => plan.nodeId),
               })}>批量发布</Button>
-              <Button disabled={!chosenUpgrade.length} onClick={() => setBulkUpgrade('selected')}>批量升级</Button>
+              <Button disabled={!chosenUpgrade.length} onClick={() => setBulkUpgrade('selected')}>批量升级接入程序</Button>
+              <NginxQuickUpgrade nodes={chosen} machines={machines} upgrades={nginx} />
               <Button status="danger" disabled={!canDetach} onClick={() => setBatchDetach(true)}>批量解除管理</Button>
             </FloatingBulkBar>
             <Grid
@@ -211,32 +212,28 @@ export default function Nodes() {
               empty="尚无匹配的机器"
               columns={[
                 {
-                  title: '机器 / 主机名', width: '22%',
+                  title: '机器 / IP', width: '18%',
+                  cell: (n) => <div title={[n.name, n.hostname, n.address, n.os, n.arch].filter(Boolean).join(' · ')}>
+                    <div className="worker-line"><LinkButton onClick={() => open(n)}>{n.name}</LinkButton></div>
+                    <small className="machine-address mono">{n.address || n.hostname || '—'}</small>
+                  </div>,
+                },
+                { title: '状态', width: '9%', cell: (n) => <><NodeStatus node={n} /><small className="subline" title={time(n.lastSeen)}>{ago(n.lastSeen)}</small></> },
+                {
+                  title: '接入程序', width: '10%',
                   cell: (n) => {
-                    const latest = latestCompatible(catalog.data || [], n)
                     const next = availableUpgrade(catalog.data || [], n)
-                    const current = latest && normalizeVersion(latest.version) === normalizeVersion(n.version)
+                    const active = upgradeActive(n)
                     return <>
-                      <div className="inline-badges worker-line">
-                        <i className={'status-pin ' + (n.status === 'online' ? 'good' : n.status === 'offline' ? 'bad' : n.status === 'pending' ? 'warn' : 'idle')} />
-                        <LinkButton onClick={() => open(n)}>{n.name}</LinkButton>
-                        {n.version && <small className="hint mono" title={'接入程序 · ' + [n.os, n.arch].join('/')}>{displayVersion(n.version)}</small>}
-                      </div>
-                      <div className="worker-line"><small className="subline mono" title={[n.hostname, n.address, n.os, n.arch].filter(Boolean).join(' · ')}>{[n.hostname, n.address, [n.os, n.arch].filter(Boolean).join('/')].filter(Boolean).join(' · ') || '—'}</small>
-                        {n.status !== 'retired' && !n.detachPending && (nginxUpgradeActive(n) || n.nginxUpgrade?.status === 'failed'
-                          ? <button type="button" className="link-button machine-upgrade-link" onClick={() => setNginx(n.id)}>
-                              Nginx <NginxStatus node={n} />
-                            </button>
-                          : next && hasUpgradePlatform(n) && !upgradeActive(n)
-                          ? <button type="button" className="link-button machine-upgrade-link" onClick={() => setUpgrading(n.id)}>
-                              <Chip tone="blue">升级到 {displayVersion(next.version)}</Chip>
-                            </button>
-                          : current && <Chip tone="good">已是最新</Chip>)}
-                      </div>
+                      <div className="mono" title={n.version}>{n.version ? displayVersion(n.version) : '—'}</div>
+                      {!n.detachPending && hasUpgradePlatform(n) && (active || next) &&
+                        <button type="button" className="link-button machine-upgrade-link" title={active ? '查看接入程序升级' : '升级接入程序'} onClick={() => setUpgrading(n.id)}>
+                          {active ? '升级中' : '↑ ' + displayVersion(next!.version)}
+                        </button>}
                     </>
                   },
                 },
-                { title: '状态', width: '11%', cell: (n) => <><NodeStatus node={n} /><small className="subline" title={time(n.lastSeen)}>{ago(n.lastSeen)}</small></> },
+                { title: 'Nginx 版本', width: '11%', cell: (n) => <NginxVersion node={n} upgrades={nginx} compact /> },
                 {
                   title: '资源水位', width: '16%',
                   cell: (n) => {
@@ -252,30 +249,30 @@ export default function Nodes() {
                   cell: (n) => {
                     const sample = freshMetrics(n)
                     return <><strong className="mono">{fmt(sample ? n.requestsPerSecond : undefined, 2)}</strong> QPS
-                      <small className="subline">活跃连接 {fmt(sample?.connections)}</small></>
+                      <small className="subline">连接 {fmt(sample?.connections)}</small></>
                   },
                 },
                 {
-                  title: '承载服务', width: '10%',
+                  title: '服务数', width: '7%',
                   cell: (n) => {
                     const sites = (siteCatalog.data || []).filter((site) => site.enabled && site.nodeIds?.includes(n.id))
                     return <a className="link-button" href={routeURL('services', { worker: n.id, from: 'nodes' })}
-                      title={sites.map((site) => site.name).join('、')}><Chip tone="blue">{sites.length} 个服务</Chip></a>
+                      aria-label={sites.length + ' 个服务'} title={sites.map((site) => site.name).join('、')}><Chip tone="blue">{sites.length}</Chip></a>
                   },
                 },
                 {
-                  title: 'Nginx 配置版本', width: '13%',
+                  title: '配置版本', width: '10%',
                   cell: (n) => <div className="worker-revision" title={n.applyError || undefined}>
-                    {n.appliedRevision > 0 && <Chip tone="good">{rev(n.appliedRevision)} 已生效</Chip>}
+                    <span className="mono">{rev(n.appliedRevision)}</span>
                     {n.desiredRevision !== n.appliedRevision || !!n.applyError
                       ? <small className={'subline' + (n.applyError ? ' danger-text' : '')}>
-                          发布 {rev(n.desiredRevision)} · {n.applyError ? '失败' : '待生效'}
+                          {n.applyError ? '失败' : '待生效'} {rev(n.desiredRevision)}
                         </small>
-                      : !n.appliedRevision ? <Chip>未发布</Chip> : null}
+                      : n.appliedRevision ? <small className="subline revision-applied">已生效</small> : <small className="subline">未发布</small>}
                   </div>,
                 },
                 {
-                  title: '操作', width: 152,
+                  title: '操作', width: 162,
                   cell: (n) => {
                     if (n.status === 'retired') return <div className="row-actions">
                       {n.detached && <Button type="text" size="mini" loading={joining === n.id} onClick={() => void join(n)}>重新接入</Button>}
@@ -307,7 +304,7 @@ export default function Nodes() {
                         : [
                           ...(offline ? [{ label: '查看配置与发布', run: () => open(n, 'publish') }, history] : []),
                           ...upgrade,
-                          ...(n.os === 'linux' ? [{ label: nginxUpgradeActive(n) ? '查看 Nginx 升级' : '升级 Nginx', run: () => setNginx(n.id) }] : []),
+                          ...(n.os === 'linux' ? [{ label: nginxUpgradeActive(n) ? '查看 Nginx 升级' : '升级 Nginx', run: () => nginx.open(n.id) }] : []),
                           migration,
                           ...(!offline ? [{ label: '编辑机器', run: () => setEdit(n) },
                             ...(n.desiredRevision ? [{ label: '重应用已发布配置', disabled: recovering, run: () => open(n, 'danger', 'reapply') }] : []), rejoin] : []),

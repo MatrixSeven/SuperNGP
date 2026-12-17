@@ -1,0 +1,31 @@
+.node-detail .report-back {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.node-detail .report-back .hint {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.node-detail .sticky-detail-header > .page-heading {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding-bottom: 6px;
+}
+.node-detail .page-heading h1 { overflow-wrap: anywhere; }
+.node-identity {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin: 0 0 10px;
+  font-size: var(--size-aux);
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+.node-identity:empty { display: none; }
+.node-identity > div { display: flex; gap: 6px; }
+.node-identity dt { color: var(--muted); white-space: nowrap; }
+.node-identity dd { color: var(--ink-2); margin: 0; overflow-wrap: anywhere; }
+.node-identity .node-ip { color: var(--ink); font-weight: 550; }

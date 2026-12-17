@@ -39,3 +39,20 @@ export function latestCompatible(releases: Release[], node: Pick<NodeRow, 'os' |
 
 export const availableUpgrade = (releases: Release[], node: NodeRow) =>
   latestCompatible(releases.filter((release) => (compareVersion(release.version, node.version) ?? 0) > 0), node)
+
+export function nginxChannel(version: string): '稳定版' | '主线版' | undefined {
+  const parts = /^(?:nginx\/)?1\.(0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.exec(version)
+  if (!parts) return
+  return BigInt(parts[1]) % 2n === 0n ? '稳定版' : '主线版'
+}
+
+export function availableNginxUpgrade(releases: Release[], node: NodeRow): Release | undefined {
+  if (node.os !== 'linux' || !node.nginxVersion?.startsWith('nginx/')) return
+  const channel = nginxChannel(node.nginxVersion)
+  if (!channel) return
+  const current = node.nginxVersion.slice('nginx/'.length)
+  return latestCompatible(releases.filter((release) =>
+    release.id !== node.nginxReleaseId && release.version.startsWith('1.') &&
+    nginxChannel(release.version) === channel && compareVersion(release.version, current) === 1,
+  ), node)
+}

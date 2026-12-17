@@ -6,7 +6,7 @@ import { bytes } from './models'
 import type { NodeRow, Release } from './models'
 import { Chip, Details, ErrorBox, Field, FormDialog, Grid, Heading, LinkButton, Panel, Refresh, RowMenu, Sheet } from './ui'
 import { hasUpgradePlatform, nginxUpgradeActive, scheduleUpgrade, upgradeActive, UpgradeImpact, UpgradeStatus, WorkerUpgradeDialog } from './worker-upgrade'
-import { NginxStatus, NginxUpgradeDialog } from './nginx-upgrade'
+import { NginxImpact, NginxVersion, scheduleNginx, useNginxUpgrades } from './nginx-upgrade'
 import { availableUpgrade, compareVersion, displayVersion, latestCompatible, matchesWorker, normalizeVersion } from './release-version'
 import { useHashRoute } from './router'
 
@@ -52,45 +52,70 @@ export function newerUpgradeTargets(releases: Release[], nodes: NodeRow[]): Upgr
   })
 }
 
-export function BatchRollout({ targets, preselect, close, saved }: {
+export function NginxQuickUpgrade({ nodes, upgrades, machines }: {
+  nodes: NodeRow[]; upgrades: ReturnType<typeof useNginxUpgrades>; machines: ReturnType<typeof useResource<NodeRow[]>>
+}) {
+  const [open, setOpen] = useState(false)
+  const targets = nodes.flatMap((node) => {
+    const release = upgrades.next(node)
+    return release ? [{ node, release }] : []
+  })
+  const hint = targets.length ? '升级当前范围内有同渠道新包的在线机器' : '当前范围内暂无可升级的机器。请检查在线状态和同渠道安装包。'
+  return <>
+    <span title={hint}><Button disabled={!targets.length} loading={upgrades.catalog.loading} onClick={() => setOpen(true)}>
+      一键升级 Nginx ({targets.length})
+    </Button></span>
+    {open && <BatchRollout targets={targets} preselect nginx={machines} close={() => setOpen(false)} saved={machines.reload} />}
+  </>
+}
+
+export function BatchRollout({ targets, preselect, close, saved, nginx }: {
+  nginx?: ReturnType<typeof useResource<NodeRow[]>>
   targets: UpgradeTarget[]; preselect: boolean; close: () => void; saved: () => void
 }) {
   const [ids, setIds] = useState(() => preselect ? targets.map(({ node }) => node.id) : [])
+  const [sending, setSending] = useState(false)
   const [completed, setCompleted] = useState<string[]>([])
   const pending = targets.filter(({ node }) => ids.includes(node.id) && !completed.includes(node.id))
-  const rollback = pending.some(({ node, release }) => compareVersion(release.version, node.version) === -1)
+  const rollback = !nginx && pending.some(({ node, release }) => compareVersion(release.version, node.version) === -1)
   const [allowRollback, setAllowRollback] = useState(false)
-  return <FormDialog title={preselect ? '批量升级落后机器' : '分发版本包'} close={close}
-    ok={'确认下发给 ' + pending.length + ' 台机器'} disabled={!pending.length || rollback && !allowRollback}
+  return <FormDialog title={nginx ? '一键升级 Nginx' : preselect ? '批量升级接入程序' : '分发版本包'} close={close} changed={nginx ? false : undefined}
+    ok={nginx ? '确认升级 Nginx' : '确认下发给 ' + pending.length + ' 台机器'} disabled={!pending.length || rollback && !allowRollback}
     submit={async () => {
+      setSending(true)
       const failures: string[] = [], success: string[] = []
       for (const { node, release } of pending) {
-        try { await scheduleUpgrade(node, release); success.push(node.id) }
-        catch (e) { failures.push(node.name + ' · ' + message(e)) }
+        try {
+          if (nginx) await scheduleNginx(nginx, node, { releaseId: release.id })
+          else await scheduleUpgrade(node, release)
+          success.push(node.id)
+        } catch (e) { failures.push(node.name + ' · ' + message(e)) }
       }
+      setSending(false)
       setCompleted([...completed, ...success])
       saved()
       if (failures.length) throw Error(failures.join('；'))
-      Message.success('已向 ' + success.length + ' 台机器下发版本任务')
+      Message.success('已向 ' + success.length + (nginx ? ' 台机器下发 Nginx 升级任务，等待机器回报' : ' 台机器下发版本任务'))
       close()
     }}>
-    <fieldset className="upgrade-targets">
+    {nginx && <p className="hint">只匹配同架构、同渠道的新包。多台机器可能同时切换。</p>}
+    <fieldset className="upgrade-targets" disabled={sending}>
       <legend>目标机器</legend>
       {targets.map(({ node, release }) => <label key={node.id} className="check">
         <input type="checkbox" checked={ids.includes(node.id)} disabled={completed.includes(node.id)}
           onChange={(e) => setIds(e.target.checked ? [...ids, node.id] : ids.filter((id) => id !== node.id))} />
         <span><b>{node.name}</b><small className="subline">
-          {displayVersion(node.version) || '版本未知'} → {displayVersion(release.version)} · {' '}
+          {nginx ? node.nginxVersion : displayVersion(node.version) || '版本未知'} → {nginx ? release.version : displayVersion(release.version)} · {' '}
           {completed.includes(node.id) ? '已下发' : node.status === 'offline' ? '离线，重连后自动执行' : '在线'}
         </small></span>
       </label>)}
       {!targets.length && <p className="hint">没有可以切换到此版本的机器</p>}
     </fieldset>
     {rollback && <label className="check">
-      <input type="checkbox" checked={allowRollback} onChange={(e) => setAllowRollback(e.target.checked)} />
+      <input type="checkbox" disabled={sending} checked={allowRollback} onChange={(e) => setAllowRollback(e.target.checked)} />
       我确认将选中的机器回退到旧版
     </label>}
-    <UpgradeImpact />
+    {nginx ? <NginxImpact /> : <UpgradeImpact />}
   </FormDialog>
 }
 
@@ -101,10 +126,10 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
   const [focus, setFocus] = useState<Release>()
   const [remove, setRemove] = useState<Release>()
   const [selected, setSelected] = useState<{ id: string; track: boolean }>()
-  const [nginx, setNginx] = useState('')
   const packages = useResource((signal) => request<Release[]>('/releases', 'GET', undefined, signal), [])
   const workerState = useResource((signal) => request<NodeRow[]>('/nodes?view=summary', 'GET', undefined, signal), [], 8000)
-  const reload = () => { packages.reload(); workerState.reload() }
+  const nginx = useNginxUpgrades(workerState)
+  const reload = () => { packages.reload(); workerState.reload(); nginx.catalog.reload() }
   const releases = packages.data || []
   const nodes = (workerState.data || []).filter((node) => node.status !== 'retired')
   const upgradeTargets = newerUpgradeTargets(releases, nodes)
@@ -112,8 +137,8 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
   const upToDate = nodes.filter((node) => latest(node) && normalizeVersion(node.version) === normalizeVersion(latest(node)!.version))
   const platforms = [...new Map(releases.map((r) => [r.os + '/' + r.arch, latestCompatible(releases, r)!])).entries()]
   const worker = nodes.find((node) => node.id === selected?.id)
-  const nginxNode = nodes.find((node) => node.id === nginx)
   const nodeFilter = params.get('node')
+  const visibleNodes = nodeFilter ? nodes.filter((node) => node.id === nodeFilter) : nodes
   const using = (release: Release) => nodes.filter((node) => (node.releaseId === release.id && node.upgradeStatus !== 'failed')
     || (matchesWorker(release, node) && normalizeVersion(node.version) === normalizeVersion(release.version)))
   const rolloutRelease = rollout?.release
@@ -124,7 +149,7 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
   }, [params.get('view')])
   return <>
     {!embedded && <Heading title="版本与升级" />}
-    <ErrorBox error={packages.error || workerState.error} />
+    <ErrorBox error={packages.error || workerState.error || nginx.catalog.error} />
     <Panel flush>
       <div className="panel-toolbar release-summary">
         <div>
@@ -135,32 +160,26 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
         <div className="actions push-right">
           <Refresh click={reload} loading={packages.loading || workerState.loading} />
           <Button icon={<IconUpload />} onClick={() => setUpload(true)}>上传新版本包</Button>
+          <NginxQuickUpgrade nodes={visibleNodes} machines={workerState} upgrades={nginx} />
           <Button type="primary" disabled={!upgradeTargets.length} onClick={() => setRollout({})}>
-            一键升级落后机器 ({upgradeTargets.length})
+            一键升级接入程序 ({upgradeTargets.length})
           </Button>
         </div>
       </div>
     </Panel>
     <Panel title="机器与升级任务" flush>
       {nodeFilter && <div className="panel-toolbar"><a className="link-button" href="#nodes?tab=releases">显示全部机器</a></div>}
-      <Grid loading={workerState.loading || packages.loading} rows={nodeFilter ? nodes.filter((node) => node.id === nodeFilter) : nodes} rowKey={(node) => node.id} columns={[
+      <Grid loading={workerState.loading || packages.loading} rows={visibleNodes} rowKey={(node) => node.id} columns={[
         { title: '机器', cell: (node) => <><b>{node.name}</b><small className="subline">{[node.os, node.arch].filter(Boolean).join(' / ') || '平台未知'}</small></> },
         { title: '接入程序', cell: (node) => displayVersion(node.version) || '—' },
-        { title: '目标版本', cell: (node) => displayVersion(node.expectedVersion || '') || '—' },
-        { title: '状态', cell: (node) => {
+        { title: '接入程序目标', cell: (node) => displayVersion(node.expectedVersion || '') || '—' },
+        { title: '接入程序状态', cell: (node) => {
           const next = upgradeTargets.find((item) => item.node.id === node.id)?.release
           return upgradeActive(node) || node.upgradeStatus === 'failed' ? <UpgradeStatus node={node} />
             : next ? <Chip tone="blue">可升级至 {displayVersion(next.version)}</Chip>
             : upToDate.includes(node) ? <Chip tone="good">已是最新</Chip> : <UpgradeStatus node={node} />
         } },
-        { title: 'Nginx 版本', cell: (node) => <>
-          {node.nginxVersion || '—'}
-          {node.os === 'linux' && !node.detachPending && <div>
-            <LinkButton onClick={() => setNginx(node.id)}>
-              {nginxUpgradeActive(node) || node.nginxUpgrade?.status === 'failed' ? <NginxStatus node={node} /> : '升级 Nginx'}
-            </LinkButton>
-          </div>}
-        </> },
+        { title: 'Nginx 版本', cell: (node) => <NginxVersion node={node} upgrades={nginx} /> },
         { title: '最近心跳', cell: (node) => time(node.lastSeen) },
         { title: '接入程序操作', width: 148, cell: (node) => {
           if (nginxUpgradeActive(node)) return <span className="hint">等待 Nginx 切换</span>
@@ -195,7 +214,7 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
     </div>
     {worker && selected && <WorkerUpgradeDialog key={worker.id} node={worker} track={selected.track}
       close={() => setSelected(undefined)} machines={workerState} releases={packages} manage={() => { setSelected(undefined); setUpload(true) }} />}
-    {nginxNode && <NginxUpgradeDialog key={nginxNode.id} node={nginxNode} machines={workerState} close={() => setNginx('')} />}
+    {nginx.dialog}
     {upload && <Upload close={() => setUpload(false)} saved={reload} />}
     {rollout && <BatchRollout targets={targets} preselect={!rolloutRelease} close={() => setRollout(undefined)} saved={reload} />}
     {focus && <Sheet title="版本包详情" close={() => setFocus(undefined)}>

@@ -17,6 +17,7 @@ import { DetailLayout } from './DetailLayout'
 import { DetailTrends } from './DetailTrends'
 import { NodeTasks } from './NodeTasks'
 import { canPublish, PublicationChanges, PublicationState, PublishDialog, publicationAction, usePublication } from './Publishing'
+import './node-detail.css'
 
 export type NodeTab = 'overview' | 'publish' | 'logs' | 'tasks' | 'history' | 'danger'
 
@@ -147,7 +148,6 @@ export function NodeDetail({
           </>}
           <Panel title="机器详情" tools={
             <>
-              <NodeStatus node={node} />
               {hasUpgradePlatform(node) && !recovering && !retired && !node.detachPending && (
                 <Button size="small" onClick={upgrade}>
                   {upgradeActive(node) ? '查看程序升级' : '接入程序版本'}
@@ -462,9 +462,21 @@ export function NodeDetail({
       {join && <JoinCommands info={join} defaultOS={node.os} close={() => setJoin(undefined)} regenerate={async () =>
         setJoin(await request('/nodes/' + ident(node.id) + '/rejoin', 'POST', {}))} />}
     </>
-  return <DetailLayout title={node.name} section="机器管理" from={router.params.get('from')} fallback="#nodes"
-    tabs={<PageTabs label="机器详情" value={tab} onChange={open} items={tabs} />}
-    description={[node.hostname, node.address, [node.os, node.arch].filter(Boolean).join('/')].filter(Boolean).join(' · ')}
-    actions={<><NodeStatus node={node} />{!unavailable && tab !== 'publish' && node.desiredRevision !== node.appliedRevision &&
-      <Button type="primary" onClick={() => open('publish')}>查看待生效</Button>}</>}>{content}</DetailLayout>
+  return <div className="node-detail">
+    <DetailLayout title={node.name} section="机器管理" from={router.params.get('from')} fallback="#nodes"
+      actions={<><NodeStatus node={node} />{!unavailable && tab !== 'publish' && node.desiredRevision !== node.appliedRevision &&
+        <Button type="primary" onClick={() => open('publish')}>查看待生效</Button>}</>}
+      tabs={<>
+        <dl className="node-identity">
+          {node.address && <div><dt>IP</dt><dd className="node-ip">{node.address}</dd></div>}
+          {node.hostname && <div><dt>主机名</dt><dd>{node.hostname}</dd></div>}
+          {(node.os || node.arch) && <div><dt>平台</dt><dd>{[node.os, node.arch].filter(Boolean).join('/')}</dd></div>}
+          {node.version && <div><dt>接入程序</dt><dd>{node.version}</dd></div>}
+          {node.nginxVersion && <div><dt>Nginx</dt><dd>{node.nginxVersion.replace(/^nginx\//i, '')}</dd></div>}
+        </dl>
+        <PageTabs label="机器详情" value={tab} onChange={open} items={tabs} />
+      </>}>
+      {content}
+    </DetailLayout>
+  </div>
 }
