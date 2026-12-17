@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -39,7 +40,7 @@ func TestOpenRestyDynamicBans(t *testing.T) {
 	}
 	id := &identity{Nginx: native.Binary}
 	start := time.Now()
-	r, err := native.switchNginx(dir, id, filepath.Join(dest, "nginx"), strings.TrimPrefix(filepath.Base(archive), "nginx-linux-"+runtime.GOARCH+"-"))
+	r, err := native.switchNginx(dir, id, filepath.Join(dest, "nginx"), strings.TrimPrefix(filepath.Base(archive), "nginx-linux-"+runtime.GOARCH+"-"), &s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +103,74 @@ func TestOpenRestyDynamicBans(t *testing.T) {
 	check("app.test", 403)
 	update(protocol.DynamicBans{})
 	check("app.test", 200)
-	if _, err = r.switchNginx(dir, id, id.PreviousNginx, ""); err != nil {
+	before = workers()
+	apply := func() {
+		t.Helper()
+		s.Revision++
+		if e := r.Apply(s); e != nil {
+			t.Fatal(s.Revision, e)
+		}
+		if got := workers(); got != before {
+			t.Fatalf("rule change reloaded nginx %s -> %s", before, got)
+		}
+	}
+	site := &s.Sites[0]
+	site.Protection = &protocol.Protection{Blocks: []protocol.MatchRule{{Field: "ua", Match: "contains", Value: "GO-http-CLIENT"}}}
+	apply()
+	check("app.test", 403)
+	site.Protection.Blocks = []protocol.MatchRule{{Field: "path", Match: "prefix", Value: "/deny"}, {Field: "header", Header: "User-Agent", Match: "equals", Value: "go-http-client/1.1"}}
+	apply()
+	check("app.test", 403)
+	site.Protection.Blocks = site.Protection.Blocks[:1]
+	apply()
+	check("app.test", 200)
+	if code, _, _ := getSite(t, port, "app.test", "/deny/test"); code != 403 {
+		t.Fatal(code)
+	}
+	site.Protection = nil
+	s.BlockedSources = []protocol.BlockedSource{{ID: "cidr", CIDR: "127.0.0.0/8", Domain: "app.test", SiteID: "demo"}}
+	apply()
+	check("app.test", 403)
+	check("other.test", 200)
+	s.BlacklistExemptHosts = []string{"app.test"}
+	apply()
+	check("app.test", 200)
+	s.BlockedSources = nil
+	site.IPAccess = &protocol.IPAccess{Mode: "allow", Addresses: []string{"192.0.2.0/24"}}
+	apply()
+	check("app.test", 403)
+	site.IPAccess = nil
+	s.AccessPolicies = []protocol.AccessPolicy{{ID: "closed", Name: "closed", Mode: "deny_only", Entries: []protocol.AccessEntry{{CIDR: "127.0.0.1"}}}}
+	site.Routes[0].AccessPolicyID = "closed"
+	apply()
+	check("app.test", 403)
+	site.Routes[0].AccessPolicyID = ""
+	s.AccessPolicies = nil
+	geo := func(data string, want int) {
+		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(data)))
+		r.fetchNetwork = func(_, dst string) error { return os.WriteFile(dst, []byte(data), 0600) }
+		site.Protection = &protocol.Protection{Lists: []protocol.NetworkRef{{ID: "china", Digest: digest}}}
+		apply()
+		check("app.test", want)
+	}
+	geo("127.0.0.0/8 1;\n::1/128 1;\n", 403)
+	geo("0.0.0.0/1 1;\n128.0.0.0/1 1;\n::/1 1;\n8000::/1 1;\n127.0.0.0/8 0;\n", 200)
+	site.Protection = nil
+	apply()
+	check("app.test", 200)
+	if path := os.Getenv("NGP_TEST_LIVE_GEO"); path != "" {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		geo(string(b), 200)
+		t.Log("geo bytes", len(b), "elapsed", time.Since(start))
+		site.Protection = nil
+		apply()
+	}
+	t.Log("live rules passed without reload", before)
+	if _, err = r.switchNginx(dir, id, id.PreviousNginx, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	check("app.test", 200)

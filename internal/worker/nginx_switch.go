@@ -16,7 +16,7 @@ import (
 
 // switchNginx receives a verified local package path or the previously selected
 // binary. Never replace an executable owned by the system package manager.
-func (r *Runtime) switchNginx(dataDir string, id *identity, path, version string) (*Runtime, error) {
+func (r *Runtime) switchNginx(dataDir string, id *identity, path, version string, snap *protocol.Snapshot) (*Runtime, error) {
 	if runtime.GOOS != "linux" || !filepath.IsAbs(path) || path == r.Binary {
 		return nil, errors.New("请指定另一份 Linux Nginx 程序")
 	}
@@ -36,6 +36,20 @@ func (r *Runtime) switchNginx(dataDir string, id *identity, path, version string
 	}
 	if version != "" && (!next.stream.tcp || !next.stream.udp || next.stream.module != "") {
 		return nil, errors.New("目标 Nginx 未内置可用的 TCP / UDP Stream 模块")
+	}
+	if next.dynamic() {
+		if err := next.probeOpenResty(); err != nil {
+			return nil, fmt.Errorf("OpenResty 隔离预检失败，原进程未变更：%w", err)
+		}
+		if r.state.Current != "" {
+			if snap == nil || snap.Revision != r.state.Revision {
+				return nil, errors.New("缺少当前版本配置，原进程未变更")
+			}
+			next.state.RulesBase, _, err = next.prepareRules(*snap, filepath.Join(next.Dir, "revisions", r.state.Current))
+			if err != nil {
+				return nil, fmt.Errorf("生成动态规则失败，原进程未变更：%w", err)
+			}
+		}
 	}
 	next.autoBan, next.probeRequests = r.autoBan, r.probeRequests
 	updated := *id
@@ -77,6 +91,9 @@ func (r *Runtime) switchNginx(dataDir string, id *identity, path, version string
 		if err == nil {
 			_, err = next.nginxMasterPID()
 		}
+	}
+	if err == nil && next.state.RulesBase != r.state.RulesBase {
+		err = writeJSON(filepath.Join(next.Dir, "state.json"), next.state)
 	}
 	if err == nil {
 		err = writeJSON(filepath.Join(dataDir, "identity.json"), updated)

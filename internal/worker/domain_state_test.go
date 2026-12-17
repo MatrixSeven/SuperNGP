@@ -37,7 +37,5 @@ func TestRealDomainStateLeavesSiblingsAndWildcardActive(t *testing.T) {
 	if err := r.Apply(snapshot); err != nil {
 		t.Fatal(err)
 	}
-	if got, _, _ := getSite(t, port, "one.example.test", "/"); got != 204 {
-		t.Fatalf("re-enabled response %d", got)
-	}
+	checkAfterReload(t, port, "one.example.test", 404, 204)
 }

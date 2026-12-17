@@ -243,3 +243,20 @@ func TestBindIPAppliesToHTTPHTTPSAndChallenges(t *testing.T) {
 		t.Fatal("invalid bind address was accepted")
 	}
 }
+
+// During a graceful reload an old worker can still accept connections after
+// the first new worker answers /revision. Only retry the previous response.
+func checkAfterReload(t *testing.T, port int, host string, previous, want int) string {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for {
+		got, body, _ := getSite(t, port, host, "/")
+		if got == want {
+			return body
+		}
+		if got != previous || time.Now().After(deadline) {
+			t.Fatalf("%s returned %d after reload, want %d", host, got, want)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}

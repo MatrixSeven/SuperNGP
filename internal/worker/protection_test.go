@@ -76,8 +76,8 @@ func TestRealHTTPProtection(t *testing.T) {
 	check("/home", "", "", 200)
 	p.Maintenance = &protocol.Maintenance{Message: "维护中 <test> $host", Except: []string{"/status"}}
 	apply()
-	if code, body, _ := getSite(t, port, "site.test", "/"); code != 503 || !strings.Contains(body, "&lt;test&gt;") || strings.Contains(body, "site.test") {
-		t.Fatalf("%d %s", code, body)
+	if body := checkAfterReload(t, port, "site.test", 200, 503); !strings.Contains(body, "&lt;test&gt;") || strings.Contains(body, "site.test") {
+		t.Fatalf("maintenance body %s", body)
 	}
 	check("/status", "", "", 200)
 	const data = "127.0.0.1/32 1;\n"
@@ -100,7 +100,7 @@ func TestRealHTTPProtection(t *testing.T) {
 	second.Protection = &protocol.Protection{Lists: []protocol.NetworkRef{{ID: "region_a", Digest: digest, Drop: true}}}
 	s.Sites = append(s.Sites, second)
 	apply()
-	check("/", "", "", 403)
+	checkAfterReload(t, port, "site.test", 503, 403)
 	apply()
 	config, err := os.ReadFile(filepath.Join(r.Dir, "revisions", r.state.Current, "nginx.conf"))
 	if err != nil || count != 1 || strings.Count(string(config), "geo $ngp_geo_") != 1 {

@@ -23,6 +23,7 @@ import (
 )
 
 type runtimeState struct {
+	RulesBase                           string `json:",omitempty"`
 	Instance, BindIP, BindIPv6, LogsDir string
 	NginxUser                           string `json:",omitempty"`
 	RevisionHighWater                   int64
@@ -410,15 +411,30 @@ func (r *Runtime) Apply(s protocol.Snapshot) error {
 	if err = writeSnapshot(s, dir, r.state.Port, r.state.Instance, r.stub, r.local()); err != nil {
 		return err
 	}
-	if err = r.testConfig(name); err != nil {
-		return err
+	var base string
+	var rules []byte
+	if r.dynamic() {
+		base, rules, err = r.prepareRules(s, dir)
+		if err != nil {
+			return err
+		}
 	}
-	err = r.activate(name, s.Revision)
+	if base != "" && base == r.state.RulesBase {
+		if err = r.switchEntry(name); err == nil {
+			err = r.pushRules(rules, s.Revision)
+		}
+	} else {
+		if err = r.testConfig(name); err != nil {
+			return err
+		}
+		err = r.activate(name, s.Revision)
+	}
 	old := r.state
 	if err == nil {
 		next := old
 		next.Revision = s.Revision
 		next.Current = name
+		next.RulesBase = base
 		next.Previous = old.Current
 		next.LogPolicy = s.LogPolicy
 		next.StaticMounts = mounts

@@ -461,7 +461,7 @@ func Agent(ctx context.Context, dataDir, version string) error {
 					updating.close()
 					updating = &nginxUpdate{}
 				}
-				r, report.NginxResult = updating.advance(ctx, client, dataDir, &id, r, task)
+				r, report.NginxResult = updating.advance(ctx, client, dataDir, &id, r, task, resp.NginxSnapshot)
 				switch report.NginxResult.Status {
 				case "applied":
 					refreshRuntime()

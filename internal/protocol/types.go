@@ -396,6 +396,7 @@ type SyncRequest struct {
 }
 
 type SyncResponse struct {
+	NginxSnapshot    *Snapshot       `json:"nginxSnapshot,omitempty"`
 	DynamicBans      *DynamicBans    `json:"dynamicBans,omitempty"`
 	NginxUpgrade     *NginxUpgrade   `json:"nginxUpgrade,omitempty"`
 	AutoBanTag       string          `json:"autoBanTag,omitempty"`

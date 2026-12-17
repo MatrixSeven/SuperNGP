@@ -93,7 +93,7 @@ func TestRealNginxSwitchAndRollback(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("timeout waiting for original request")
 	}
-	next, err := r.switchNginx(dir, id, pkg, version)
+	next, err := r.switchNginx(dir, id, pkg, version, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestRealNginxSwitchAndRollback(t *testing.T) {
 	if err := next.Apply(s); err != nil {
 		t.Fatal(err)
 	}
-	back, err := next.switchNginx(dir, id, id.PreviousNginx, "")
+	back, err := next.switchNginx(dir, id, id.PreviousNginx, "", nil)
 	if err != nil || id.Nginx != r.Binary || id.PreviousNginx != pkg {
 		t.Fatalf("rollback failed: %v", err)
 	}
@@ -134,7 +134,7 @@ func TestRealNginxSwitchAndRollback(t *testing.T) {
 
 func TestRealNginxSwitchChecksAndRecovery(t *testing.T) {
 	r, dir, pkg, version, id := switchFixture(t)
-	if _, err := r.switchNginx(dir, id, pkg, "0.1.0"); err == nil {
+	if _, err := r.switchNginx(dir, id, pkg, "0.1.0", nil); err == nil {
 		t.Fatal("accepted wrong version")
 	}
 	if err := r.Apply(protocol.Snapshot{Revision: 1}); err != nil {
@@ -148,7 +148,7 @@ func TestRealNginxSwitchChecksAndRecovery(t *testing.T) {
 	if err := os.WriteFile(entry, []byte("not_a_valid_directive;"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, switchErr := r.switchNginx(dir, id, pkg, version)
+	_, switchErr := r.switchNginx(dir, id, pkg, version, nil)
 	if err := r.switchEntry(r.state.Current); err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestRealNginxSwitchChecksAndRecovery(t *testing.T) {
 	if err := os.WriteFile(pkg, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.switchNginx(dir, id, pkg, version); err == nil || !strings.Contains(err.Error(), "已恢复") {
+	if _, err := r.switchNginx(dir, id, pkg, version, nil); err == nil || !strings.Contains(err.Error(), "已恢复") {
 		t.Fatalf("expected startup failure and restore: %v", err)
 	}
 	if rev, ok := r.actual(); !ok || rev != 1 || id.Nginx != r.Binary {
@@ -176,7 +176,7 @@ func TestRealNginxSwitchChecksAndRecovery(t *testing.T) {
 
 func TestRealNginxSwitchBeforeFirstPublish(t *testing.T) {
 	r, dir, pkg, version, id := switchFixture(t)
-	next, err := r.switchNginx(dir, id, pkg, version)
+	next, err := r.switchNginx(dir, id, pkg, version, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestRealNginxSwitchRejectsIncompatibleStreamModule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.switchNginx(dir, id, pkg, version); err == nil || !strings.Contains(err.Error(), "Stream") {
+	if _, err := r.switchNginx(dir, id, pkg, version, nil); err == nil || !strings.Contains(err.Error(), "Stream") {
 		t.Fatalf("expected Stream incompatibility, got %v", err)
 	}
 	if got, err := r.nginxMasterPID(); err != nil || got != pid {

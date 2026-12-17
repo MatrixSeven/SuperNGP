@@ -346,7 +346,7 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 		peer = "$realip_remote_addr"
 	}
 	var protectionFields string
-	if slices.ContainsFunc(s.Sites, func(site protocol.Site) bool { return site.Enabled && site.Protection != nil }) {
+	if local.liveRules || slices.ContainsFunc(s.Sites, func(site protocol.Site) bool { return site.Enabled && site.Protection != nil }) {
 		b.WriteString("  map $host $ngp_protection { default ''; }\n")
 		protectionFields = `"protection":"$ngp_protection",`
 		if slices.ContainsFunc(s.Sites, func(site protocol.Site) bool {
@@ -549,6 +549,10 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 			servers.WriteString(preview)
 		}
 		httpBlacklist, tlsBlacklist := blacklist.guards(&b, site, i, challenges)
+		realIP := site.IPAccess
+		if local.liveRules {
+			site.IPAccess = nil
+		}
 		ipAccess, err := NormalizeIPAccess(site.IPAccess)
 		if err != nil {
 			return "", err
@@ -628,7 +632,9 @@ func renderConfig(s protocol.Snapshot, revisionDir string, port int, instance st
 			if guard != "" {
 				fmt.Fprintf(&b, "    if (%s) { return 404; }\n", guard)
 			}
-			if ipAccess != nil {
+			if local.liveRules && realIP != nil {
+				renderRealIP(&b, realIP)
+			} else if ipAccess != nil {
 				renderRealIP(&b, ipAccess)
 			}
 			guards := httpBlacklist

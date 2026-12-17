@@ -658,6 +658,14 @@ func (s *Server) response(node string, in protocol.SyncRequest) (protocol.SyncRe
 		out.NginxUpgrade = n.NginxUpgrade
 		if in.NginxResult != nil && in.NginxResult.Attempt == n.NginxUpgrade.Attempt {
 			out.NginxUpgrade.Release = nil
+			// Only the final, authenticated switch step needs the live snapshot.
+			if in.NginxResult.Status == "switching" && n.AppliedRevision > 0 && strings.HasPrefix(n.NginxUpgrade.Version, "openresty") && slices.Contains(in.Capabilities, protocol.OpenRestyUpgradeCapability) {
+				snap, e := revision(s.db, node, n.AppliedRevision)
+				if e != nil {
+					return out, e
+				}
+				out.NginxSnapshot = &snap
+			}
 		}
 	}
 	return out, nil

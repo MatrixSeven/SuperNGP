@@ -74,7 +74,7 @@ func (u *nginxUpdate) close() {
 
 // Keep heartbeats and applied-config reporting live during slow downloads.
 // Announce "switching" before taking the main loop through the local switch.
-func (u *nginxUpdate) advance(ctx context.Context, a *api, dir string, id *identity, r *Runtime, task *protocol.NginxUpgrade) (*Runtime, *protocol.UpgradeResult) {
+func (u *nginxUpdate) advance(ctx context.Context, a *api, dir string, id *identity, r *Runtime, task *protocol.NginxUpgrade, snap *protocol.Snapshot) (*Runtime, *protocol.UpgradeResult) {
 	result := &protocol.UpgradeResult{Attempt: task.Attempt, Status: "switching"}
 	fail := func(err error) (*Runtime, *protocol.UpgradeResult) {
 		result.Status, result.Error = "failed", err.Error()
@@ -127,7 +127,7 @@ func (u *nginxUpdate) advance(ctx context.Context, a *api, dir string, id *ident
 	// so a restart before the receipt cannot toggle a rollback twice.
 	updated := *id
 	updated.NginxAttempt = u.attempt
-	next, err := r.switchNginx(dir, &updated, u.path, u.version)
+	next, err := r.switchNginx(dir, &updated, u.path, u.version, snap)
 	if err != nil {
 		if u.version != "" && u.path != id.PreviousNginx {
 			removeNginxPackage(dir, u.path)

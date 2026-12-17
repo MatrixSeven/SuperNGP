@@ -2,17 +2,14 @@ package worker
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
-	"net"
-	"net/http"
+	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 
 	"super-ngp/internal/protocol"
 )
@@ -35,6 +32,14 @@ func (r *Runtime) runtimeConfig(name string) (string, error) {
 	if !r.dynamic() {
 		return path, nil
 	}
+	livePath := filepath.Join(dir, "guard.conf")
+	_, statErr := os.Stat(livePath)
+	live := statErr == nil
+	if live {
+		path = livePath
+	} else if !os.IsNotExist(statErr) {
+		return "", statErr
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
@@ -53,11 +58,44 @@ func (r *Runtime) runtimeConfig(name string) (string, error) {
 	if r.state.NginxUser == "" {
 		before = r.openRestyDefaultUser() + before
 	}
-	after = managedSiteLine.ReplaceAllStringFunc(after, func(line string) string { return line + banGuard })
-	conf := before + "\nhttp {\n" + strings.Replace(banHTTP, "@socket@", socket, 1) + after
+	httpConf := strings.Replace(banHTTP, "@socket@", socket, 1)
+	guard := banGuard
+	if live {
+		zone := "rules_" + strings.ReplaceAll(name, "-", "_")
+		lua := strings.NewReplacer("@zone@", zone, "@name@", name).Replace(liveLua)
+		httpConf = "  map $host $ngp_rev { default 0; }\n  lua_shared_dict " + zone + " 96m;\n" + strings.Replace(httpConf, "init_by_lua_block {", "init_by_lua_block {\n"+lua, 1)
+		httpConf = strings.Replace(httpConf, "location = /bans {", rulesEndpoint+"\n    location = /bans {", 1)
+		after = strings.Replace(after, `"revision":1,`, `"revision":$ngp_rev,`, 1)
+		after = strings.ReplaceAll(after, `proxy_cache_key "1|`, `proxy_cache_key "$ngp_rev|`)
+		after = strings.Replace(after, "return 200 '"+r.state.Instance+" 1';", "set_by_lua_block $ngp_probe { return ngx.shared."+zone+":get('rev') } return 200 '"+r.state.Instance+" $ngp_probe';", 1)
+		guard = liveGuard + guard
+	}
+	after = managedSiteLine.ReplaceAllStringFunc(after, func(line string) string { return line + guard })
+	conf := before + "\nhttp {\n" + httpConf + after
 	out := filepath.Join(dir, "openresty.conf")
 	return out, atomicWrite(out, []byte(conf), 0600)
 }
+
+const liveGuard = `
+    set $ngp_rev 0;
+    set $ngp_protection "";
+    set $ngp_blocked_by "";
+    set_by_lua_block $ngp_action { return package.loaded.ngp_check() }
+    if ($ngp_action = 403) { return 403; }
+    if ($ngp_action = 444) { return 444; }
+`
+
+const rulesEndpoint = `
+    location = /rules {
+      client_max_body_size 32m;
+      client_body_buffer_size 32m;
+      content_by_lua_block {
+        if ngx.req.get_method() ~= "POST" then return ngx.exit(405) end
+        ngx.req.read_body()
+        package.loaded.ngp_publish(assert(ngx.req.get_body_data()))
+        return ngx.exit(204)
+      }
+    }`
 
 const banHTTP = `
   lua_shared_dict ngp_bans 2m;
@@ -145,13 +183,16 @@ func (r *Runtime) syncBans(b *protocol.DynamicBans) error {
 		}
 		fmt.Fprintf(&body, "%d !%s exempt\n", latest, key)
 	}
-	dir := filepath.Join(r.Dir, "guard")
-	tr := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(dir, "ban.sock"))
-	}}
-	client := &http.Client{Transport: tr, Timeout: 2 * time.Second, CheckRedirect: noRedirect}
 	data := body.Bytes()
-	res, err := client.Post("http://localhost/bans", "text/plain", &body)
+	if err := r.postGuard("/bans", &body); err != nil {
+		return err
+	}
+	return atomicWrite(filepath.Join(r.Dir, "guard", "active"), data, 0600)
+}
+
+func (r *Runtime) postGuard(path string, body io.Reader) error {
+	client := guardClient(filepath.Join(r.Dir, "guard", "ban.sock"))
+	res, err := client.Post("http://localhost"+path, "application/octet-stream", body)
 	if err != nil {
 		return err
 	}
@@ -159,5 +200,5 @@ func (r *Runtime) syncBans(b *protocol.DynamicBans) error {
 	if res.StatusCode != 204 {
 		return fmt.Errorf("OpenResty 返回 %d", res.StatusCode)
 	}
-	return atomicWrite(filepath.Join(dir, "active"), data, 0600)
+	return nil
 }
