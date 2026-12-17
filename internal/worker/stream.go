@@ -46,13 +46,13 @@ func (r *Runtime) probeStream(flags []string) streamSupport {
 		return streamSupport{}
 	}
 	defer os.RemoveAll(dir)
-	var prefix string
+	prefix := r.openRestyDefaultUser()
 	if support.module != "" {
 		module, err := nginxPath(support.module)
 		if err != nil {
 			return streamSupport{}
 		}
-		prefix = "load_module " + module + ";\n"
+		prefix += "load_module " + module + ";\n"
 	}
 	pid, err := nginxPath(filepath.Join(dir, "probe.pid"))
 	if err != nil {

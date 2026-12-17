@@ -26,6 +26,11 @@ import (
 //go:embed openresty-el9.asc
 var openRestyKey []byte
 
+// Rocky Linux 9 release key 21CB256AE16FC54C6E652949702D426D350D275D
+//
+//go:embed rocky9.asc
+var rockyKey []byte
+
 //go:embed openresty-bundle.sh
 var openRestyBundle string
 
@@ -51,22 +56,30 @@ func versionNumbers(version string) []int {
 	return out
 }
 
-func latestRPMs(index []byte, cpu string) ([]repoFile, string, error) {
+func readRPMs(index []byte, limit int64) ([]repoFile, error) {
 	gz, err := gzip.NewReader(bytes.NewReader(index))
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	defer gz.Close()
 	var metadata struct {
 		Packages []repoFile `xml:"package"`
 	}
-	if err = xml.NewDecoder(io.LimitReader(gz, 8<<20)).Decode(&metadata); err != nil {
+	if err = xml.NewDecoder(io.LimitReader(gz, limit)).Decode(&metadata); err != nil {
+		return nil, err
+	}
+	return metadata.Packages, nil
+}
+
+func latestRPMs(index []byte, cpu string) ([]repoFile, string, error) {
+	packages, err := readRPMs(index, 8<<20)
+	if err != nil {
 		return nil, "", err
 	}
 	files := make([]repoFile, len(rpmNames))
 	best := make([][]int, len(files))
 	version := ""
-	for _, pkg := range metadata.Packages {
+	for _, pkg := range packages {
 		m := rpmFilename.FindStringSubmatch(pkg.Location.Path)
 		if m == nil || m[5] != cpu {
 			continue
@@ -106,7 +119,7 @@ func repoGet(ctx context.Context, client *http.Client, url, etag, sha string, li
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, "", fmt.Errorf("连接 OpenResty 官方仓库失败 [%s]", filepath.Base(url))
+		return nil, "", fmt.Errorf("连接软件仓库失败 [%s]", filepath.Base(url))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotModified && etag != "" {
@@ -138,11 +151,54 @@ func repoIndex(ctx context.Context, client *http.Client, base, etag string) ([]b
 	}
 	for _, file := range index.Files {
 		if file.Type == "primary" && len(file.SHA) == 64 && file.Location.Path == "repodata/"+file.SHA+"-primary.xml.gz" {
-			b, _, err := repoGet(ctx, client, base+file.Location.Path, "", file.SHA, 2<<20)
+			b, _, err := repoGet(ctx, client, base+file.Location.Path, "", file.SHA, 16<<20)
 			return b, tag, err
 		}
 	}
-	return nil, "", errors.New("OpenResty 官方仓库索引格式不匹配")
+	return nil, "", errors.New("软件仓库索引格式不匹配")
+}
+
+// Only fetch BaseOS metadata when building a new OpenResty archive.
+var runtimeRPM = regexp.MustCompile(`^Packages/[gl]/(glibc|libgcc|libxcrypt)-([0-9.]+)-([0-9]+)\.el9(?:_([0-9]+))?(?:\.([0-9]+))?\.(x86_64|aarch64)\.rpm$`)
+
+func runtimeRPMs(index []byte, cpu string) ([]repoFile, error) {
+	packages, err := readRPMs(index, 128<<20)
+	if err != nil {
+		return nil, err
+	}
+	names := []string{"glibc", "libgcc", "libxcrypt"}
+	files := make([]repoFile, len(names))
+	best := make([][]int, len(names))
+	for _, pkg := range packages {
+		m := runtimeRPM.FindStringSubmatch(pkg.Location.Path)
+		if m == nil || m[6] != cpu {
+			continue
+		}
+		i := slices.Index(names, m[1])
+		order := versionNumbers(strings.Join(m[2:6], "."))
+		if slices.Compare(order, best[i]) > 0 {
+			files[i], best[i] = pkg, order
+		}
+	}
+	for i, pkg := range files {
+		if len(pkg.SHA) != 64 {
+			return nil, fmt.Errorf("Rocky Linux 9 仓库缺少 %s 或 SHA-256", names[i])
+		}
+	}
+	return files, nil
+}
+
+func downloadRPMs(ctx context.Context, client *http.Client, base, dir string, files []repoFile) error {
+	for _, pkg := range files {
+		b, _, err := repoGet(ctx, client, base+pkg.Location.Path, "", pkg.SHA, maxNginxPackageBytes)
+		if err != nil {
+			return err
+		}
+		if err = os.WriteFile(filepath.Join(dir, filepath.Base(pkg.Location.Path)), b, 0600); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func cacheOpenResty(ctx context.Context, client *http.Client, base, dir, name, arch string, files []repoFile) error {
@@ -159,14 +215,24 @@ func cacheOpenResty(ctx context.Context, client *http.Client, base, dir, name, a
 			return fmt.Errorf("Master 缺少 %s，无法验签和打包", tool)
 		}
 	}
-	for _, pkg := range files {
-		b, _, err := repoGet(ctx, client, base+pkg.Location.Path, "", pkg.SHA, maxNginxPackageBytes)
-		if err != nil {
-			return err
-		}
-		if err = os.WriteFile(filepath.Join(tmp, pkg.Location.Path), b, 0600); err != nil {
-			return err
-		}
+	if err = downloadRPMs(ctx, client, base, tmp, files); err != nil {
+		return err
+	}
+	cpu := filepath.Base(base)
+	osBase := "https://mirrors.cloud.tencent.com/rocky/9/BaseOS/" + cpu + "/os/"
+	index, _, err := repoIndex(ctx, client, osBase, "")
+	if err != nil {
+		return err
+	}
+	deps, err := runtimeRPMs(index, cpu)
+	if err != nil {
+		return err
+	}
+	if err = os.WriteFile(filepath.Join(tmp, "rocky9.asc"), rockyKey, 0600); err != nil {
+		return err
+	}
+	if err = downloadRPMs(ctx, client, osBase, tmp, deps); err != nil {
+		return err
 	}
 	cmd := exec.CommandContext(ctx, "bash", "-c", openRestyBundle)
 	cmd.Dir = tmp

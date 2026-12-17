@@ -120,9 +120,20 @@ func (r *Runtime) nginxMasterPID() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	desired, err := os.Stat(r.Binary)
+	binary := nginxExecutable(r.Binary)
+	desired, err := os.Stat(binary)
 	if err != nil || !os.SameFile(exe, desired) {
 		return "", errors.New("Nginx 主进程与选定程序不匹配")
+	}
+	// With an explicit ELF loader /proc/PID/cmdline can show only ld.so.
+	// Verify the actual mapped program and the managed working directory.
+	if binary != r.Binary {
+		cwd, err := os.Readlink(filepath.Join(proc, "cwd"))
+		maps, readErr := os.ReadFile(filepath.Join(proc, "maps"))
+		if err != nil || readErr != nil || cwd != r.Dir || !bytes.Contains(maps, []byte(" "+r.Binary+"\n")) {
+			return "", errors.New("无法确认 OpenResty 主进程和受管目录")
+		}
+		return pid, nil
 	}
 	cmd, err := os.ReadFile(filepath.Join(proc, "cmdline"))
 	if err != nil || !bytes.Contains(cmd, []byte(" -p "+r.Dir+"/ -c entry.conf")) {

@@ -1,6 +1,7 @@
 package master
 
 import (
+	"archive/zip"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -43,6 +44,14 @@ func (s *Server) nginxPackage(name string) (*os.File, os.FileInfo, string, error
 	if err != nil || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > maxNginxPackageBytes {
 		_ = file.Close()
 		return nil, nil, "", errors.New("invalid Nginx package file or size")
+	}
+	// Don't offer an older cached archive that depends on the host's glibc.
+	if strings.Contains(name, "-openresty-") {
+		z, err := zip.NewReader(file, info.Size())
+		if err != nil || !slices.ContainsFunc(z.File, func(f *zip.File) bool { return f.Name == "runtime/ld.so" }) {
+			file.Close()
+			return nil, nil, "", errors.New("请重新下载带运行库的 OpenResty 包")
+		}
 	}
 	return file, info, strings.ToLower(expected), nil
 }

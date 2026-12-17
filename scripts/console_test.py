@@ -638,7 +638,7 @@ class Console(unittest.TestCase):
         self.assertEqual(self.writes, [("POST", {"releaseId": "stable"})])
 
     def test_openresty_download_and_manual_upgrade(self):
-        self.node.update(nginxVersion="openresty/1.31.9.1", capabilities=["nginx-upgrade", "openresty-upgrade"])
+        self.node.update(nginxVersion="openresty/1.31.9.1", capabilities=["nginx-upgrade", "openresty-runtime"])
 
         def check(route):
             self.nginx_releases = [dict(id="or", version="openresty-1.31.10.1", os="linux",

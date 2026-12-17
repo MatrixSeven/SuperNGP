@@ -3,7 +3,7 @@ package protocol
 import "strings"
 
 const (
-	OpenRestyUpgradeCapability = "openresty-upgrade"
+	OpenRestyUpgradeCapability = "openresty-runtime"
 	DynamicBanCapability       = "openresty-bans"
 )
 

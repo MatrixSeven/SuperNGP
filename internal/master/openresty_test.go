@@ -1,6 +1,7 @@
 package master
 
 import (
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"fmt"
@@ -57,6 +58,24 @@ func TestOpenRestyOfficialRepository(t *testing.T) {
 	}
 }
 
+func TestOpenRestyRuntimePackages(t *testing.T) {
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	fmt.Fprint(w, "<metadata>")
+	for _, name := range []string{"g/glibc-2.34-290.el9_9.3", "g/glibc-2.34-290.el9_9.1", "g/glibc-common-2.34-291.el9", "l/libgcc-11.5.0-17.el9_9", "l/libxcrypt-4.4.18-3.el9"} {
+		fmt.Fprintf(w, `<package><location href="Packages/%s.x86_64.rpm"/><checksum>%s</checksum></package>`, name, strings.Repeat("1", 64))
+	}
+	fmt.Fprint(w, "</metadata>")
+	w.Close()
+	pkgs, err := runtimeRPMs(buf.Bytes(), "x86_64")
+	if err != nil || len(pkgs) != 3 || pkgs[0].Location.Path != "Packages/g/glibc-2.34-290.el9_9.3.x86_64.rpm" {
+		t.Fatal(pkgs, err)
+	}
+	if _, err = runtimeRPMs(buf.Bytes(), "aarch64"); err == nil {
+		t.Fatal("selected dependencies for a different architecture")
+	}
+}
+
 func TestOpenRestyPackageSelection(t *testing.T) {
 	var buf bytes.Buffer
 	w := gzip.NewWriter(&buf)
@@ -86,12 +105,20 @@ func TestOpenRestyDailyCheckAndRetention(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
+	var archive bytes.Buffer
+	z := zip.NewWriter(&archive)
+	if _, err := z.Create("runtime/ld.so"); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
 	st := openRestyCheck{Platforms: map[string]openRestyPlatform{}}
 	for _, arch := range []string{"amd64", "arm64"} {
 		st.Platforms[arch] = openRestyPlatform{Latest: "1.31.10.1", ETag: "tag"}
 		for _, version := range []string{"1.31.8.1", "1.31.9.1", "1.31.10.1"} {
 			for _, ext := range []string{"", ".sha256"} {
-				content := "ok"
+				content := archive.String()
 				if ext != "" {
 					content = hash(content)
 				}
@@ -101,7 +128,7 @@ func TestOpenRestyDailyCheckAndRetention(t *testing.T) {
 			}
 		}
 	}
-	if err := put(s.db, "system", "openresty-check", st); err != nil {
+	if err := put(s.db, "system", "openresty-runtime-check", st); err != nil {
 		t.Fatal(err)
 	}
 	requests := 0

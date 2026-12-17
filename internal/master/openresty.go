@@ -28,7 +28,7 @@ type openRestyPlatform struct {
 func (s *Server) openRestyDir() string { return filepath.Join(s.opts.DataDir, "openresty") }
 
 func (s *Server) openRestyStatus() (openRestyCheck, error) {
-	st, err := load[openRestyCheck](s.db, "system", "openresty-check")
+	st, err := load[openRestyCheck](s.db, "system", "openresty-runtime-check")
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
@@ -44,7 +44,7 @@ func (s *Server) startOpenRestyCheck(manual bool) (openRestyCheck, error) {
 	if s.openRestyRunning.CompareAndSwap(false, true) {
 		s.wg.Go(func() {
 			defer s.openRestyRunning.Store(false)
-			client := &http.Client{Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+			client := &http.Client{Timeout: 4 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 			if err := s.syncOpenResty(client); err != nil && s.ctx.Err() == nil {
 				log.Printf("OpenResty 检查失败 %v", err)
 			}
@@ -79,7 +79,7 @@ func (s *Server) syncOpenResty(client *http.Client) error {
 	}
 	st.CheckedAt = time.Now().UTC()
 	st.Running = false
-	return put(s.db, "system", "openresty-check", st)
+	return put(s.db, "system", "openresty-runtime-check", st)
 }
 
 func (s *Server) syncOpenRestyArch(ctx context.Context, client *http.Client, arch, cpu string, p *openRestyPlatform) error {

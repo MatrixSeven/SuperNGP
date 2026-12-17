@@ -149,12 +149,12 @@ function NginxUpgradeDialog({ node, machines, catalog, initial, close }: {
           const current = item.id === node.nginxReleaseId
           const family = item.version.replace(/^openresty-/, '')
           const core = family !== item.version ? family.split('.').slice(0, 3).join('.') : ''
-          const unsupported = !!core && !node.capabilities?.includes('openresty-upgrade')
+          const unsupported = !!core && !node.capabilities?.includes('openresty-runtime')
           const lower = node.nginxVersion?.startsWith('nginx/') && compareVersion(item.version, node.nginxVersion.slice(6)) === -1
           return <label key={item.id} className={'upgrade-choice' + (release === item ? ' selected' : '')}>
             <input type="radio" name="nginx-target" disabled={busy || current || unsupported} checked={release === item} onChange={() => choose(item.id)} />
             <b>{core ? 'OpenResty ' + family + ' · Nginx 内核 ' + core : 'Nginx ' + item.version + ' · ' + nginxChannel(item.version)}
-              {core && <small className="subline">{unsupported ? '请先升级接入程序' : '官方 EL9 包 · 自动临时封禁和解封无需热加载'}</small>} {lower && <Chip tone="warn">降级</Chip>}<small className="subline mono" title={item.sha256}>SHA-256 {item.sha256.slice(0, 12)}</small></b>
+              {core && <small className="subline">{unsupported ? '请先升级接入程序' : '官方程序 · 自带运行库 · 自动封禁无需热加载'}</small>} {lower && <Chip tone="warn">降级</Chip>}<small className="subline mono" title={item.sha256}>SHA-256 {item.sha256.slice(0, 12)}</small></b>
             {current ? <Chip tone="good">当前运行</Chip> : <small>{bytes(item.size)}</small>}
           </label>
         })}

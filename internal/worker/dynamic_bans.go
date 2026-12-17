@@ -50,6 +50,9 @@ func (r *Runtime) runtimeConfig(name string) (string, error) {
 	if !ok {
 		return "", errors.New("缺少受管 HTTP 配置")
 	}
+	if r.state.NginxUser == "" {
+		before = r.openRestyDefaultUser() + before
+	}
 	after = managedSiteLine.ReplaceAllStringFunc(after, func(line string) string { return line + banGuard })
 	conf := before + "\nhttp {\n" + strings.Replace(banHTTP, "@socket@", socket, 1) + after
 	out := filepath.Join(dir, "openresty.conf")

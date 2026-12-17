@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -42,7 +43,7 @@ func unpackOpenResty(archive, path string) error {
 		}
 		remaining -= int64(len(b))
 		mode := os.FileMode(0600)
-		if f.Name == "nginx" {
+		if f.Name == "nginx" || f.Name == "runtime/ld.so" {
 			mode = 0700
 		}
 		if err = os.WriteFile(target, b, mode); err != nil {
@@ -65,9 +66,25 @@ func removeNginxPackage(dir, path string) {
 	}
 }
 
+// Linux reports the explicitly invoked loader as /proc/PID/exe.
+// Existing installations without a bundled loader still use the host loader.
+func nginxExecutable(binary string) string {
+	if runtime.GOOS == "linux" && filepath.Base(binary) == "nginx" && nginxReleaseID(binary) != "" {
+		loader := filepath.Join(filepath.Dir(binary), "runtime", "ld.so")
+		if _, err := os.Stat(loader); err == nil {
+			return loader
+		}
+	}
+	return binary
+}
+
 func nginxCmd(cmd *exec.Cmd) *exec.Cmd {
 	if runtime.GOOS == "linux" && filepath.Base(cmd.Path) == "nginx" && nginxReleaseID(cmd.Path) != "" {
 		base := filepath.Dir(cmd.Path)
+		if loader := nginxExecutable(cmd.Path); loader != cmd.Path {
+			cmd.Path = loader
+			cmd.Args = append([]string{loader, "--inhibit-cache", "--inhibit-rpath", "", "--library-path", base + "/runtime:" + base + "/lib"}, cmd.Args...)
+		}
 		cmd.Env = append(os.Environ(), "LD_LIBRARY_PATH="+base+"/lib", "LUA_PATH="+base+"/lualib/?.lua", "LUA_CPATH="+base+"/lualib/?.so")
 	}
 	return cmd
@@ -75,4 +92,14 @@ func nginxCmd(cmd *exec.Cmd) *exec.Cmd {
 
 func (r *Runtime) dynamic() bool {
 	return runtime.GOOS == "linux" && strings.HasPrefix(r.Version, "openresty/") && filepath.Base(r.Binary) == "nginx" && nginxReleaseID(r.Binary) != ""
+}
+
+// EL9 defaults to nobody:nobody. Debian provides nobody:nogroup.
+func (r *Runtime) openRestyDefaultUser() string {
+	if r.dynamic() && os.Geteuid() == 0 {
+		if _, err := user.LookupGroup("nogroup"); err == nil {
+			return "user nobody nogroup;\n"
+		}
+	}
+	return ""
 }

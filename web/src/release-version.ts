@@ -49,7 +49,7 @@ export function nginxChannel(version: string): '稳定版' | '主线版' | undef
 export function availableNginxUpgrade(releases: Release[], node: NodeRow): Release | undefined {
   if (node.os !== 'linux') return
   if (node.nginxVersion?.startsWith('openresty/')) {
-    if (!node.capabilities?.includes('openresty-upgrade')) return
+    if (!node.capabilities?.includes('openresty-runtime')) return
     const current = node.nginxVersion.slice('openresty/'.length)
     const valid = /^\d{1,4}(?:\.\d{1,4}){3}$/
     if (!valid.test(current)) return

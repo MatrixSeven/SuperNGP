@@ -2,18 +2,26 @@
 # or package install scripts. The offline packager already checked pinned hashes.
 set -euo pipefail
 export LC_ALL=C TZ=UTC
+umask 022
 tmp=$PWD
 if [[ ${1:-} != --offline ]]; then
-  mkdir keys
+  mkdir keys systemkeys
+  rpmkeys --dbpath "$tmp/systemkeys" --import rocky9.asc
   rpmkeys --dbpath "$tmp/keys" --import openresty-el9.asc
   for pkg in *.rpm; do
-    check=$(rpmkeys --dbpath "$tmp/keys" -Kv "$pkg")
+    db="$tmp/keys"
+    [[ $pkg == openresty* ]] || db="$tmp/systemkeys"
+    check=$(rpmkeys --dbpath "$db" -Kv "$pkg")
     grep -Eq 'Signature, key ID [[:xdigit:]]+: OK$' <<<"$check" || exit 1
-    [[ $(rpm --dbpath "$tmp/keys" -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm' "$pkg") == "$pkg" ]]
-    rpm2cpio "$pkg" | cpio --quiet -idm --no-absolute-filenames --no-preserve-owner './usr/local/openresty/*'
+    [[ $(rpm --dbpath "$db" -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm' "$pkg") == "$pkg" ]]
+    rpm2cpio "$pkg" | cpio --quiet -idm --no-absolute-filenames --no-preserve-owner './usr/local/openresty/*' './usr/lib64/*' './usr/lib/ld-linux-*' './lib64/*' './usr/share/licenses/*'
   done
 fi
-mkdir -p bundle/lib
+mkdir -p bundle/lib bundle/runtime
+shopt -s nullglob
+cp -Lp usr/{lib,lib64}/ld-linux-*.so.* bundle/runtime/ld.so
+cp -Lp usr/lib64/{libc.so.6,libm.so.6,libcrypt.so.2} lib64/libgcc_s.so.1 bundle/runtime/
+cp -r --preserve=timestamps usr/share/licenses bundle/
 cd usr/local/openresty
 cp -p nginx/sbin/nginx COPYRIGHT "$tmp/bundle/"
 cp -rL --preserve=timestamps lualib "$tmp/bundle/"

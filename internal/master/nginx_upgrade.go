@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"debug/elf"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -71,33 +72,61 @@ func (s *Server) nginxReleases() ([]protocol.Release, error) {
 }
 
 func checkNginxBinary(f *os.File, size int64, arch string, bundled bool) error {
-	var src io.ReaderAt = f
-	if bundled {
-		z, err := zip.NewReader(f, size)
-		if err != nil {
-			return err
+	machine := map[string]elf.Machine{"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64}[arch]
+	check := func(src io.ReaderAt) (*elf.File, error) {
+		bin, err := elf.NewFile(src)
+		if err != nil || bin.Class != elf.ELFCLASS64 || bin.Machine != machine {
+			return nil, errors.New("Nginx 程序架构校验失败")
 		}
-		remaining := int64(maxNginxPackageBytes)
-		for _, entry := range z.File {
-			if !entry.Mode().IsRegular() || !filepath.IsLocal(entry.Name) || entry.UncompressedSize64 > uint64(remaining) {
-				return errors.New("OpenResty 包内容无效或超出机器解压限制")
-			}
-			remaining -= int64(entry.UncompressedSize64)
-		}
-		file, err := z.Open("nginx")
-		if err != nil {
-			return err
-		}
-		defer file.Close()
-		b, err := io.ReadAll(io.LimitReader(file, maxNginxPackageBytes))
-		if err != nil {
-			return err
-		}
-		src = bytes.NewReader(b)
+		return bin, nil
 	}
-	bin, err := elf.NewFile(src)
-	if err != nil || bin.Class != elf.ELFCLASS64 || bin.Machine != map[string]elf.Machine{"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64}[arch] {
-		return errors.New("Nginx 程序架构校验失败")
+	if !bundled {
+		_, err := check(f)
+		return err
+	}
+	z, err := zip.NewReader(f, size)
+	if err != nil {
+		return err
+	}
+	remaining := int64(maxNginxPackageBytes)
+	files := make(map[string]bool)
+	for _, entry := range z.File {
+		if !entry.Mode().IsRegular() || !filepath.IsLocal(entry.Name) || entry.UncompressedSize64 > uint64(remaining) || files[entry.Name] {
+			return errors.New("OpenResty 包内容无效或超出机器解压限制")
+		}
+		remaining -= int64(entry.UncompressedSize64)
+		files[entry.Name] = true
+	}
+	if !files["nginx"] || !files["runtime/ld.so"] || !files["lualib/resty/core.lua"] {
+		return errors.New("OpenResty 包缺少程序、加载器或 Lua 运行库")
+	}
+	loader := map[string]string{"amd64": "ld-linux-x86-64.so.2", "arm64": "ld-linux-aarch64.so.1"}[arch]
+	for _, entry := range z.File {
+		if entry.Name != "nginx" && !strings.Contains(entry.Name, ".so") {
+			continue
+		}
+		file, err := entry.Open()
+		if err != nil {
+			return err
+		}
+		b, err := io.ReadAll(io.LimitReader(file, maxNginxPackageBytes))
+		file.Close()
+		if err != nil {
+			return err
+		}
+		bin, err := check(bytes.NewReader(b))
+		if err != nil {
+			return fmt.Errorf("%s: %w", entry.Name, err)
+		}
+		libs, err := bin.ImportedLibraries()
+		if err != nil {
+			return err
+		}
+		for _, lib := range libs {
+			if lib != loader && !files["lib/"+lib] && !files["runtime/"+lib] {
+				return fmt.Errorf("%s 缺少依赖 %s", entry.Name, lib)
+			}
+		}
 	}
 	return nil
 }
