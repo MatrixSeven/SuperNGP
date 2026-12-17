@@ -363,6 +363,20 @@ class Console(unittest.TestCase):
         expect(modal).to_have_count(0)
         self.assertEqual(self.writes, [("POST", "publish", {"nodeIds": ["n", "b"]})])
 
+    def test_machine_publish_header_alignment(self):
+        self.open("nodes/detail?id=n&tab=publish")
+        detail = self.page.locator(".node-detail")
+        expect(detail.locator(".panel-head")).to_be_visible()
+        for width in (1740, 390):
+            with self.subTest(width=width):
+                self.page.set_viewport_size(dict(width=width, height=900))
+                header = detail.locator(".sticky-detail-header").bounding_box()
+                panel = detail.locator(".panel").bounding_box()
+                self.assertEqual(header["x"], panel["x"])
+                self.assertEqual(header["width"], panel["width"])
+                self.assertEqual(detail.locator(".report-back").bounding_box()["x"],
+                                 detail.locator(".panel-head h2").bounding_box()["x"])
+
     def test_machine_confirmation_shares_poll(self):
         self.page.clock.install()
         reads = []

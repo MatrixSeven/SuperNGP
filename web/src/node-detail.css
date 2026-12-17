@@ -1,3 +1,12 @@
+.node-detail .sticky-detail-header {
+  margin-inline: 0;
+  padding-inline: 18px;
+  border-inline: 1px solid var(--line);
+  border-radius: 0 0 var(--radius-panel) var(--radius-panel);
+}
+@media (max-width: 760px) {
+  .node-detail .sticky-detail-header { padding-inline: 12px; }
+}
 .node-detail .report-back {
   display: flex;
   align-items: center;
