@@ -23,7 +23,7 @@ done
 nginx_dir=${NGINX_PACKAGE_DIR:-"$build_dir/nginx"}
 for file in "$nginx_dir"/nginx-linux-{amd64,arm64}-*; do
   [[ -f "$file" && "$file" != *.sha256 ]] || continue
-  [[ ${file##*/} =~ ^nginx-linux-(amd64|arm64)-[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+  [[ ${file##*/} =~ ^nginx-linux-(amd64|arm64)-(openresty-[0-9]+\.)?[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
   printf '%s  %s\n' "$(cat "$file.sha256")" "$file" | sha256sum -c -
   mkdir -p "$release_dir/nginx"
   cp "$file" "$file.sha256" "$release_dir/nginx/"

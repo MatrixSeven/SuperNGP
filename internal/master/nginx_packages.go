@@ -69,7 +69,7 @@ func (s *Server) bootstrapNginx(w http.ResponseWriter, r *http.Request) (any, er
 			return nil, err
 		}
 		for _, rel := range releases {
-			if name == "nginx-linux-"+rel.Arch {
+			if name == "nginx-linux-"+rel.Arch && !strings.HasPrefix(rel.Version, "openresty-") {
 				return s.serveNginxPackage(w, r, name+"-"+rel.Version, rel.SHA256)
 			}
 		}

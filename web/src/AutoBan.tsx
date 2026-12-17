@@ -200,7 +200,7 @@ export function AutoBan({ sites, nodes, protectedHosts, eventsOnly }: { eventsOn
       <Button type="primary" disabled={!policy} onClick={() => setEditing(policy)}>自动封禁设置</Button>
     </>}>
       <ErrorBox error={data.error} />
-      <p className="hint">依赖访问日志，每台机器按 IP 独立计数。仅观察时不会封禁。每分钟最多新增 32 条，同时保留 512 条。日志积压可能漏计，离线会延迟生效。</p>
+      <p className="hint">依赖访问日志，每台机器按 IP 独立计数。仅观察时不会封禁。每分钟最多新增 32 条，同时保留 512 条。OpenResty 支持动态封禁，原生 Nginx 按批热加载。日志积压可能漏计，离线会延迟下发。</p>
       {legacy.length > 0 && <p className="hint">以下机器需升级接入程序才能支持所选范围的计数：{legacy.map((n) => n.name).join('、')}</p>}
       {policy && !!policy.exempt?.length && <p className="hint">豁免地址 · {policy.exempt.join('、')}</p>}
       <Grid rows={rules} rowKey={(r) => r.id} loading={data.loading && !policy} empty="暂无触发规则" columns={[

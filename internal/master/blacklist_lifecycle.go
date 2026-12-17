@@ -73,6 +73,11 @@ func (s *Server) recordBlacklistAudit(tx *sql.Tx, action, source, beforeNote str
 		}
 		row.Actor = admin.Username
 	}
+	if len(rules) > 0 {
+		if err := put(tx, "system", "ban-tag", row.ID); err != nil {
+			return err
+		}
+	}
 	return put(tx, blacklistAuditKind, row.ID, row)
 }
 
@@ -219,6 +224,9 @@ func (s *Server) extendBlacklist(_ http.ResponseWriter, r *http.Request) (any, e
 			if rule.ExpiresAt != nil && rule.ExpiresAt.After(start) {
 				start = *rule.ExpiresAt
 			}
+			if input.Hours == 0 {
+				rule.Automatic = false
+			}
 			rule.ExpiresAt, rule.Expired, rule.UpdatedAt = blacklistExpiryAfter(start, input.Hours), false, now.Format(time.RFC3339Nano)
 			if err := put(tx, blacklistKind, rule.ID, rule); err != nil {
 				return err
@@ -330,6 +338,7 @@ func (s *Server) expireBlacklist(now time.Time) error {
 
 func (s *Server) updateTemporaryBans(now time.Time, releaseID string) (map[string]int64, error) {
 	revisions := map[string]int64{}
+	var dynamicNodes []string
 	err := transaction(s.db, func(tx *sql.Tx) error {
 		rules, err := list[blacklistRule](tx, blacklistKind)
 		if err != nil {
@@ -400,6 +409,10 @@ func (s *Server) updateTemporaryBans(now time.Time, releaseID string) (map[strin
 			if err != nil {
 				return err
 			}
+			dynamic := dynamicBansEnabled(node)
+			if dynamic {
+				dynamicNodes = append(dynamicNodes, node.ID)
+			}
 			var removed []string
 			// Only alter the named rules in the desired snapshot. Publishing
 			// the full blacklist here would also deploy unrelated drafts.
@@ -412,7 +425,7 @@ func (s *Server) updateTemporaryBans(now time.Time, releaseID string) (map[strin
 			})
 			before := len(snap.BlockedSources)
 			for _, rule := range additions {
-				if len(rule.PendingNodes) > 0 && !slices.Contains(rule.PendingNodes, node.ID) ||
+				if dynamic || len(rule.PendingNodes) > 0 && !slices.Contains(rule.PendingNodes, node.ID) ||
 					!blacklistTarget(node.ID, snap, rule) ||
 					slices.ContainsFunc(snap.BlockedSources, func(b protocol.BlockedSource) bool { return b.ID == rule.ID }) {
 					continue
@@ -483,5 +496,6 @@ func (s *Server) updateTemporaryBans(now time.Time, releaseID string) (map[strin
 	for id := range revisions {
 		s.wake(id)
 	}
+	s.wake(dynamicNodes...)
 	return revisions, nil
 }

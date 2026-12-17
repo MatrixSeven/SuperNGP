@@ -133,6 +133,10 @@ func (s *Server) listBlacklist(_ http.ResponseWriter, r *http.Request) (any, err
 		if err != nil {
 			return err
 		}
+		tag, err := banTag(tx)
+		if err != nil {
+			return err
+		}
 		removedByID := make(map[string]blacklistRule, len(removed))
 		for _, rule := range removed {
 			removedByID[rule.ID] = rule
@@ -179,6 +183,12 @@ func (s *Server) listBlacklist(_ http.ResponseWriter, r *http.Request) (any, err
 				have := appliedByID[row.ID]
 				target := !row.Deleted && blacklistTarget(node.ID, desired, row.blacklistRule)
 				switch {
+				case target && row.Automatic && row.ExpiresAt != nil && dynamicBansEnabled(node) && want.ID == "":
+					state := "queued"
+					if node.DynamicBanTag == dynamicTag(tag, node) && blacklistTarget(node.ID, applied, row.blacklistRule) {
+						state = "applied"
+					}
+					row.Nodes[node.ID] = blacklistNodeState{State: state}
 				case want.ID == "" && have.ID != "" && (row.Deleted || !target):
 					state := pending
 					if state.State == "queued" {
@@ -628,7 +638,11 @@ func prepareBlacklist(tx *sql.Tx, node Node, desired, applied protocol.Snapshot,
 	next := desired
 	next.BlockedSources = nil
 	now := time.Now()
+	existing := blacklistReceipts(desired)
 	for _, rule := range rules {
+		if rule.Automatic && rule.ExpiresAt != nil && dynamicBansEnabled(node) && existing[rule.ID].ID == "" {
+			continue
+		}
 		if (rule.ExpiresAt == nil || rule.ExpiresAt.After(now)) && blacklistTarget(node.ID, desired, rule) {
 			next.BlockedSources = append(next.BlockedSources, rule.BlockedSource)
 		}

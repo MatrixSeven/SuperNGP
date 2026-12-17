@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"super-ngp/internal/protocol"
 )
 
 // switchNginx receives a verified local package path or the previously selected
@@ -18,7 +20,7 @@ func (r *Runtime) switchNginx(dataDir string, id *identity, path, version string
 	if runtime.GOOS != "linux" || !filepath.IsAbs(path) || path == r.Binary {
 		return nil, errors.New("请指定另一份 Linux Nginx 程序")
 	}
-	want := "nginx/" + version
+	want := protocol.NginxRuntimeVersion(version)
 	if version == "" {
 		if path != id.PreviousNginx {
 			return nil, errors.New("没有可回退的 Nginx 版本")
@@ -44,7 +46,16 @@ func (r *Runtime) switchNginx(dataDir string, id *identity, path, version string
 		if err := next.checkMounts(r.state.StaticMounts); err != nil {
 			return nil, err
 		}
-		if err := next.invoke("entry.conf", "-t"); err != nil {
+		// Never drain a runtime with a broken entry point: rollback needs it.
+		if r.dynamic() || next.dynamic() {
+			if err := r.invoke("entry.conf", "-t"); err != nil {
+				return nil, err
+			}
+			err = next.testConfig(r.state.Current)
+		} else {
+			err = next.invoke("entry.conf", "-t")
+		}
+		if err != nil {
 			if strings.Contains(err.Error(), "ngx_stream_module") {
 				return nil, fmt.Errorf("当前配置依赖的 Stream 模块与目标版本不兼容，原进程未变更：%w", err)
 			}
@@ -128,7 +139,10 @@ func (r *Runtime) drainNginx() (err error) {
 	if err != nil {
 		return err
 	}
-	current := filepath.Join(r.Dir, "revisions", r.state.Current, "nginx.conf")
+	current, err := r.runtimeConfig(r.state.Current)
+	if err != nil {
+		return err
+	}
 	conf, err := os.ReadFile(current)
 	if err != nil {
 		return err

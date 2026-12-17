@@ -17,6 +17,9 @@ import (
 // downloads are renamed into this directory.
 func nginxReleaseID(path string) string {
 	name := filepath.Base(path)
+	if name == "nginx" {
+		name = filepath.Base(filepath.Dir(path))
+	}
 	digest, ok := strings.CutPrefix(name, "nginx-")
 	if !ok || len(digest) != 64 {
 		return ""
@@ -44,6 +47,14 @@ func (a *api) downloadNginx(ctx context.Context, rel protocol.Release, path stri
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
+	}
+	if strings.HasPrefix(rel.Version, "openresty-") {
+		archive := path + ".zip"
+		defer os.Remove(archive)
+		if _, _, err := fetchRelease(ctx, a, rel, archive, nil); err != nil {
+			return err
+		}
+		return unpackOpenResty(archive, path)
 	}
 	_, _, err := fetchRelease(ctx, a, rel, path, nil)
 	return err
@@ -87,10 +98,13 @@ func (u *nginxUpdate) advance(ctx context.Context, a *api, dir string, id *ident
 		if err != nil {
 			return fail(err)
 		}
-		if path == r.Binary {
+		if rel.ID == nginxReleaseID(r.Binary) {
 			return fail(errors.New("已运行此 Nginx 包"))
 		}
 		u.path, u.version = path, rel.Version
+		if strings.HasPrefix(u.version, "openresty-") {
+			u.path = filepath.Join(path, "nginx")
+		}
 		download, cancel := context.WithCancel(ctx)
 		done := make(chan error, 1)
 		u.cancel, u.done = cancel, done
@@ -116,14 +130,14 @@ func (u *nginxUpdate) advance(ctx context.Context, a *api, dir string, id *ident
 	next, err := r.switchNginx(dir, &updated, u.path, u.version)
 	if err != nil {
 		if u.version != "" && u.path != id.PreviousNginx {
-			_ = os.Remove(u.path)
+			removeNginxPackage(dir, u.path)
 		}
 		return fail(err)
 	}
 	old := id.PreviousNginx
 	*id = updated
-	if stale, err := nginxInstallPath(dir, nginxReleaseID(old)); err == nil && old == stale && old != id.Nginx && old != id.PreviousNginx {
-		_ = os.Remove(old)
+	if old != id.Nginx && old != id.PreviousNginx {
+		removeNginxPackage(dir, old)
 	}
 	result.Status = "applied"
 	next.note("info", "Nginx 已切换至 "+next.Version)

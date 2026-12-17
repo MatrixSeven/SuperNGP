@@ -372,6 +372,7 @@ func (r *UpgradeResult) Matches(releaseID, attempt string) bool {
 }
 
 type SyncRequest struct {
+	DynamicBanTag        string          `json:"dynamicBanTag,omitempty"`
 	NginxReleaseID       string          `json:"nginxReleaseId,omitempty"`
 	NginxPreviousVersion string          `json:"nginxPreviousVersion,omitempty"`
 	NginxResult          *UpgradeResult  `json:"nginxResult,omitempty"`
@@ -395,6 +396,7 @@ type SyncRequest struct {
 }
 
 type SyncResponse struct {
+	DynamicBans      *DynamicBans    `json:"dynamicBans,omitempty"`
 	NginxUpgrade     *NginxUpgrade   `json:"nginxUpgrade,omitempty"`
 	AutoBanTag       string          `json:"autoBanTag,omitempty"`
 	AutoBan          *AutoBanPolicy  `json:"autoBan,omitempty"`

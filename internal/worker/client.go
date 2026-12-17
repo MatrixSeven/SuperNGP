@@ -239,6 +239,7 @@ func Agent(ctx context.Context, dataDir, version string) error {
 	var nodeInfoTag string
 	compactHeartbeat := false
 	refreshRuntime := func() {
+		report.DynamicBanTag = ""
 		report.NginxVersion, report.NginxPreviousVersion, report.NginxReleaseID = r.Version, id.PreviousNginxVersion, nginxReleaseID(r.Binary)
 		report.Capabilities = append(r.capabilities(), protocol.CompactHeartbeatCapability, protocol.DetachCapability)
 		nodeInfoTag = protocol.NodeInfoTag(report.Version, report.NginxVersion, report.Capabilities)
@@ -382,6 +383,16 @@ func Agent(ctx context.Context, dataDir, version string) error {
 			jobs.close()
 			stopMetrics()
 			return r.runDetached(ctx, id)
+		}
+		if resp.DynamicBans != nil {
+			if err := r.syncBans(resp.DynamicBans); err != nil {
+				r.note("error", "更新动态封禁失败："+err.Error())
+				if !pause(ctx, 2*time.Second) {
+					return nil
+				}
+			} else {
+				report.DynamicBanTag = resp.DynamicBans.Tag
+			}
 		}
 		if report.AutoBanTag != resp.AutoBanTag {
 			r.autoBan = resp.AutoBan

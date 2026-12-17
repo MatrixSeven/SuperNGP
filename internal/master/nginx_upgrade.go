@@ -1,10 +1,13 @@
 package master
 
 import (
+	"archive/zip"
+	"bytes"
 	"crypto/ed25519"
 	"database/sql"
 	"debug/elf"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,7 +19,7 @@ import (
 	"super-ngp/internal/protocol"
 )
 
-var nginxReleaseName = regexp.MustCompile(`^nginx-linux-(amd64|arm64)-([0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4})$`)
+var nginxReleaseName = regexp.MustCompile(`^nginx-linux-(amd64|arm64)-((?:openresty-[0-9]{1,4}\.)?[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4})$`)
 
 // Only binaries staged by the operator under the Master artifact directory
 // are eligible for signing. The console cannot upload or execute arbitrary files.
@@ -38,7 +41,7 @@ func (s *Server) nginxReleases() ([]protocol.Release, error) {
 		if err != nil {
 			continue
 		}
-		bin, err := elf.NewFile(f)
+		bin, err := nginxELF(f, info.Size(), m[2])
 		f.Close()
 		if err != nil || bin.Class != elf.ELFCLASS64 || bin.Machine != map[string]elf.Machine{"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64}[m[1]] {
 			continue
@@ -46,7 +49,14 @@ func (s *Server) nginxReleases() ([]protocol.Release, error) {
 		out = append(out, protocol.Release{ID: "nginx-" + sha, Version: m[2], OS: "linux", Arch: m[1], Size: info.Size(), SHA256: sha})
 	}
 	slices.SortStableFunc(out, func(a, b protocol.Release) int {
-		x, y := strings.Split(a.Version, "."), strings.Split(b.Version, ".")
+		ax, by := strings.HasPrefix(a.Version, "openresty-"), strings.HasPrefix(b.Version, "openresty-")
+		if ax != by {
+			if ax {
+				return 1
+			}
+			return -1
+		}
+		x, y := strings.Split(strings.TrimPrefix(a.Version, "openresty-"), "."), strings.Split(strings.TrimPrefix(b.Version, "openresty-"), ".")
 		for i := range x {
 			l, _ := strconv.Atoi(x[i])
 			r, _ := strconv.Atoi(y[i])
@@ -57,6 +67,26 @@ func (s *Server) nginxReleases() ([]protocol.Release, error) {
 		return 0
 	})
 	return out, nil
+}
+
+func nginxELF(f *os.File, size int64, version string) (*elf.File, error) {
+	if !strings.HasPrefix(version, "openresty-") {
+		return elf.NewFile(f)
+	}
+	z, err := zip.NewReader(f, size)
+	if err != nil {
+		return nil, err
+	}
+	file, err := z.Open("nginx")
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	b, err := io.ReadAll(io.LimitReader(file, maxNginxPackageBytes))
+	if err != nil {
+		return nil, err
+	}
+	return elf.NewFile(bytes.NewReader(b))
 }
 
 func (s *Server) targetNginx(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -108,6 +138,9 @@ func (s *Server) targetNginx(_ http.ResponseWriter, r *http.Request) (any, error
 			}
 			task.Version = n.NginxPreviousVersion
 		} else {
+			if strings.HasPrefix(task.Version, "openresty-") && !slices.Contains(n.Capabilities, protocol.OpenRestyUpgradeCapability) {
+				return problem(409, "请先升级机器接入程序，再切换 OpenResty")
+			}
 			if task.Release.Arch != n.Arch {
 				return problem(409, "Nginx 安装包与机器架构不匹配")
 			}
@@ -140,7 +173,7 @@ func (n *Node) acceptNginxResult(result *protocol.UpgradeResult) {
 	case "failed":
 		task.Status, task.Error = "failed", result.Error[:min(len(result.Error), 2048)]
 	case "applied":
-		expected := "nginx/" + task.Version
+		expected := protocol.NginxRuntimeVersion(task.Version)
 		if task.Rollback {
 			expected = task.Version
 		}

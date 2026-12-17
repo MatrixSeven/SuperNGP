@@ -109,7 +109,10 @@ func (r *Runtime) capabilities() []string {
 		features = append(features, "http2")
 	}
 	if runtime.GOOS == "linux" {
-		features = append(features, protocol.LocalIngressCapability, protocol.NginxUpgradeCapability)
+		features = append(features, protocol.LocalIngressCapability, protocol.NginxUpgradeCapability, protocol.OpenRestyUpgradeCapability)
+		if r.dynamic() {
+			features = append(features, protocol.DynamicBanCapability)
+		}
 	}
 	features = append(features, protocol.ManagedIngressCapability, protocol.ServerNameRoutingCapability)
 	features = append(features, protocol.DomainStateCapability, protocol.TrafficDetailCapability)
@@ -157,7 +160,7 @@ func openRuntime(dataDir, binary string) (*Runtime, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, binary, "-V").CombinedOutput()
+	out, err := nginxCmd(exec.CommandContext(ctx, binary, "-V")).CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("nginx -V: %w: %s", err, out)
 	}
@@ -245,7 +248,7 @@ func (r *Runtime) args(config string, extra ...string) []string {
 func (r *Runtime) invoke(config string, extra ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, r.Binary, r.args(config, extra...)...)
+	cmd := nginxCmd(exec.CommandContext(ctx, r.Binary, r.args(config, extra...)...))
 	cmd.Dir = r.Dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -263,7 +266,7 @@ func (r *Runtime) start() error {
 		return err
 	}
 	defer f.Close()
-	cmd := exec.Command(r.Binary, r.args("entry.conf")...)
+	cmd := nginxCmd(exec.Command(r.Binary, r.args("entry.conf")...))
 	cmd.Dir = r.Dir
 	cmd.Stdout = f
 	cmd.Stderr = f
@@ -286,7 +289,11 @@ func (r *Runtime) switchEntry(name string) error {
 	if filepath.Base(name) != name || !identifier.MatchString(name) {
 		return errors.New("invalid local revision directory")
 	}
-	conf, err := nginxPath(filepath.Join(r.Dir, "revisions", name, "nginx.conf"))
+	path, err := r.runtimeConfig(name)
+	if err != nil {
+		return err
+	}
+	conf, err := nginxPath(path)
 	if err != nil {
 		return err
 	}
@@ -403,7 +410,7 @@ func (r *Runtime) Apply(s protocol.Snapshot) error {
 	if err = writeSnapshot(s, dir, r.state.Port, r.state.Instance, r.stub, r.local()); err != nil {
 		return err
 	}
-	if err = r.invoke(filepath.Join(dir, "nginx.conf"), "-t"); err != nil {
+	if err = r.testConfig(name); err != nil {
 		return err
 	}
 	err = r.activate(name, s.Revision)

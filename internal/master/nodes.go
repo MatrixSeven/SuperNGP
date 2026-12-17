@@ -19,6 +19,7 @@ const (
 )
 
 type Node struct {
+	DynamicBanTag        string                    `json:"dynamicBanTag,omitempty"`
 	Recovery             *nodeRecovery             `json:"recovery,omitempty"`
 	RetiredAt            *time.Time                `json:"retiredAt,omitempty"`
 	DetachRequestedAt    *time.Time                `json:"detachRequestedAt,omitempty"`
@@ -409,12 +410,18 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 					return problem(400, "Worker 能力名称过长")
 				}
 			}
+			if dynamicBansEnabled(n) && !slices.Contains(in.Capabilities, protocol.DynamicBanCapability) {
+				if err := queueNativeBans(tx, n); err != nil {
+					return err
+				}
+			}
 			n.Version, n.NginxVersion, n.Capabilities = in.Version, in.NginxVersion, in.Capabilities
 			n.NginxReleaseID, n.NginxPreviousVersion = in.NginxReleaseID, in.NginxPreviousVersion
 			if task := n.NginxUpgrade; task.Active() && !slices.Contains(in.Capabilities, protocol.NginxUpgradeCapability) {
 				task.Status, task.Error, task.Release = "failed", "当前接入程序已不支持 Nginx 升级，请先更新接入程序", nil
 			}
 		}
+		n.DynamicBanTag = in.DynamicBanTag
 		oldFailure, oldAttempt := n.ApplyError, n.AttemptedRevision
 		if err := recordRevisionReport(tx, &n, in); err != nil {
 			return err
@@ -528,7 +535,7 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 		}
 		out, err := s.response(node, in)
 		out.CompactHeartbeat = advertiseCompact
-		if err != nil || out.Detach || out.Snapshot != nil || out.LogQuery != nil || out.UpstreamProbe != nil || out.Release != nil || out.NginxUpgrade != nil || out.CertificateJob != nil || fastMetricAck || in.ConfirmOnline || in.NginxResult != nil {
+		if err != nil || out.Detach || out.DynamicBans != nil || out.Snapshot != nil || out.LogQuery != nil || out.UpstreamProbe != nil || out.Release != nil || out.NginxUpgrade != nil || out.CertificateJob != nil || fastMetricAck || in.ConfirmOnline || in.NginxResult != nil {
 			return out, err
 		}
 		select {
@@ -628,6 +635,12 @@ func (s *Server) response(node string, in protocol.SyncRequest) (protocol.SyncRe
 	}
 	if in.ActiveCertificateJob == "" && slices.Contains(in.Capabilities, protocol.HTTP01Capability) {
 		out.CertificateJob, err = nextHTTPJob(s.db, node)
+		if err != nil {
+			return out, err
+		}
+	}
+	if out.Snapshot == nil {
+		out.DynamicBans, err = dynamicBans(s.db, n, in.DynamicBanTag)
 		if err != nil {
 			return out, err
 		}

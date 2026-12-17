@@ -59,7 +59,7 @@ export function NginxVersion({ node, upgrades, compact = false }: {
   const label = status ? { pending: '已下发', downloading: '下载中', switching: '切换中', failed: '切换失败' }[status]
     : !compact ? next ? '升级 Nginx' : '管理版本'
     : next ? '升至 ' + next.version : openResty ? 'OpenResty' : channel
-  const hint = status ? (task?.error || statusText[status]) + ' · 目标 ' + task?.version
+  const hint = openResty && !status ? node.nginxVersion! : status ? (task?.error || statusText[status]) + ' · 目标 ' + task?.version
     : next ? channel + ' · 可升级至 ' + next.version : '查看 Nginx 版本和可用安装包'
   return <>
     <div className="nginx-version mono" title={node.nginxVersion}>{version}
@@ -141,16 +141,20 @@ function NginxUpgradeDialog({ node, machines, catalog, initial, close }: {
       <ErrorBox error={catalog.error} />
       {catalog.loading && <p className="hint">正在读取版本包…</p>}
       {!catalog.error && !catalog.loading && !releases.length &&
-        <p className="hint">暂无匹配的版本包。请用 scripts/package-nginx.sh 准备对应平台的包，放入 Master 安装包目录下的 nginx 子目录。</p>}
+        <p className="hint">暂无匹配的版本包。请用 scripts/package-nginx.sh 或 scripts/package-openresty.sh 准备对应平台的包，放入 Master 安装包目录下的 nginx 子目录。</p>}
       {!!releases.length && channel && !availableNginxUpgrade(releases, node) &&
         <p className="hint">Master 暂无适用于这台机器的更新{channel}安装包。</p>}
       <div className="upgrade-choice-list">
         {releases.map((item) => {
           const current = item.id === node.nginxReleaseId
+          const family = item.version.replace(/^openresty-/, '')
+          const core = family !== item.version ? family.split('.').slice(0, 3).join('.') : ''
+          const unsupported = !!core && !node.capabilities?.includes('openresty-upgrade')
           const lower = node.nginxVersion?.startsWith('nginx/') && compareVersion(item.version, node.nginxVersion.slice(6)) === -1
           return <label key={item.id} className={'upgrade-choice' + (release === item ? ' selected' : '')}>
-            <input type="radio" name="nginx-target" disabled={busy || current} checked={release === item} onChange={() => choose(item.id)} />
-            <b>Nginx {item.version} · {nginxChannel(item.version)} {lower && <Chip tone="warn">降级</Chip>}<small className="subline mono" title={item.sha256}>SHA-256 {item.sha256.slice(0, 12)}</small></b>
+            <input type="radio" name="nginx-target" disabled={busy || current || unsupported} checked={release === item} onChange={() => choose(item.id)} />
+            <b>{core ? 'OpenResty ' + family + ' · Nginx 内核 ' + core : 'Nginx ' + item.version + ' · ' + nginxChannel(item.version)}
+              {core && <small className="subline">{unsupported ? '请先升级接入程序' : '官方 EL9 包 · 自动临时封禁和解封无需热加载'}</small>} {lower && <Chip tone="warn">降级</Chip>}<small className="subline mono" title={item.sha256}>SHA-256 {item.sha256.slice(0, 12)}</small></b>
             {current ? <Chip tone="good">当前运行</Chip> : <small>{bytes(item.size)}</small>}
           </label>
         })}
@@ -161,6 +165,7 @@ function NginxUpgradeDialog({ node, machines, catalog, initial, close }: {
         </label>}
       </div>
       {(node.nginxPreviousVersion || releases.some((r) => r.id !== node.nginxReleaseId)) && <>
+        {release?.version.startsWith('openresty-') && <p className="note">OpenResty 独立发布，内核安全更新可能晚于原生 Nginx。请核对所选版本和系统依赖。</p>}
         <NginxImpact rollback={rollback} />
         <ErrorBox error={error} />
         <Button type="primary" status={rollback ? 'warning' : undefined} disabled={!release && !rollback} loading={busy} onClick={submit}>
