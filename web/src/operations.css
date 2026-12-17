@@ -558,15 +558,24 @@
 .nginx-action.failed { color: var(--bad); }
 .nginx-action:hover { text-decoration: underline; text-underline-offset: 2px; }
 .nginx-action:focus-visible, .machine-upgrade-link:focus-visible { outline-offset: 0; }
+.worker-inventory { container: machines / inline-size; }
+.worker-inventory :is(.machine-address, .subline, .nginx-action, .machine-upgrade-link) { margin-top: 3px; }
+.worker-inventory .machine-qps { display: flex; align-items: baseline; gap: 5px; font-size: var(--size-aux); }
+.worker-inventory .machine-services .chip { min-width: 32px; text-align: center; }
+.worker-inventory .meter-pair { grid-template-columns: 1fr; max-width: 172px; gap: 3px; }
+.worker-inventory .meter { grid-template-columns: 30px 1fr 34px; align-items: center; gap: 6px; }
+.worker-inventory .meter strong { order: 1; text-align: right; }
+.worker-inventory .meter-track { grid-column: auto; }
+.worker-inventory .row-actions { gap: 8px; }
 @media (min-width: 641px) {
   .worker-inventory table { min-width: 980px; }
-  .worker-inventory :is(.arco-table-th-item, .arco-table-td) { padding-inline: 8px; }
+  .worker-inventory :is(.arco-table-th-item, .arco-table-td) { padding: 10px 8px; }
+  .worker-inventory .arco-table-td { height: 64px; }
+  .worker-inventory .machine-services :is(.arco-table-th-item, .data-cell) { text-align: center; }
 }
-@media (min-width: 641px) and (max-width: 1460px) {
-  .worker-inventory .meter-pair { grid-template-columns: 1fr; gap: 2px; }
-  .worker-inventory .meter { grid-template-columns: 30px 1fr 32px; align-items: center; }
-  .worker-inventory .meter strong { order: 1; text-align: right; }
-  .worker-inventory .meter-track { grid-column: auto; }
+@container machines (min-width: 1150px) {
+  .worker-inventory :is(.arco-table-th-item, .arco-table-td) { padding: 12px 14px; }
+  .worker-inventory .arco-table-td { height: 68px; }
 }
 .inventory-primary-domain .domain-actions { display: flex; flex-wrap: nowrap; }
 .inventory-primary-domain .domain-actions > span { overflow: hidden; text-overflow: ellipsis; }
@@ -678,7 +687,8 @@ button.entry-list-signal { cursor: pointer; }
     display: block; content: attr(data-label); color: var(--muted); font-size: var(--size-aux); line-height: 15px;
   }
   .data-table tbody :is(td:first-child, td:last-child) .data-cell::before { display: none; }
-  .worker-inventory tbody tr:has(.data-cell) { position: relative; }
+  .worker-inventory tbody tr:has(.data-cell) { position: relative; gap: 10px 16px; padding: 14px 16px; }
+  .worker-inventory tbody tr .machine-identity { grid-column: 1 / -1; padding-right: 30px; }
   .worker-inventory tbody tr .arco-table-td.arco-table-operation { position: absolute; right: 10px; top: 10px; }
   .domain-filters .domain-filters-row > .segments { max-width: 100%; overflow-x: auto; }
   .domain-filters .domain-filters-row > .segments > button { flex: none; }

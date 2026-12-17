@@ -212,7 +212,7 @@ export default function Nodes() {
               empty="尚无匹配的机器"
               columns={[
                 {
-                  title: '机器 / IP', width: '18%',
+                  title: '机器 / IP', width: 180, className: 'machine-identity',
                   cell: (n) => <div title={[n.name, n.hostname, n.address, n.os, n.arch].filter(Boolean).join(' · ')}>
                     <div className="worker-line"><LinkButton onClick={() => open(n)}>{n.name}</LinkButton></div>
                     <small className="machine-address mono">{n.address || n.hostname || '—'}</small>
@@ -235,7 +235,7 @@ export default function Nodes() {
                 },
                 { title: 'Nginx 版本', width: '11%', cell: (n) => <NginxVersion node={n} upgrades={nginx} compact /> },
                 {
-                  title: '资源水位', width: '16%',
+                  title: '资源水位', width: '17%',
                   cell: (n) => {
                     const sample = freshMetrics(n)
                     return <div className="meter-pair" title={time(sample?.time)}>
@@ -245,15 +245,15 @@ export default function Nodes() {
                   },
                 },
                 {
-                  title: '实时负载', width: '11%',
+                  title: '实时负载', width: '12%',
                   cell: (n) => {
                     const sample = freshMetrics(n)
-                    return <><strong className="mono">{fmt(sample ? n.requestsPerSecond : undefined, 2)}</strong> QPS
+                    return <><div className="machine-qps"><strong className="mono">{fmt(sample ? n.requestsPerSecond : undefined, 2)}</strong> QPS</div>
                       <small className="subline">连接 {fmt(sample?.connections)}</small></>
                   },
                 },
                 {
-                  title: '服务数', width: '7%',
+                  title: '服务数', width: '7%', className: 'machine-services',
                   cell: (n) => {
                     const sites = (siteCatalog.data || []).filter((site) => site.enabled && site.nodeIds?.includes(n.id))
                     return <a className="link-button" href={routeURL('services', { worker: n.id, from: 'nodes' })}
@@ -272,7 +272,7 @@ export default function Nodes() {
                   </div>,
                 },
                 {
-                  title: '操作', width: 162,
+                  title: '操作', width: 172,
                   cell: (n) => {
                     if (n.status === 'retired') return <div className="row-actions">
                       {n.detached && <Button type="text" size="mini" loading={joining === n.id} onClick={() => void join(n)}>重新接入</Button>}
