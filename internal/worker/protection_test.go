@@ -2,7 +2,9 @@ package worker
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -95,6 +97,7 @@ func TestRealHTTPProtection(t *testing.T) {
 	p.Lists = []protocol.NetworkRef{{ID: "a", Digest: digest}}
 	second := site
 	second.ID, second.Domains = "second", []string{"second.test"}
+	second.Protection = &protocol.Protection{Lists: []protocol.NetworkRef{{ID: "region_a", Digest: digest, Drop: true}}}
 	s.Sites = append(s.Sites, second)
 	apply()
 	check("/", "", "", 403)
@@ -102,6 +105,15 @@ func TestRealHTTPProtection(t *testing.T) {
 	config, err := os.ReadFile(filepath.Join(r.Dir, "revisions", r.state.Current, "nginx.conf"))
 	if err != nil || count != 1 || strings.Count(string(config), "geo $ngp_geo_") != 1 {
 		t.Fatalf("list not shared, downloads=%d err=%v", count, err)
+	}
+	req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d/", port), nil)
+	req.Host = "second.test"
+	req.Close = true
+	if res, err := http.DefaultClient.Do(req); !errors.Is(err, io.EOF) {
+		if res != nil {
+			res.Body.Close()
+		}
+		t.Fatalf("444 should close the connection without a response, got %v, %v", res, err)
 	}
 	p.Lists[0].Digest = strings.Repeat("a", 64)
 	if err := r.Apply(s); err == nil || !strings.Contains(err.Error(), "校验失败") {

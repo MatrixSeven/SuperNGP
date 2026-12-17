@@ -39,17 +39,26 @@ func (n networks) add(p netip.Prefix) networks {
 	return append(n, p)
 }
 
-func (n networks) file() ([]byte, string, error) {
+func (n networks) file() ([]byte, string, error) { return n.geoFile(false) }
+
+func (n networks) geoFile(blockUnknown bool) ([]byte, string, error) {
 	if len(n) == 0 || len(n) > maxNetworks {
 		return nil, "", errors.New("未匹配到网段或合并后超过 50 万条，请检查数据来源和地区")
 	}
 	data := make([]byte, 0, len(n)*24)
+	value := " 1;\n"
+	if blockUnknown {
+		// The shared geo block already defines default 0. Cover both families
+		// with /1s and use more specific prefixes for the allowed networks.
+		data = append(data, "0.0.0.0/1 1;\n128.0.0.0/1 1;\n::/1 1;\n8000::/1 1;\n"...)
+		value = " 0;\n"
+	}
 	for _, p := range n {
 		if p.Bits() == 0 {
 			return nil, "", errors.New("不能封禁全部地址")
 		}
 		data = p.AppendTo(data)
-		data = append(data, " 1;\n"...)
+		data = append(data, value...)
 	}
 	return data, fmt.Sprintf("%x", sha256.Sum256(data)), nil
 }
@@ -100,9 +109,14 @@ func parseFeed(r io.Reader) (networks, error) {
 // A selector is a country code or country/first subdivision, e.g. CN/Guangdong.
 // DB-IP City Lite supplies subdivision names but not always ISO codes.
 func regionNetworks(ctx context.Context, db *maxminddb.Reader, regions []string) (networks, error) {
+	return selectRegions(ctx, db, regions, false)
+}
+func selectRegions(ctx context.Context, db *maxminddb.Reader, regions []string, inverse bool) (networks, error) {
 	wanted := map[string]bool{}
+	subdivisions := false
 	for _, s := range regions {
 		wanted[strings.ToUpper(strings.TrimSpace(s))] = false
+		subdivisions = subdivisions || strings.Contains(s, "/")
 	}
 	cache := map[uintptr]bool{}
 	var out networks
@@ -126,7 +140,13 @@ func regionNetworks(ctx context.Context, db *maxminddb.Reader, regions []string)
 		if !ok {
 			row.Country.Code = ""
 			row.Sub = nil
-			if err := item.Decode(&row); err != nil {
+			var err error
+			if subdivisions {
+				err = item.Decode(&row)
+			} else {
+				err = item.DecodePath(&row.Country.Code, "country", "iso_code")
+			}
+			if err != nil {
 				return nil, err
 			}
 			code := row.Country.Code
@@ -144,6 +164,9 @@ func regionNetworks(ctx context.Context, db *maxminddb.Reader, regions []string)
 						check(code + "/" + strings.ToUpper(v))
 					}
 				}
+			}
+			if inverse {
+				match = code != "" && !match
 			}
 			if len(cache) < 500000 {
 				cache[item.Offset()] = match

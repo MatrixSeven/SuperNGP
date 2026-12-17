@@ -53,13 +53,13 @@ func protectionConfig(site protocol.Site, dir string, challenges map[string][]pr
 			server.WriteString("    limit_req_dry_run on;\n")
 		}
 	}
-	block := func(variable, reason string) {
+	block := func(variable, reason string, status int) {
 		if exceptions != "" {
 			checked := prefix + "_" + reason + "_check"
 			fmt.Fprintf(&http, "  map $scheme:$host:$uri %s { default %s;%s }\n", checked, variable, exceptions)
 			variable = checked
 		}
-		fmt.Fprintf(&server, "    if (%s) { set $ngp_protection %s; return 403; }\n", variable, reason)
+		fmt.Fprintf(&server, "    if (%s) { set $ngp_protection %s; return %d; }\n", variable, reason, status)
 	}
 	for i, ref := range p.Lists {
 		if !identifier.MatchString(ref.ID) || !networkDigest.MatchString(ref.Digest) {
@@ -74,7 +74,11 @@ func protectionConfig(site protocol.Site, dir string, challenges map[string][]pr
 			}
 			fmt.Fprintf(&http, "  geo %s { default 0; include %s; }\n", key, file)
 		}
-		block(key, fmt.Sprintf("list_%d", i+1))
+		status := 403
+		if ref.Drop {
+			status = 444
+		}
+		block(key, fmt.Sprintf("list_%d", i+1), status)
 	}
 	for i, rule := range p.Blocks {
 		source := "$http_user_agent"
@@ -108,7 +112,7 @@ func protectionConfig(site protocol.Site, dir string, challenges map[string][]pr
 		variable := fmt.Sprintf("%s_%d", prefix, i)
 		expr = strings.NewReplacer("\\", "\\\\", "\"", "\\\"").Replace(expr)
 		fmt.Fprintf(&http, "  map %s %s { default 0; \"%s%s\" 1; }\n", source, variable, op, expr)
-		block(variable, fmt.Sprintf("%s_%d", rule.Field, i+1))
+		block(variable, fmt.Sprintf("%s_%d", rule.Field, i+1), 403)
 	}
 	if m := p.Maintenance; m != nil {
 		msg := strings.TrimSpace(m.Message)

@@ -1,5 +1,6 @@
 package protocol
 
+const GeoDropCapability = "geo-drop"
 const ProtectionCapability = "http-protection"
 const RateLimitCapability = "limit-req"
 const NetworkFilePath = "/api/worker/networks/"
@@ -23,6 +24,7 @@ type MatchRule struct {
 	Value  string `json:"value"`
 }
 type NetworkRef struct {
+	Drop   bool   `json:"drop,omitempty"`
 	ID     string `json:"id"`
 	Digest string `json:"digest,omitempty"` // resolved in the snapshot
 }

@@ -17,21 +17,26 @@ import (
 const networkKind = "network-list"
 
 type networkList struct {
-	ID      string    `json:"id"`
-	Name    string    `json:"name"`
-	URL     string    `json:"url,omitempty"`
-	Regions []string  `json:"regions,omitempty"`
-	Daily   bool      `json:"daily,omitempty"`
-	Digest  string    `json:"digest"`
-	Count   int       `json:"count"`
-	Size    int       `json:"size"`
-	Updated time.Time `json:"updated"`
-	Error   string    `json:"error,omitempty"`
+	Policy  *geoPolicy `json:"policy,omitempty"`
+	ID      string     `json:"id"`
+	Name    string     `json:"name"`
+	URL     string     `json:"url,omitempty"`
+	Regions []string   `json:"regions,omitempty"`
+	Daily   bool       `json:"daily,omitempty"`
+	Digest  string     `json:"digest"`
+	Count   int        `json:"count"`
+	Size    int        `json:"size"`
+	Updated time.Time  `json:"updated"`
+	Error   string     `json:"error,omitempty"`
 }
 
 func (s *Server) networkRoutes() {
+	s.conditionalRoute("GET /api/geo-rules", s.listGeoRules)
+	s.route("POST /api/geo-rules", true, s.saveGeoRule)
+	s.route("PUT /api/geo-rules/{id}", true, s.saveGeoRule)
+	s.route("DELETE /api/geo-rules/{id}", true, s.deleteGeoRule)
 	s.conditionalRoute("GET /api/network-lists", func(http.ResponseWriter, *http.Request) (any, error) {
-		return list[networkList](s.db, networkKind)
+		return queryJSON[networkList](s.db, "SELECT body FROM objects WHERE kind=? AND id NOT GLOB 'region_*' ORDER BY rowid", networkKind)
 	})
 	s.route("POST /api/network-lists", true, s.saveNetworks)
 	s.route("POST /api/network-lists/{id}/refresh", true, s.saveNetworks)
@@ -90,6 +95,9 @@ func (s *Server) saveNetworks(_ http.ResponseWriter, r *http.Request) (any, erro
 	defer s.networkMu.Unlock()
 	var item networkList
 	if key := r.PathValue("id"); key != "" {
+		if strings.HasPrefix(key, "region_") {
+			return nil, problem(404, "数据集不存在")
+		}
 		var err error
 		if item, err = load[networkList](s.db, networkKind, key); err != nil {
 			return nil, err
@@ -129,7 +137,9 @@ func (s *Server) readNetworks(ctx context.Context, item networkList) (networks, 
 		return nil, errors.New("请先下载并校验 IP 地理位置库")
 	}
 	defer db.Close()
-	return regionNetworks(ctx, db, item.Regions)
+	// Emit exceptions to the unknown-IP default. Invert only for known countries.
+	inverse := item.Policy != nil && (item.Policy.Mode == "allow") != item.Policy.BlockUnknown
+	return selectRegions(ctx, db, item.Regions, inverse)
 }
 
 // Only replace a digest already referenced by a published revision. Publishing
@@ -143,7 +153,7 @@ func (s *Server) refreshNetworks(ctx context.Context, item *networkList) error {
 }
 
 func (s *Server) storeNetworks(item *networkList, ranges networks) error {
-	data, digest, err := ranges.file()
+	data, digest, err := ranges.geoFile(item.Policy != nil && item.Policy.BlockUnknown)
 	if err != nil {
 		return problem(400, "%s", err)
 	}
@@ -165,8 +175,14 @@ func (s *Server) storeNetworks(item *networkList, ranges networks) error {
 		if _, err := tx.Exec("INSERT OR IGNORE INTO network_files(digest,data) VALUES(?,?)", digest, gz.Bytes()); err != nil {
 			return err
 		}
-		if err := put(tx, networkKind, item.ID, *item); err != nil || old == "" {
+		if err := put(tx, networkKind, item.ID, *item); err != nil {
 			return err
+		}
+		if old == "" {
+			if item.Policy != nil {
+				return pruneNetworks(tx, "")
+			}
+			return nil
 		}
 		nodes, err := list[Node](tx, "node")
 		if err != nil {
@@ -186,7 +202,7 @@ func (s *Server) storeNetworks(item *networkList, ranges networks) error {
 					continue
 				}
 				for j, ref := range site.Protection.Lists {
-					if ref.ID == item.ID && ref.Digest != digest {
+					if ref.ID == item.ID && ref.Digest != digest && (item.Policy == nil || ref.Digest == old) {
 						site.Protection.Lists[j].Digest = digest
 						update = true
 					}
@@ -243,6 +259,9 @@ func (s *Server) deleteNetworks(_ http.ResponseWriter, r *http.Request) (any, er
 	}
 	defer s.networkMu.Unlock()
 	key := r.PathValue("id")
+	if strings.HasPrefix(key, "region_") {
+		return nil, problem(404, "数据集不存在")
+	}
 	err := transaction(s.db, func(tx *sql.Tx) error {
 		sites, err := list[protocol.Site](tx, "site")
 		if err != nil {

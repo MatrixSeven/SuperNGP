@@ -21,6 +21,7 @@ const staticPages: Item[] = [
   { id: 'p-upstreams', group: '页面导航', title: '上游服务', subtitle: '后端组与负载均衡策略', href: '#upstreams', keywords: 'upstreams 上游 后端 负载均衡' },
   { id: 'p-streams', group: '页面导航', title: '四层转发', subtitle: '按机器配置 TCP 和 UDP 端口转发', href: '#streams', keywords: 'stream tcp udp 端口转发' },
   { id: 'p-blocklist', group: '页面导航', title: 'IP 黑名单', subtitle: '按机器或域名阻止请求', href: '#security?tab=blacklist', keywords: 'blocklist ip blacklist 黑名单 封禁' },
+  { id: 'p-geo-rules', group: '页面导航', title: '地区访问控制', subtitle: '按国家或地区设置黑白名单', href: '#security?tab=geo', keywords: 'geoip 地区 国家 拦截 允许 白名单 黑名单' },
   { id: 'p-policies', group: '页面导航', title: '访问策略组', href: '#security?tab=policies', keywords: 'acl 策略 访问' },
   { id: 'p-networks', group: '页面导航', title: 'IP 数据集', subtitle: '地区拦截与外部 IP 库', href: '#alerts?tab=settings&section=networks', keywords: 'geoip 地区 国家 订阅 威胁名单' },
   { id: 'p-geoip', group: '页面导航', title: 'IP 地理位置', subtitle: '更新日志和地区拦截使用的地理位置库', href: '#alerts?tab=settings&section=logs', keywords: 'geoip mmdb 地理 位置 归属地' },

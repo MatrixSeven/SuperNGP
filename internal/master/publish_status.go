@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 
 	"super-ngp/internal/protocol"
 )
@@ -197,6 +198,9 @@ func publicationChanges(previous, next protocol.Snapshot) ([]publishChange, bool
 	for _, site := range next.Sites {
 		nextIDs[site.ID] = true
 		change := publishChange{SiteID: site.ID, Name: site.Name, Kind: "added"}
+		if !previousIDs[site.ID] && regionRef(site).ID != "" {
+			change.Details = []string{"地区访问控制"}
+		}
 		if previousIDs[site.ID] {
 			before, after := siteProjection(previous, site.ID), siteProjection(next, site.ID)
 			if sameRuntimeConfig(before, after) {
@@ -215,6 +219,17 @@ func publicationChanges(previous, next protocol.Snapshot) ([]publishChange, bool
 	return changes, !sameRuntimeConfig(filterSites(previous, func(protocol.Site) bool { return false }), filterSites(next, func(protocol.Site) bool { return false }))
 }
 
+func regionRef(site protocol.Site) protocol.NetworkRef {
+	if site.Protection != nil {
+		for _, ref := range site.Protection.Lists {
+			if strings.HasPrefix(ref.ID, "region_") {
+				return ref
+			}
+		}
+	}
+	return protocol.NetworkRef{}
+}
+
 func publicationSiteDetails(before, after protocol.Snapshot) []string {
 	var details []string
 	a, b := before.Sites[0], after.Sites[0]
@@ -231,7 +246,9 @@ func publicationSiteDetails(before, after protocol.Snapshot) []string {
 	if a.CertificateID != b.CertificateID || !reflect.DeepEqual(before.Certificates, after.Certificates) {
 		details = append(details, "证书")
 	}
-	if !reflect.DeepEqual(a.Protection, b.Protection) {
+	if regionRef(a) != regionRef(b) {
+		details = append(details, "地区访问控制")
+	} else if !reflect.DeepEqual(a.Protection, b.Protection) {
 		details = append(details, "HTTP 防护与维护页")
 	}
 	if !reflect.DeepEqual(a.IPAccess, b.IPAccess) || a.AccessPolicyID != b.AccessPolicyID || !reflect.DeepEqual(before.AccessPolicies, after.AccessPolicies) {

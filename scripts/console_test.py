@@ -31,6 +31,7 @@ class Console(unittest.TestCase):
 
     def setUp(self):
         self.site, self.node = SITE.copy(), NODE.copy()
+        self.geo_rules = []
         self.streams = []
         self.nginx_releases, self.nginx_reads = [], 0
         self.targets = ["n"]
@@ -84,6 +85,12 @@ class Console(unittest.TestCase):
         elif path == "services/s/preview":
             data = dict(config="include /local/entry;", desiredConfig="include /local/entry;",
                         comparisonWarning="本地引用 /local/entry 的内容不可比")
+        elif path == "geo-rules":
+            if request.method == "POST":
+                data = dict(request.post_data_json, id="region_a", count=100)
+                self.geo_rules.append(data)
+            else:
+                data = dict(ready=True, rules=self.geo_rules, protectedHosts=["other.test"])
         elif path == "network-lists":
             item = dict(id="geo", name="地区名单", regions=["CN/Guangdong"],
                         size=270016, count=13402, digest="abc", updated="2026-12-17T00:00:00Z")
@@ -119,7 +126,7 @@ class Console(unittest.TestCase):
                 data = [dict(nodeId=node, nodeName="Node " + node, nodeStatus="online",
                              action="publish", desiredRevision=1, appliedRevision=1,
                              changes=[dict(siteId="s", name="Demo", kind="updated",
-                                           details=["路由或上游"])])
+                                           details=["地区访问控制" if self.geo_rules else "路由或上游"])])
                         for node in self.targets]
         elif path == "publish":
             data = {"revisions": {node: 2 for node in request.post_data_json["nodeIds"]}}
@@ -256,6 +263,34 @@ class Console(unittest.TestCase):
         self.assertEqual([row[0] for row in self.writes], ["PUT", "PUT", "PUT"])
         self.assertEqual(self.site["name"], "Renamed")
         self.assertIn("review.test", self.site["domains"])
+
+    def test_geo_rule_editor(self):
+        self.open("security")
+        self.page.get_by_role("tab", name="地区访问控制").click()
+        self.button("新建规则").click()
+        self.button("全局").click()
+        self.button("白名单 · 仅允许").click()
+        expect(self.page.get_by_label("未识别 IP")).to_have_value("block")
+        self.page.get_by_label("拦截响应").select_option("444")
+        expect(self.page.get_by_text("使用 444 前", exact=False)).to_be_visible()
+        self.page.get_by_label("拦截响应").select_option("403")
+        self.button("指定服务").click()
+        self.page.get_by_role("combobox", name="指定服务").click()
+        expect(self.page.get_by_text("Other · other.test")).to_have_count(0)
+        self.page.get_by_text("Demo · demo.test", exact=True).click()
+        search = self.page.get_by_role("combobox", name="国家或地区").get_by_role("textbox")
+        for name in ("美国", "中国大陆", "广东"):
+            search.fill(name)
+            self.page.locator(".arco-select-option").filter(has_text=name+" · ").click()
+        search.press("Escape")
+        self.button("保存并查看发布").click()
+        expect(self.button("确认发布")).to_be_enabled()
+        self.assertEqual(self.writes, [("POST", "geo-rules", dict(
+            regions=["US", "CN", "CN/Guangdong"],
+            policy=dict(scope="site", target="s", mode="allow", blockUnknown=True, drop=False)))])
+        self.button("确认发布").click()
+        expect(self.page.locator(".arco-modal")).to_have_count(0)
+        self.assertEqual(self.writes[-1], ("POST", "publish", {"nodeIds": ["n"]}))
 
     def test_http_protection(self):
         self.node["capabilities"] = ["http-protection", "limit-req", "ip-blacklist"]

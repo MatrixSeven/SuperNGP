@@ -326,6 +326,9 @@ func checkRuntimeCapabilities(n Node, snap protocol.Snapshot) error {
 			if site.Protection.Rate != nil && !slices.Contains(n.Capabilities, protocol.RateLimitCapability) {
 				return problem(409, "机器 %s 的限流需要 Nginx 1.17.6 以上版本并启用 limit_req 模块", n.Name)
 			}
+			if slices.ContainsFunc(site.Protection.Lists, func(ref protocol.NetworkRef) bool { return ref.Drop }) && !slices.Contains(n.Capabilities, protocol.GeoDropCapability) {
+				return problem(409, "机器 %s 请升级接入程序以使用 444，或改用 403", n.Name)
+			}
 			if len(site.Protection.Lists) > 0 && !slices.Contains(n.Capabilities, protocol.IPBlacklistCapability) {
 				return problem(409, "机器 %s 缺少 Nginx geo 模块", n.Name)
 			}
@@ -356,6 +359,7 @@ func (s *Server) saveSite(_ http.ResponseWriter, r *http.Request) (any, error) {
 	site.Name = strings.TrimSpace(site.Name)
 	if p := site.Protection; p != nil {
 		for i := range p.Lists {
+			p.Lists[i].Drop = false
 			p.Lists[i].Digest = ""
 		}
 		if len(p.Lists)+len(p.Blocks) == 0 && p.Maintenance == nil && p.Rate == nil {
@@ -499,6 +503,10 @@ func resolveSnapshot(db queryer, node string, include func(protocol.Site) bool) 
 	if e != nil {
 		return snap, e
 	}
+	rules, err := geoRules(db)
+	if err != nil {
+		return snap, err
+	}
 	ups := map[string]bool{}
 	certs := map[string]*x509.Certificate{}
 	policies := map[string]bool{}
@@ -510,6 +518,7 @@ func resolveSnapshot(db queryer, node string, include func(protocol.Site) bool) 
 		if err != nil {
 			return snap, err
 		}
+		applyGeoRule(&resolved, node, rules)
 		if err := collectAccessPolicies(db, &snap, resolved, policies); err != nil {
 			return snap, err
 		}

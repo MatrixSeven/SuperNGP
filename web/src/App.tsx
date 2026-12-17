@@ -41,6 +41,7 @@ const TopologyPage = lazy(() => import('./TopologyPage'))
 const UptimeMonitors = lazy(() => import('./UptimeMonitors'))
 const Services = lazy(() => import('./Services'))
 const Upstreams = lazy(() => import('./Upstreams'))
+const GeoRules = lazy(() => import('./GeoRules'))
 const Streams = lazy(() => import('./Streams'))
 
 function Policies() {
@@ -60,11 +61,11 @@ function Policies() {
 
 function Security() {
   const { params, setParams } = useHashRoute()
-  const tab = params.get('tab') === 'policies' ? 'policies' : 'blacklist'
+  const tab = params.get('tab') === 'policies' ? 'policies' : params.get('tab') === 'geo' ? 'geo' : 'blacklist'
   return <>
     <PageTabs label="安全与拦截" value={tab} onChange={(tab) => setParams({ tab, q: undefined })}
-      items={[[ 'blacklist', 'IP 黑名单' ], [ 'policies', '访问策略组' ]]} />
-    {tab === 'policies' ? <Policies /> : <Blocklist />}
+      items={[[ 'blacklist', 'IP 黑名单' ], [ 'geo', '地区访问控制' ], [ 'policies', '访问策略组' ]]} />
+    {tab === 'policies' ? <Policies /> : tab === 'geo' ? <GeoRules /> : <Blocklist />}
   </>
 }
 
@@ -215,7 +216,7 @@ export default function App() {
   const section = params.get('tab')
   const sectionName = page.id === 'nodes' && section === 'publish' ? '配置发布'
     : page.id === 'alerts' && section === 'settings' ? '系统设置'
-    : page.id === 'security' ? section === 'policies' ? '访问策略组' : 'IP 黑名单'
+    : page.id === 'security' ? section === 'policies' ? '访问策略组' : section === 'geo' ? '地区访问控制' : 'IP 黑名单'
     : ''
   useEffect(() => setMobile(false), [pageId])
   const menuButton = useRef<HTMLButtonElement>(null)

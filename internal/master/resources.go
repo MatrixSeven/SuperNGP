@@ -49,6 +49,10 @@ func resolveSite(db queryer, draft protocol.Site, node string) (protocol.Site, [
 			if err != nil {
 				return site, nil, problem(400, "IP 数据集不存在，请重新选择")
 			}
+			if item.Policy != nil {
+				return site, nil, problem(400, "地区规则请在安全与拦截中设置")
+			}
+			p.Lists[i].Drop = false
 			p.Lists[i].Digest = item.Digest
 		}
 		site.Protection = &p

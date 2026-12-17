@@ -14,3 +14,18 @@
   .guard-rate { grid-template-columns: 1fr 1fr; }
   .guard-rate > :first-child { grid-column: span 2; }
 }
+
+.geo-rule-form {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.geo-rule-form .segments button { flex: 1; padding-inline: 4px; }
+.geo-rule-form .field { min-width: 0; }
+.geo-rule-form .field .arco-select-view input {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}

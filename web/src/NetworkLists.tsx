@@ -48,6 +48,7 @@ export function NetworkLists() {
         setName(''); setRegions(''); setURL(''); setDaily(false); setKind('geo'); setCreate(true)
       }}>新建数据集</Button>
     </>}>
+      <p className="hint">按国家或地区设置黑白名单，请前往 <a className="link-button" href="#security?tab=geo">安全与拦截 → 地区访问控制</a>。</p>
       <p className="hint">新建后在服务编辑的「HTTP 防护与维护页」中勾选并发布。同机共享文件，后续网段变化会自动下发到已引用的机器。</p>
       <p className="hint">地区数据来自 <a className="link-button" href="#geoip">IP 地理位置库</a>。更新 MMDB 后自动重新生成。大量网段会增加机器内存和热加载耗时。</p>
       <ErrorBox error={error} />

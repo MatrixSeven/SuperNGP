@@ -12,12 +12,13 @@ function ListPicker({ selected, change }: {
 }) {
   const { data, reload, loading, error } = useNetworkLists()
   return <div className="guard-section">
-    <div className="guard-title"><strong>地区与 IP 库</strong>
+    <div className="guard-title"><strong>IP 数据集拦截</strong>
       <div className="actions"><LinkButton onClick={reload}>{loading ? '加载中…' : '刷新'}</LinkButton>
         <a className="link-button" target="_blank" rel="noreferrer" href="#alerts?tab=settings&section=networks">管理数据集 ↗</a>
       </div>
     </div>
     <ErrorBox error={error} />
+    <small className="hint">按国家或地区设置黑白名单，请前往 <a className="link-button" target="_blank" rel="noreferrer" href="#security?tab=geo">地区访问控制 ↗</a>。</small>
     <small className="hint">{data?.length ? '拦截选中数据集中的来源 IP。请先确认 CDN 或前置代理的真实 IP 设置。' :
       '在「管理数据集」添加国家或地区、订阅 IP 库，返回这里刷新后即可勾选。'}</small>
     {data?.map(item => {
