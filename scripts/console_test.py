@@ -437,7 +437,28 @@ class Console(unittest.TestCase):
                 const e = document.querySelector(selector)
                 return e && e.scrollWidth <= e.clientWidth + 1 && e.scrollHeight <= e.clientHeight + 1
             }""", arg=".mode-" + name + " .flow-viewport")
+            wheel = """(el, ctrl) => !el.dispatchEvent(new WheelEvent('wheel', {
+                ctrlKey: ctrl, deltaY: -100, bubbles: true, cancelable: true
+            }))"""
+            self.assertTrue(board.locator(".flow-scene > svg").evaluate(wheel, True))
+            expect(p.get_by_title("适应画布")).to_have_attribute("aria-pressed", "false")
+            self.assertFalse(board.evaluate(wheel, False))
+            self.assertFalse(info.evaluate(wheel, True))
+            p.get_by_title("适应画布").click()
         p.get_by_title("1:1 原始大小").click()
+        expect(p.locator(".flow-zoom span")).to_have_text("100%")
+        viewport = p.locator(".flow-viewport").bounding_box()
+        x = round(viewport["x"] + viewport["width"] * .65)
+        p.mouse.move(x, viewport["y"] + viewport["height"] / 2)
+        scene = p.locator(".flow-scene")
+        before = scene.bounding_box()
+        p.keyboard.down("Control")
+        p.mouse.wheel(0, -100)
+        expect(p.locator(".flow-zoom span")).to_have_text("120%")
+        after = scene.bounding_box()
+        self.assertAlmostEqual(x - before["x"], (x - after["x"]) / 1.2, delta=1)
+        p.mouse.wheel(0, 100)
+        p.keyboard.up("Control")
         expect(p.locator(".flow-zoom span")).to_have_text("100%")
         p.get_by_title("放大").click()
         expect(p.locator(".flow-zoom span")).to_have_text("120%")

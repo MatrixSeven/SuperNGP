@@ -20,6 +20,7 @@ const ports = (s: Site) => [s.httpPort, s.httpsPort].filter(Boolean).join(s.redi
 const domains = (s: Site) => [...s.domains, ...(s.serverNamePatterns || [])]
 const qps = (n: NodeRow) => freshMetrics(n) ? n.requestsPerSecond : undefined
 const related = (a: string, b: string) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/')
+const clampZoom = (value: number) => Math.max(.02, Math.min(value, 3))
 
 function TrafficShapes({ graph, selected, active, weight, pick, hover }: {
   graph: Graph; selected: Item; active: string; weight: Weight
@@ -54,7 +55,10 @@ function Canvas({ graph, selected, pick, folded, toggle, mode, weight }: {
   graph: Graph; mode: Layout; weight: Weight; selected: Item; pick: (item: Item) => void
   folded: Set<string>; toggle: (item: Item) => void
 }) {
+  const board = useRef<HTMLDivElement>(null)
   const viewport = useRef<HTMLDivElement>(null)
+  const sheet = useRef<HTMLDivElement>(null)
+  const cursor = useRef<{ x: number; y: number; left: number; top: number }>()
   const { width, height } = graph
   const [size, setSize] = useState({ w: 858, h: 560 })
   const [zoom, setZoom] = useState<number | 'fit'>('fit')
@@ -70,20 +74,43 @@ function Canvas({ graph, selected, pick, folded, toggle, mode, weight }: {
   }, [])
   const scale = zoom === 'fit' ? Math.min(size.w / width, size.h / height, 1.3) : zoom
   useLayoutEffect(() => {
+    const el = board.current!
+    function wheel(event: WheelEvent) {
+      if (!event.ctrlKey || !event.deltaY) return
+      event.preventDefault()
+      const view = viewport.current!.getBoundingClientRect()
+      const content = sheet.current!.getBoundingClientRect()
+      const delta = event.deltaMode === 0 ? event.deltaY / 100 : event.deltaY
+      const factor = 1.2 ** -Math.max(-1, Math.min(delta, 1))
+      cursor.current = {
+        x: (event.clientX - content.left) / scale, y: (event.clientY - content.top) / scale,
+        left: event.clientX - view.left, top: event.clientY - view.top,
+      }
+      setZoom(previous => clampZoom((previous === 'fit' ? scale : previous) * factor))
+    }
+    // React delegates wheel events passively. Only this canvas needs to cancel browser zoom.
+    el.addEventListener('wheel', wheel, { passive: false })
+    return () => el.removeEventListener('wheel', wheel)
+  }, [scale])
+  useLayoutEffect(() => {
     const el = viewport.current!
+    const anchor = cursor.current
+    cursor.current = undefined
     if (zoom === 'fit') el.scrollTo(0, 0)
-  }, [zoom, size, width, height])
+    else if (anchor) el.scrollTo(anchor.x * scale - anchor.left, anchor.y * scale - anchor.top)
+  }, [zoom, scale, size, width, height])
   function changeScale(value: number, focus = false) {
     const el = viewport.current!
     const card = focus && graph.cards.find(c => c.item === selected)
     const shape = focus && graph.shapes.find(s => s.item === selected)
     const x = card ? card.x + card.w / 2 : shape ? shape.x : Math.min(width / 2, size.w / scale / 2) + el.scrollLeft / scale
     const y = card ? card.y : shape ? shape.y : Math.min(height / 2, size.h / scale / 2) + el.scrollTop / scale
-    const next = Math.max(.02, Math.min(value, 3))
+    const next = clampZoom(value)
+    cursor.current = undefined
     setZoom(next)
     requestAnimationFrame(() => el.scrollTo(x * next - size.w / 2, y * next - size.h / 2))
   }
-  return <div className={'flow-board mode-' + mode}>
+  return <div className={'flow-board mode-' + mode} ref={board}>
     <div className="flow-viewport" ref={viewport}
       onPointerDown={e => {
         if (e.pointerType !== 'mouse' || e.button || (e.target as Element).closest('button, [role=button]')) return
@@ -96,7 +123,7 @@ function Canvas({ graph, selected, pick, folded, toggle, mode, weight }: {
       }}
       onLostPointerCapture={() => { drag.current = undefined }}>
       {!graph.cards.length && !graph.shapes.length && <div className="flow-no-data">近 1 小时没有可绘制的{weight === 'requests' ? '请求' : '响应流量'}，可切换到树形查看路由。</div>}
-      <div className="flow-sheet" style={{ width: width * scale, height: graph.height * scale }}>
+      <div className="flow-sheet" ref={sheet} style={{ width: width * scale, height: graph.height * scale }}>
         <div className="flow-scene" style={{ width, height: graph.height, transform: 'scale(' + scale + ')' }}>
           <svg width={width} height={graph.height}>
             {graph.links.map(link => <path key={link.key} d={link.d} strokeWidth={link.thickness} className={related(link.key, active) ? 'lit' : ''} />)}
@@ -124,7 +151,7 @@ function Canvas({ graph, selected, pick, folded, toggle, mode, weight }: {
         </div>
       </div>
     </div>
-    <div className="flow-zoom">
+    <div className="flow-zoom" title="按住 Ctrl 滚动鼠标滚轮缩放画布">
       <button title="缩小" onClick={() => changeScale(scale / 1.2)}><IconMinus /></button>
       <span>{Math.round(scale * 100)}%</span>
       <button title="放大" onClick={() => changeScale(scale * 1.2)}><IconPlus /></button>
