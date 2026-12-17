@@ -27,6 +27,7 @@ const states: Record<string, string> = { observed: '仅观察', pending: '等待
 const endpoint = '/blacklist/auto'
 
 export type BanData = { policy: Policy; events: Hit[] }
+const scanBanHours = 8
 const presets = {
   sensitive: { title: '敏感文件探测', hint: '识别 .env、.git/config、id_rsa 等敏感路径，含返回 2xx 的请求。', window: 300, threshold: 3 },
   scan404: { title: '批量 404 扫描', hint: '忽略重复路径、查询参数与常见图片、脚本、字体和模型文件。', window: 60, threshold: 20 },
@@ -35,7 +36,7 @@ const ruleName = (r: Rule) => r.scan ? presets[r.scan].title : (r.path === '/' ?
 const condition = (r: Rule) => r.window + ' 秒内 ' + r.threshold + (r.scan ? ' 个不同路径' : ' 次')
 function preset(scan?: Scan): Rule {
   return { id: '', scope: 'nodes', nodeIds: [], siteId: '', domain: '', source: '', path: '/', scan,
-    codes: scan ? [] : [401], threshold: scan ? presets[scan].threshold : 10, window: scan ? presets[scan].window : 300, minutes: 15 }
+    codes: scan ? [] : [401], threshold: scan ? presets[scan].threshold : 10, window: scan ? presets[scan].window : 300, minutes: scan ? scanBanHours * 60 : 15 }
 }
 const scanTypes = Object.keys(presets) as Scan[]
 
@@ -188,7 +189,7 @@ export function AutoBan({ sites, nodes, protectedHosts, eventsOnly }: { eventsOn
   return <>
     <div className="guard-presets">
       {scanTypes.map(key => <section className="panel" key={key}>
-        <div className="guard-title"><strong>{presets[key].title}</strong><Chip tone="blue">{condition(preset(key))}</Chip></div>
+        <div className="guard-title"><strong>{presets[key].title}</strong><Chip tone="blue">{condition(preset(key))} · 封禁 {scanBanHours} 小时</Chip></div>
         <p className="hint">{presets[key].hint}</p>
         <Button aria-label={'使用预设 · ' + presets[key].title} disabled={!policy || rules.length >= 32} onClick={() => policy && setEditing({ ...policy,
           mode: policy.mode === 'off' ? 'observe' : policy.mode, rules: [...rules, preset(key)] })}>使用预设</Button>
@@ -210,7 +211,7 @@ export function AutoBan({ sites, nodes, protectedHosts, eventsOnly }: { eventsOn
         { title: '来源', cell: (r) => r.source === 'proxy' ? '可信代理' : r.source === 'direct' ? '直连' : '按服务设置' },
         { title: '状态码', cell: (r) => r.scan === 'sensitive' ? '不限' : r.scan ? '404' : r.codes?.join('、') },
         { title: '触发条件', cell: condition },
-        { title: '封禁时长', cell: (r) => r.minutes + ' 分钟' },
+        { title: '封禁时长', cell: (r) => r.minutes % 60 === 0 ? r.minutes / 60 + ' 小时' : r.minutes + ' 分钟' },
       ]} />
     </Panel>
     {events}

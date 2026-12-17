@@ -189,6 +189,7 @@ class Console(unittest.TestCase):
         expect(self.page.locator(".arco-modal")).to_have_count(0)
         self.assertEqual(self.writes[-1][0:2], ("PUT","blacklist/auto"))
         self.assertEqual([r["scan"] for r in self.writes[-1][2]["rules"]], ["sensitive", "scan404"])
+        self.assertEqual([r["minutes"] for r in self.writes[-1][2]["rules"]], [480, 480])
         self.assertEqual(self.writes[-1][2]["mode"], "observe")
 
     def test_auto_ban_machine_and_global_scopes(self):
