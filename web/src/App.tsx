@@ -108,7 +108,7 @@ export interface Session {
   version: string
 }
 
-const brandImage = '/ngp.svg?v=4'
+const brandImage = '/ngp.svg?v=5'
 
 function Brand() {
   return (
