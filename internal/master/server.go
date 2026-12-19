@@ -24,6 +24,8 @@ type Options struct {
 	Username     string
 	Version      string
 	UI           http.Handler
+	// When set, provision password login only when creating a new administrator.
+	OnInitialPassword func(username, password string)
 }
 type Server struct {
 	wechat             *wechatLogin
@@ -155,9 +157,11 @@ func (s *Server) Close() error {
 }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
 func (s *Server) bootstrap() error {
+	var initial passwordInput
 	err := transaction(s.db, func(tx *sql.Tx) error {
 		admin, err := load[administrator](tx, "system", "admin")
-		if errors.Is(err, sql.ErrNoRows) {
+		newAdmin := errors.Is(err, sql.ErrNoRows)
+		if newAdmin {
 			admin.Username = s.opts.Username
 			if err = put(tx, "system", "admin", admin); err != nil {
 				return err
@@ -169,10 +173,17 @@ func (s *Server) bootstrap() error {
 			return err
 		}
 		owner := consoleUser{ID: consoleOwner, Name: admin.Username}
+		if newAdmin && s.opts.OnInitialPassword != nil {
+			initial, err = issuePassword(tx, owner, admin.Username)
+			return err
+		}
 		return put(tx, consoleUserKind, owner.ID, owner)
 	})
 	if err != nil {
 		return err
+	}
+	if initial.Password != "" {
+		s.opts.OnInitialPassword(initial.Username, initial.Password)
 	}
 	s.reportDB, err = openReportReader(s.db)
 	return err

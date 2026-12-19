@@ -18,23 +18,39 @@ import (
 )
 
 func runMaintenance(args []string) bool {
-	if len(args) == 0 || args[0] != "backup" {
+	if len(args) == 0 || (args[0] != "backup" && args[0] != "reset-password") {
 		return false
 	}
 	cmd := flag.NewFlagSet(args[0], flag.ExitOnError)
 	dataDir := cmd.String("data-dir", "./master-data", "existing Master data directory")
-	output := cmd.String("output", "", "new destination directory")
-	environmentFile := cmd.String("environment-file", "", "optional deployment environment file to back up")
+	var output, environmentFile string
+	if args[0] == "backup" {
+		cmd.StringVar(&output, "output", "", "new destination directory")
+		cmd.StringVar(&environmentFile, "environment-file", "", "optional deployment environment file to back up")
+	} else {
+		cmd.Usage = func() {
+			fmt.Fprintln(cmd.Output(), "master reset-password [--data-dir DIR]\n生成新的管理员密码，开启密码登录并注销管理员的所有会话。")
+			cmd.PrintDefaults()
+		}
+	}
 	_ = cmd.Parse(args[1:])
 	if cmd.NArg() != 0 {
 		log.Fatal("unexpected argument")
 	}
+	if args[0] == "reset-password" {
+		name, password, err := master.ResetPassword(*dataDir)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("已开启密码登录，管理员的所有会话已注销。\n管理员帐号: %s\n新密码: %s\n密码仅显示一次，请登录后在「访问安全」中修改。\n", name, password)
+		return true
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := master.Backup(ctx, *dataDir, *output, *environmentFile); err != nil {
+	if err := master.Backup(ctx, *dataDir, output, environmentFile); err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println("Master backup verified:", *output)
+	fmt.Println("Master backup verified:", output)
 	return true
 }
 

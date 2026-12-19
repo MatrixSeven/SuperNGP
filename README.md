@@ -1,60 +1,78 @@
+<h1 align="center">
+  <img src="web/public/ngp.svg" width="48" height="48" align="absmiddle" alt="">
+  Super NGP
+</h1>
+
 <p align="center">
-  <img src="web/public/ngp.svg" width="100" height="100" alt="Super NGP 双向路由标志">
+  <strong>Nginx 与 OpenResty 多节点管理面板</strong>
 </p>
 
-<h1 align="center">Super NGP</h1>
-
 <p align="center">
-  <strong>Nginx 与 OpenResty 多节点管理面板</strong><br>
-  集中管理路由和证书，节点独立处理流量。
-</p>
-
-<p align="center">
-  <a href="#功能一览">功能</a> ·
+  <a href="#多节点管理">多节点管理</a> ·
   <a href="#快速开始">快速开始</a> ·
-  <a href="#发布与回退">发布与回退</a> ·
-  <a href="#运维指南">运维</a> ·
-  <a href="#开发与测试">开发</a>
+  <a href="#使用指南">使用指南</a> ·
+  <a href="#开发与测试">开发与测试</a>
 </p>
 
-[![Super NGP 流量拓扑，展示三台机器、七个服务和对应的上游](.github/assets/topology.png)](.github/assets/topology.png)
+- **按节点回源** — 同一域名共用路由和证书，每台机器可指定不同后端。
+- **按机器发布** — 预览差异，目标机通过 `nginx -t` 后热加载，支持按版本回退。
+- **从拓扑排查故障** — 点选服务查看请求量、错误和延迟，直接跳转到访问日志。
+- **自动封禁扫描 IP** — 后台分析访问日志，支持动态封禁的 OpenResty 节点无需重载。
 
-<p align="center"><sub>流量拓扑示例 · 点击图片查看大图</sub></p>
+[![流量拓扑示例，上海入口的 api.test 经过开放接口服务，转发到 API Gateway 的两个后端](.github/assets/topology.png)](.github/assets/topology.png)
 
-## 功能一览
+<p align="center"><sub>流量拓扑示例 · 点击放大</sub></p>
 
-| 功能 | 在控制台可以做什么 |
-| --- | --- |
-| 路由 | 按域名和路径分流，托管静态目录，代理 WebSocket 和 SSE，为不同机器指定上游后端。 |
-| 转发 | 将 TCP 或 UDP 端口转发到后端地址或上游组，配置权重与备用后端。 |
-| 证书 | 导入证书，通过 Let's Encrypt 申请和续签域名、泛域名或公网 IP 证书。 |
-| 观测 | 沿机器、服务和上游查看链路，按时间、状态码或关键字查询日志，实时跟随。 |
-| 防护 | 设置 IP、地区、路径、请求头和 User-Agent 规则，识别扫描并临时封禁。 |
-| 监控 | 检查响应、关键字和证书有效期，通过 Bark 或 Webhook 接收通知。 |
-| 机器 | 预览配置差异、回退历史版本、迁移服务，分别升级 Worker 和代理程序。 |
+## 多节点管理
 
-**业务请求直接到达入口机器。** Master 内嵌 React 控制台，用 SQLite 保存配置和状态。每台入口机器上的 Worker 负责接收配置、管理本机代理进程并回报结果。Master 暂时离线时，已发布的站点仍按最后生效的配置提供服务。
+假设两台机器都为 `api.example.com/v1/` 提供服务，但本地应用监听的端口不同。只需创建一个 `api` 上游组，给第二台机器指定专用后端。
+
+| 入口机器 | 后端选择 | 实际后端 |
+| --- | --- | --- |
+| 上海 01 | 默认 | `127.0.0.1:3000` |
+| 香港 02 | 专用 | `127.0.0.1:8080` |
+
+**Master 负责管理，Worker 在本机执行。** Master 内嵌控制台，用 SQLite 保存配置。请求由各入口的 Nginx 或 OpenResty 直接转发。Master 离线时，已发布的站点继续按最后生效的配置运行。
+
+- **改配置** — 保存草稿后，可从指定机器测试后端的 DNS、TCP、TLS 和 HTTP 连通性。发布以整台机器为单位，确认差异时也能看到同机其他站点的待发布变更。
+- **换机器** — 先在新机器上部署配置和证书，通过健康检查后再迁移绑定。确认 DNS 或负载均衡已切换，再撤下旧机配置。
+- **续证书** — 多个服务可引用同一张证书。自动续签后，Master 向绑定的机器同步证书，可在控制台核对各节点的证书指纹和到期时间。
 
 ## 快速开始
 
-> [!IMPORTANT]
-> 新安装没有默认密码。首次登录需要接入兼容的微信认证服务，仓库不包含该服务。没有这项服务也能构建并检查 Master，但无法完成首次登录。登录后可添加 Passkey 或开启帐号密码登录。
+### 1. 构建并登录 Master
 
-### 1. 从源码构建
-
-在仓库根目录运行。以下示例使用 Linux、Go 1.26+、Node.js 22.18+、npm 和 GNU Make。
+在 Linux 上准备 Go 1.26+、Node.js 22.18+、npm 和 GNU Make。
 
 ```sh
+git clone https://github.com/MatrixSeven/SuperNGP.git
+cd SuperNGP
 make build
-./bin/master --version
-./bin/worker version
+./bin/master --data-dir ./data/master
 ```
 
-`make build` 构建当前平台的 Master 和 Worker。控制台已嵌入 Master，运行时无需 Node.js。接入其他平台的机器时，先[构建对应的 Worker 包](#开发与测试)。
+**首次初始化时，终端会显示管理员帐号和随机密码。** 使用这组凭据登录[本机控制台](http://127.0.0.1:8080)。默认帐号为 `admin`，可在首次启动时用 `--admin-user` 指定。
 
-### 2. 启动 Master
+> [!IMPORTANT]
+> 初始密码仅输出一次，重启不会重置。服务日志可能保留这次输出，请登录后立即前往「告警与设置 → 系统设置 → 访问安全 → 修改帐号密码」。关闭密码登录前，请先确认能用 Passkey 登录。
 
-以下示例假设同机已有 HTTPS 反向代理，将控制台域名转发到 `127.0.0.1:8080`。将示例域名换成浏览器和 Worker 都能访问的实际地址。需要登录时，先在 Master 的运行环境中配置下方认证参数。
+<details>
+<summary><strong>忘记密码？重置管理员密码</strong></summary>
+
+在 Master 主机上，用运行 Master 的系统帐号执行以下命令。`--data-dir` 必须与启动时使用的数据目录一致。
+
+```sh
+./bin/master reset-password --data-dir ./data/master
+```
+
+命令保留原登录帐号，未设置帐号时使用 `admin`。新密码仅在终端输出一次，立即生效，无需重启 Master。重置会开启密码登录并注销管理员的所有会话，已绑定的 Passkey 仍然可用。
+
+</details>
+
+<details>
+<summary><strong>接入远程机器前，配置 HTTPS 地址</strong></summary>
+
+将控制台域名通过同机 HTTPS 反向代理转发到 `127.0.0.1:8080`。将下方域名换成浏览器和 Worker 都能访问的地址，停止上面的进程，再用同一数据目录启动。
 
 ```sh
 ./bin/master \
@@ -65,31 +83,16 @@ make build
   --artifacts-dir ./bin
 ```
 
-在另一个终端运行 `curl -fsS http://127.0.0.1:8080/healthz`，确认返回 `status` 为 `ok`。如果由 Master 直接提供 HTTPS，请指定 `--tls-cert`、`--tls-key` 和可访问的监听地址。数据目录应仅允许运行 Master 的系统帐号读写。
-
-<details>
-<summary><strong>首次登录所需的微信认证参数</strong></summary>
-
-认证服务须实现 [Master 使用的登录协议](internal/master/wechat.go)。请通过部署环境注入密钥。
-
-| 环境变量 | 用途 |
-| --- | --- |
-| `NGP_WECHAT_APP_ID` | 认证服务分配的数字应用 ID |
-| `NGP_WECHAT_APP_SECRET` | 应用签名密钥 |
-| `NGP_WECHAT_ADMIN_IDS` | 允许登录的数字用户 ID，多个 ID 用逗号分隔，共用管理员帐号 |
-| `NGP_WECHAT_PROVIDER_URL` | 认证服务的 HTTPS 源地址，不带路径 |
-| `NGP_WECHAT_GATEWAY_URL` | 登录网关的 HTTPS 地址，路径为 `/weapp/comm/wx/login` |
-| `NGP_WECHAT_CHANNEL` | 登录渠道 |
-| `NGP_WECHAT_ENV` | 默认 `prod`，可选 `test` 或 `dev` |
-| `NGP_WECHAT_PUBLIC_ORIGIN` | 可选，微信回跳入口，默认取 `--public-url` |
-
-微信内授权使用 `/auth/wechat/callback`，手机需要能访问该入口。首次登录后，进入「告警与设置 → 系统设置 → 访问安全」添加通行密钥，或设置帐号密码并开启密码登录。Passkey 与域名绑定，换域名后需重新登记。
+通过 HTTPS 域名登录后，可在「访问安全」添加 Passkey。Passkey 与域名绑定，换域名后需重新登记。
 
 </details>
 
-### 3. 接入一台机器
+### 2. 接入机器并发布第一个站点
 
-在「机器管理」添加机器，在目标机器上执行面板生成的 Bash 或 PowerShell 命令。等待状态变为「在线」。接入口令只可成功使用一次，请勿分享命令。
+1. **接入机器** — 在「机器管理」添加机器，在目标机执行生成的 Bash 或 PowerShell 命令，等待状态变为「在线」。接入口令仅可使用一次。
+2. **测试后端** — 在「上游服务」创建 `api`，添加 `127.0.0.1:3000` 或应用的实际地址，选择目标机测试连接。
+3. **绑定域名** — 在「服务与域名」新建服务，选择机器，填写域名，将路径 `/` 指向 `api`，开启 HTTP 监听并保存草稿。
+4. **发布验证** — 在「机器管理 → 配置发布」核对差异并发布。确认「已生效」后，将域名解析到入口机器，访问站点并在「日志中心」核对请求。
 
 <details>
 <summary><strong>已有 Nginx、手动接入与平台要求</strong></summary>
@@ -109,27 +112,22 @@ Worker 可使用已有的 Nginx 二进制，也可通过 `--nginx /absolute/path
 
 </details>
 
-### 4. 发布第一个站点
+## 使用指南
 
-假设应用在入口机器的 `127.0.0.1:3000` 上运行，准备将 `app.example.com` 转发给它。
+<details>
+<summary><strong>配置发布、回退与备份</strong></summary>
 
-1. 在「上游服务」创建 `app`，添加后端 `127.0.0.1:3000`，选择目标机器测试连接。
-2. 在「服务与域名」新建服务，绑定实际域名和目标机器，把路径 `/` 指向上游 `app`。配置 HTTP 监听并保存草稿。
-3. 进入「机器管理 → 配置发布」，核对该机器的全部变更并发布。确认配置版本显示「已生效」。
-4. 将域名解析到入口机器，访问站点，并在「日志中心」核对请求。需要 HTTPS 时，按下方指南申请或绑定证书。
+Worker 收到目标配置和证书后，在本机执行 `nginx -t`。校验通过才会对运行中的实例执行热加载，再将结果回报给 Master。机器详情的「历史」可回退至旧版本，也可强制重应用当前已发布的版本。
 
-## 发布与回退
+Master 可直接提供 HTTPS。指定 `--tls-cert`、`--tls-key` 和可访问的监听地址即可。数据目录仅需允许运行 Master 的系统帐号读写。备份包含证书等敏感数据，请妥善保管。
 
-**配置按机器发布。** 同一台机器上的多个服务共享代理进程。即使只改了一个域名，发布前也应核对这台机器上其他待发布的变更。
+```sh
+./bin/master backup --data-dir ./data/master --output ./backup/master-01
+```
 
-| 阶段 | 实际发生的操作 |
-| --- | --- |
-| 保存草稿 | Master 保存编辑内容。可以先测试上游、检查配置差异，线上流量仍使用原配置。 |
-| 发布 | Master 生成目标机器的配置版本。Worker 获取该版本及所需证书，在目标机器上执行 `nginx -t`。 |
-| 生效 | 校验通过后，运行中的实例执行热加载。Worker 回报结果，控制台展示目标版本和生效版本。 |
-| 回退 | 在机器详情的「历史」中选择之前的版本。只想重新应用当前已发布版本时，使用「强制重应用已发布配置」。 |
+从旧备份恢复时，为 Master 指定新的 `--restore-id`，逐台核对机器回报的版本。
 
-## 运维指南
+</details>
 
 <details>
 <summary><strong>HTTPS 证书与续期</strong></summary>
@@ -160,59 +158,52 @@ HTTP-01 由入口 Worker 发起，签发后回传 Master。验证入口和最终
 <details>
 <summary><strong>访问控制与自动封禁</strong></summary>
 
-如果前方有 CDN 或其他代理，先配置可信代理和真实来源 IP，避免误封代理节点。
+在「安全与拦截」配置地区黑白名单，优先级为服务、机器、全局。地区规则需要 IP 地理数据库。还可按路径、User-Agent 和请求头拦截，按来源 IP 限流，或开启带例外路径的维护页。
 
-- 在「安全与拦截 → 地区访问控制」选择允许或禁止访问的国家和地区。匹配优先级为服务、机器、全局。使用前需要准备 IP 地理数据库。
-- 在「IP 黑名单」编辑完整名单并按机器下发。需要引用外部 IP 数据时，可在系统设置中添加 HTTPS 纯文本订阅，每行一个 IP 或 CIDR。
-- 在「自动封禁」选择敏感文件探测、批量 404 扫描或自定义规则。建议先用「仅观察」核对命中记录，再开启封禁。全局和机器规则只封禁触发机器上的受管 HTTP 服务，域名规则覆盖承载该域名的机器。
-- Worker 根据访问日志异步计数。日志积压可能漏计，机器离线会延迟下发和解封。每分钟最多新增 32 条，同时保留最多 512 条自动封禁。支持动态封禁的 OpenResty 节点可直接更新，原生 Nginx 按批热加载。
-- 服务防护还支持按路径和来源 IP 限流，超限返回 `429`。维护页返回 `503`，可以设置例外路径。
+自动封禁依赖访问日志。若入口前有 CDN，请先核对真实来源 IP。建议从「仅观察」开始，查看命中记录后再开启封禁。
 
-</details>
+| 扫描预设 | 默认触发条件（每台机器按来源 IP 计数） | 封禁时长 |
+| --- | --- | --- |
+| 敏感文件探测 | 5 分钟内探测 3 个不同的敏感路径，如 `.env`、`.git/config` | 8 小时 |
+| 批量 404 扫描 | 60 秒内命中 20 个不同的 404 路径，忽略常见静态资源 | 8 小时 |
 
-<details>
-<summary><strong>日志、统计与通知</strong></summary>
-
-历史日志从文件末尾向前查找，自动续查至 100 条或到达所选范围的起点，可随时停止。下一页从上次位置继续。日志大小和保留份数在设置后需发布到 Worker。
-
-流量拓扑支持树形、竖向、径向、桑基、旭日、矩形树图和气泡布局。可按机器筛选，或切换域名视图。指标默认保留 7 天，可设置为 1–90 天。
-
-在「服务监控」配置探测，在「告警与设置」配置并测试 Bark 或 Webhook。临时投递失败会重试，Webhook 接收方可使用 `Idempotency-Key` 去重。
+全局和机器规则只封禁触发机器上的受管 HTTP 服务，域名规则覆盖承载该域名的机器。原生 Nginx 按批热加载。OpenResty 的免重载能力适用于自动临时封禁。手动 IP 黑名单在编辑完成后按机器整份下发。
 
 </details>
 
 <details>
-<summary><strong>版本升级、机器迁移与退役</strong></summary>
+<summary><strong>流量拓扑、日志与可用性监控</strong></summary>
 
-- **升级 Worker** 时，在「机器管理 → 版本与升级」上传对应平台的二进制，版本需与 `worker version` 输出一致。Worker 下载并校验后启动新进程，等待机器回报实际版本。
-- **切换代理程序** 是独立操作。Master 每日检查 Linux amd64、arm64 的 OpenResty 官方包，每种架构保留最近两版。下载完成后仍需手动选择机器切换。
-- **迁移站点** 时，先发布到目标机器，确认生效并通过探测，再提交绑定迁移、切换 DNS 或负载均衡，最后撤下源配置。四层转发需单独迁移。
-- **解除管理** 会清除接入凭据，保留本机代理和最后生效的配置。重新接入可使用原数据目录。彻底移除前请先清理服务引用，再按面板说明卸载并归档。
+在拓扑中按域名或机器定位服务。树形图用于追踪请求去向，桑基图可按请求量或响应字节数比较流量。统计基于已采集的访问记录。
+
+日志中心支持实时跟随和历史查询。按关键字、状态码或时间范围筛选时，Worker 从文件末尾向前查找，直到收集 100 条匹配记录或到达范围起点。下一页从上次位置继续。
+
+在「服务监控」检查响应、关键字与证书有效期，通过 Bark 或 Webhook 接收通知。Webhook 接收方可用 `Idempotency-Key` 去重。
 
 </details>
 
 <details>
-<summary><strong>备份与恢复</strong></summary>
+<summary><strong>升级 Worker、切换 OpenResty 与解除管理</strong></summary>
 
-Master 运行时可备份到一个新目录。备份包含证书等敏感数据，请限制访问权限。
+在「机器管理 → 版本与升级」可分别升级 Worker 和代理程序。Master 每日检查 Linux amd64、arm64 的 OpenResty 官方包，各保留最近两版。下载完成后仍需手动选择机器切换。
 
-```sh
-./bin/master backup --data-dir ./data/master --output ./backup/master-01
-```
-
-从旧备份恢复时，为 Master 指定新的 `--restore-id`，逐台核对机器回报的版本。
+解除管理会清除接入凭据，保留本机代理和最后生效的配置。可使用原数据目录重新接入。彻底移除前请先清理服务引用，再按面板说明卸载并归档。四层转发需要单独迁移。
 
 </details>
 
 ## 开发与测试
 
-| 目录 | 内容 |
-| --- | --- |
-| [cmd](cmd) | Master 和 Worker 命令行入口 |
-| [internal/master](internal/master) | 管理 API、存储、配置发布和任务调度 |
-| [internal/worker](internal/worker) | 代理进程管理、配置校验、日志和指标采集 |
-| [web](web) | React、TypeScript 控制台 |
-| [scripts](scripts) | 打包、浏览器回归与集成测试 |
+[Master](internal/master) 和 [Worker](internal/worker) 使用 Go 编写，[控制台](web) 使用 React 和 TypeScript。`make build` 构建当前平台的二进制，运行时无需 Node.js。
+
+<details>
+<summary><strong>跨平台打包与本地回归</strong></summary>
+
+```sh
+# Linux 和 Windows，amd64 和 arm64
+make release VERSION=v0.0.0-dev
+```
+
+发行包及 `SHA256SUMS` 位于 `bin/v0.0.0-dev/`。跨平台接入时，将 Master 的 `--artifacts-dir` 指向该目录并保留各平台 Worker 文件的原名。
 
 ```sh
 # 本地测试，需要 Python 3 和 Playwright
@@ -220,12 +211,9 @@ npm --prefix web ci
 python3 -m pip install playwright
 python3 -m playwright install chromium
 make test
-
-# 为 Linux 和 Windows 的 amd64、arm64 构建发行包
-make release VERSION=v0.0.0-dev
 ```
 
-发行包及 `SHA256SUMS` 位于 `bin/v0.0.0-dev/`。将 Master 的 `--artifacts-dir` 指向该目录，保留各平台 Worker 文件的原名。
+</details>
 
 <details>
 <summary><strong>使用真实 Nginx 和本地 ACME 服务进行集成测试</strong></summary>

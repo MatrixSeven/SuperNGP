@@ -70,20 +70,25 @@ func (s *Server) accountPassword(_ http.ResponseWriter, r *http.Request) (any, e
 	}{Enabled: enabled, Username: user.LoginName}, err
 }
 
+func preparePassword(input passwordInput) (string, passwordCredential, error) {
+	name := strings.ToLower(strings.TrimSpace(input.Username))
+	if !loginNamePattern.MatchString(name) {
+		return "", passwordCredential{}, problem(400, "登录帐号须为 3–40 位字母、数字、点、下划线或短横线，且以字母或数字开头")
+	}
+	if len(input.Password) < 12 || len(input.Password) > 72 {
+		return "", passwordCredential{}, problem(400, "密码长度须为 12–72 字节")
+	}
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte(input.Password), bcrypt.DefaultCost)
+	return name, passwordCredential{UserID: consoleOwner, Hash: passwordHash}, err
+}
+
 func (s *Server) setAccountPassword(w http.ResponseWriter, r *http.Request) (any, error) {
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	var input passwordInput
 	if err := read(r, &input); err != nil {
 		return nil, err
 	}
-	name := strings.ToLower(strings.TrimSpace(input.Username))
-	if !loginNamePattern.MatchString(name) {
-		return nil, problem(400, "登录帐号须为 3–40 位字母、数字、点、下划线或短横线，且以字母或数字开头")
-	}
-	if len(input.Password) < 12 || len(input.Password) > 72 {
-		return nil, problem(400, "密码长度须为 12–72 字节")
-	}
-	passwordHash, err := bcrypt.GenerateFromPassword([]byte(input.Password), bcrypt.DefaultCost)
+	name, credential, err := preparePassword(input)
 	if err != nil {
 		return nil, err
 	}
@@ -92,25 +97,80 @@ func (s *Server) setAccountPassword(w http.ResponseWriter, r *http.Request) (any
 		if err != nil {
 			return err
 		}
-		existing, err := load[passwordCredential](tx, passwordKind, name)
-		if err == nil && existing.UserID != consoleOwner {
-			return problem(409, "登录帐号已被使用")
-		}
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if user.LoginName != "" && user.LoginName != name {
-			if _, err := tx.Exec("DELETE FROM objects WHERE kind=? AND id=?", passwordKind, user.LoginName); err != nil {
-				return err
-			}
-		}
-		if err := put(tx, passwordKind, name, passwordCredential{UserID: consoleOwner, Hash: passwordHash}); err != nil {
-			return err
-		}
-		user.LoginName = name
-		return put(tx, consoleUserKind, consoleOwner, user)
+		return savePassword(tx, user, name, credential)
 	})
 	return map[string]string{"username": name}, err
+}
+
+func savePassword(tx *sql.Tx, user consoleUser, name string, credential passwordCredential) error {
+	existing, err := load[passwordCredential](tx, passwordKind, name)
+	if err == nil && existing.UserID != consoleOwner {
+		return problem(409, "登录帐号已被使用")
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if user.LoginName != "" && user.LoginName != name {
+		if _, err := tx.Exec("DELETE FROM objects WHERE kind=? AND id=?", passwordKind, user.LoginName); err != nil {
+			return err
+		}
+	}
+	if err := put(tx, passwordKind, name, credential); err != nil {
+		return err
+	}
+	user.LoginName = name
+	return put(tx, consoleUserKind, consoleOwner, user)
+}
+
+func issuePassword(tx *sql.Tx, user consoleUser, username string) (passwordInput, error) {
+	input := passwordInput{Username: username, Password: secret(18)}
+	name, credential, err := preparePassword(input)
+	if err != nil {
+		return passwordInput{}, err
+	}
+	if err := savePassword(tx, user, name, credential); err != nil {
+		return passwordInput{}, err
+	}
+	input.Username = name
+	return input, put(tx, "system", passwordPolicyID, true)
+}
+
+// ResetPassword enables password login and revokes the administrator's sessions.
+func ResetPassword(dataDir string) (username, password string, err error) {
+	path, err := existingMasterDB(dataDir)
+	if err != nil {
+		return "", "", err
+	}
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_txlock=immediate")
+	if err != nil {
+		return "", "", err
+	}
+	defer db.Close()
+
+	var next passwordInput
+	err = transaction(db, func(tx *sql.Tx) error {
+		user, err := load[consoleUser](tx, consoleUserKind, consoleOwner)
+		if err != nil {
+			return err
+		}
+		if user.Disabled {
+			return errors.New("管理员帐号已停用")
+		}
+		name := user.LoginName
+		if name == "" {
+			name = "admin"
+		}
+		next, err = issuePassword(tx, user, name)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec("DELETE FROM sessions WHERE user_id=?", consoleOwner)
+		return err
+	})
+	if err != nil {
+		return "", "", err
+	}
+	return next.Username, next.Password, nil
 }
 
 func requirePasswordLogin(db queryer) error {
