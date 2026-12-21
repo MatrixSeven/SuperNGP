@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 840 244" width="840" height="244" role="img" aria-labelledby="name desc">
+  <title id="name">Super NGP · 多机反向代理与证书管理</title>
+  <desc id="desc">示例中，上海的 api、docs、img，香港的 www、git 和新加坡的 files、status 共用一张 *.example.com 证书。</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2=".25">
+      <stop stop-color="#0c202a"/>
+      <stop offset="1" stop-color="#0c3c3b"/>
+    </linearGradient>
+    <pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse">
+      <circle cx="8" cy="8" r="1" fill="#63d7c3" opacity=".16"/>
+    </pattern>
+    <g id="machine">
+      <rect x="0" y="-26" width="380" height="52" rx="10" fill="#102d34" stroke="#35615f"/>
+      <circle r="4" fill="#64efc8"/>
+      <g transform="translate(22 -12)" fill="none" stroke="#68ebcc" stroke-width="1.8">
+        <rect width="24" height="9" rx="2.5"/>
+        <rect y="14" width="24" height="9" rx="2.5"/>
+        <path d="M5 4.5h2M5 18.5h2" stroke-linecap="round"/>
+      </g>
+      <path d="M151 -11v22" stroke="#386061"/>
+    </g>
+  </defs>
+  <rect width="840" height="244" rx="14" fill="url(#bg)"/>
+  <path d="M313 0h513a14 14 0 0 1 14 14v216a14 14 0 0 1-14 14H313Z" fill="url(#grid)"/>
+  <g transform="translate(32 36) scale(.6)">
+    <path fill="#118678" d="M56 34h8v6zM16 48l16 16V52z"/>
+    <path fill="#44e2bb" d="M80 54v12L68 78H32v6L18 70l14-14v6h27l8-8z"/>
+    <path fill="#f6fffd" d="M64 12l14 14-14 14v-6H37l-7 7 2 2h34l14 11v12L62 54H32l-16-6V34l16-16h32z"/>
+  </g>
+  <g font-family="system-ui, sans-serif" fill="#f5fffd">
+    <text x="96" y="79" font-size="43" font-weight="700" letter-spacing="-1.5">Super NGP</text>
+    <text x="42" y="124" font-size="21" letter-spacing="1" fill="#b0d3d1">多机反向代理与证书管理</text>
+    <g stroke="#60eac7" stroke-width="2" fill="none">
+      <path d="M273 188h129M304 188c70 0 11-132 98-132M314 188c54 0 17-66 88-66" opacity=".78"/>
+      <rect x="42" y="166" width="231" height="44" rx="22" fill="#103a3c" stroke="#2a6d65" stroke-width="1"/>
+      <rect x="63" y="185" width="16" height="12" rx="2.5"/>
+      <path d="M66 185v-3a5 5 0 0 1 10 0v3"/>
+      <circle cx="273" cy="188" r="4" fill="#60eac7" stroke="none"/>
+    </g>
+    <text x="94" y="195" font-size="19" fill="#8af7da" font-family="ui-monospace, monospace">*.example.com</text>
+    <use xlink:href="#machine" x="402" y="56"/>
+    <use xlink:href="#machine" x="402" y="122"/>
+    <use xlink:href="#machine" x="402" y="188"/>
+    <g font-size="20" font-weight="500">
+      <text x="466" y="63">上海</text>
+      <text x="466" y="129">香港</text>
+      <text x="466" y="195">新加坡</text>
+    </g>
+    <g font-family="ui-monospace, monospace" font-size="19" fill="#bce7e1">
+      <text x="573" y="62">api · docs · img</text>
+      <text x="573" y="128">www · git</text>
+      <text x="573" y="194">files · status</text>
+    </g>
+  </g>
+</svg>
