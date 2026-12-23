@@ -1,10 +1,10 @@
-name: Docker Hub
+name: Docker Hub and GitHub Release
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+*']
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: docker-hub
@@ -33,7 +33,9 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Test backend
         run: go test ./...
-      - name: Test frontend and build separate amd64 and arm64 tags
+      - name: Test frontend and build images and release archives
+        env:
+          RELEASE_DIR: ${{ runner.temp }}/release
         run: ./scripts/docker.sh "$GITHUB_REF_NAME" build
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -41,3 +43,11 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Test both roles on each CPU, then publish architecture-specific tags
         run: ./scripts/docker.sh "$GITHUB_REF_NAME" push
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          if [[ $GITHUB_REF_NAME == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --notes-from-tag \
+            --title "Super NGP $GITHUB_REF_NAME" "${flags[@]}" "$RUNNER_TEMP/release/"*

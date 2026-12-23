@@ -25,8 +25,13 @@ build() {
     cp "$src" "$src.sha256" "$stage/nginx/"
   done
   make web
-  BUILDDIR=$stage VERSION=$version LINUX_ONLY=1 bash scripts/package.sh
+  local linux_only=1
+  if [[ -n ${RELEASE_DIR:-} ]]; then linux_only=0; fi
+  BUILDDIR=$stage VERSION=$version LINUX_ONLY=$linux_only bash scripts/package.sh
   dir=$stage/$version
+  if [[ -n ${RELEASE_DIR:-} ]]; then
+    bash scripts/release-archives.sh "$dir" "$RELEASE_DIR"
+  fi
   for arch in "${arches[@]}"; do
     ctx=$stage/$arch
     mkdir -p "$ctx/bin/nginx"

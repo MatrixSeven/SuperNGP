@@ -30,8 +30,10 @@
 
 | Linux 主机（`uname -m`） | 稳定版 | 固定版本示例 |
 | --- | --- | --- |
-| x86_64 / amd64 | `matrixseven/superngp:latest-amd64` | `2.0.42-amd64` |
-| aarch64 / arm64 | `matrixseven/superngp:latest-arm64` | `2.0.42-arm64` |
+| x86_64 / amd64 | `matrixseven/superngp:latest-amd64` | `2.0.43-amd64` |
+| aarch64 / arm64 | `matrixseven/superngp:latest-arm64` | `2.0.43-arm64` |
+
+也可以从 [GitHub Releases](https://github.com/MatrixSeven/SuperNGP/releases/latest) 下载对应系统和架构的压缩包，使用同页的 `SHA256SUMS` 校验。每个包都含 Master 和 Worker，Linux 包另含静态 Nginx。在解压目录运行 Master 时加上 `--artifacts-dir .` 即可使用随包提供的接入程序。
 
 以下命令自动识别本机架构，启动 Master。
 
@@ -222,15 +224,15 @@ Linux 部署可参考 [systemd 示例](deploy/systemd)。配置完成后，按[�
 ```sh
 bash scripts/package-nginx.sh amd64
 bash scripts/package-nginx.sh arm64
-make release VERSION=v2.0.42
+make release VERSION=v2.0.43
 ```
 
-**二进制 Master** 将 `--artifacts-dir` 指向 `./bin/v2.0.42`。**Docker Master** 默认仅内置同架构的 Worker 和静态 Nginx。需要向另一种架构分发二进制时，可将上述完整发行目录只读挂载到 `/opt/superngp/bin`。启动时 Master 根据 `VERSION` 和 `SHA256SUMS` 校验并登记两种架构的 Worker。
+**二进制 Master** 将 `--artifacts-dir` 指向 `./bin/v2.0.43`。**Docker Master** 默认仅内置同架构的 Worker 和静态 Nginx。需要向另一种架构分发二进制时，可将上述完整发行目录只读挂载到 `/opt/superngp/bin`。启动时 Master 根据 `VERSION` 和 `SHA256SUMS` 校验并登记两种架构的 Worker。
 
 也可以直接从对应架构的镜像取出 Worker，在「机器管理 → 版本与升级」上传。以下示例适用于已有 Nginx 的 ARM64 目标机，无需在 Master 上运行 ARM64 程序。
 
 ```sh
-id=$(docker create --platform linux/arm64 matrixseven/superngp:2.0.42-arm64)
+id=$(docker create --platform linux/arm64 matrixseven/superngp:2.0.43-arm64)
 docker cp "$id:/opt/superngp/bin/worker-linux-arm64" .
 docker rm "$id"
 ```
@@ -290,13 +292,13 @@ make test
 在 Linux AMD64 上准备源码构建工具、Docker Buildx 和已注册的 ARM64 QEMU。首次构建会自动准备缺少的静态 Nginx 包，每种架构独立构建和测试。
 
 ```sh
-./scripts/docker.sh v2.0.42 build
-./scripts/docker.sh v2.0.42 test
+./scripts/docker.sh v2.0.43 build
+./scripts/docker.sh v2.0.43 test
 # 已登录 Docker Hub 并有仓库写权限时
-./scripts/docker.sh v2.0.42 push
+./scripts/docker.sh v2.0.43 push
 ```
 
-[GitHub Actions](.github/workflows/docker.yml) 仅在推送版本标签时自动测试并发布。仓库管理员需在 Actions Secrets 中配置具有 Docker Hub 读写权限的 `DOCKERHUB_TOKEN`。例如推送 `v2.0.42` 会分别发布 `2.0.42-amd64`、`2.0.42-arm64`，再更新 `latest-amd64`、`latest-arm64`。预发布标签如 `v2.0.42-rc.1` 只发布带版本号和架构的标签。
+[GitHub Actions](.github/workflows/docker.yml) 仅在推送版本标签时自动测试并发布。请使用附注标签（`git tag -a`），附注会作为 GitHub Release 说明。仓库管理员需在 Actions Secrets 中配置具有 Docker Hub 读写权限的 `DOCKERHUB_TOKEN`。例如推送 `v2.0.43` 会分别发布 `2.0.43-amd64`、`2.0.43-arm64`，再更新 `latest-amd64`、`latest-arm64`。镜像推送成功后，工作流会创建 GitHub Release，附上 Linux 和 Windows 的 AMD64、ARM64 压缩包及校验文件。预发布标签如 `v2.0.43-rc.1` 只推送带版本号的镜像，并将 GitHub Release 标记为预发布。
 
 </details>
 
