@@ -54,7 +54,7 @@ func TestOpenRestyDynamicBans(t *testing.T) {
 	port := testPort(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "OK") }))
 	defer srv.Close()
-	s := protocol.Snapshot{Revision: 1, Sites: []protocol.Site{{ID: "demo", Enabled: true, HTTPPort: port, Domains: []string{"app.test", "other.test"}, Routes: []protocol.Route{{Path: "/", Target: srv.URL}}}}}
+	s := protocol.Snapshot{Revision: 1, Sites: []protocol.Site{{ID: "demo", Enabled: true, HTTPPort: port, Domains: []string{"app.test", "other.test", "smoke.example.test"}, Routes: []protocol.Route{{Path: "/", Target: srv.URL}}}}}
 	if err := native.Apply(s); err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +89,7 @@ func TestOpenRestyDynamicBans(t *testing.T) {
 		return pid + ":" + string(b)
 	}
 	before := workers()
+	check("smoke.example.test", 200)
 	check("app.test", 200)
 	b := protocol.DynamicBans{Rules: []protocol.DynamicBan{{BlockedSource: protocol.BlockedSource{ID: "a", CIDR: "127.0.0.1/32", SiteID: "demo", Domain: "app.test"}, Until: time.Now().Unix() + 28800}}}
 	update := func(data protocol.DynamicBans) {

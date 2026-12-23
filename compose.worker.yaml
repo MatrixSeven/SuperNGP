@@ -1,6 +1,7 @@
 services:
   worker:
-    image: matrixseven/superngp-worker:latest
+    image: matrixseven/superngp:latest-${NGP_ARCH:?Set NGP_ARCH to amd64 or arm64}
+    command: ["worker"]
     container_name: superngp-worker
     restart: unless-stopped
     network_mode: host

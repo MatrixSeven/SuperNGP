@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -42,14 +43,19 @@ func (s *Server) importBundledWorkers() error {
 	if err != nil {
 		return err
 	}
+	// Container images carry only their native architecture. Full binary
+	// releases include both. Never silently ignore a missing native artifact.
 	for _, arch := range []string{"amd64", "arm64"} {
+		name := workerArtifactName("linux", arch)
+		if checksums[name] == "" && arch != runtime.GOARCH {
+			continue
+		}
 		// Do not copy on restart or let a rolled-back Master replace newer Workers.
 		if slices.ContainsFunc(releases, func(r protocol.Release) bool {
 			return r.OS == "linux" && r.Arch == arch && semver.Compare("v"+normalizeVersion(r.Version), version) >= 0
 		}) {
 			continue
 		}
-		name := workerArtifactName("linux", arch)
 		if checksums[name] == "" {
 			return fmt.Errorf("missing SHA256SUMS entry for %s", name)
 		}

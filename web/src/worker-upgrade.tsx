@@ -60,6 +60,7 @@ function DockerUpgrade({ node, close }: { node: NodeRow; close: () => void }) {
         <Segments value={mode} onChange={setMode} items={[['run', 'Docker Run'], ['compose', 'Docker Compose']]} />
         <p className="note">更新会重建容器，Nginx 将短暂中断。请保留挂载的 /data 目录，无需重新接入。</p>
         <KVCode label="升级命令" value={dockerUpgrade(mode)} />
+        {mode === 'compose' && <p className="hint">从旧版 superngp-worker 镜像升级时，请先将 image 改为 matrixseven/superngp:latest-{node.arch}，并添加 command: ["worker"]。</p>}
         <p className="hint">Nginx 和 OpenResty 仍可在面板中单独升级。</p>
       </div>
     </Panel>

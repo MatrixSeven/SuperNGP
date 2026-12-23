@@ -1,9 +1,33 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { dockerJoin, dockerUpgrade } from '../src/docker-worker.ts'
 import { availableUpgrade, availableNginxUpgrade } from '../src/release-version.ts'
 
 const info = { master: 'https://console.example.test', token: 'test_token' }
+
+test('join selects the target CPU and starts the Worker role', { skip: process.platform === 'win32' }, () => {
+  for (const [cpu, arch] of [['aarch64', 'arm64'], ['x86_64', 'amd64']]) {
+    const cwd = mkdtempSync(join(tmpdir(), 'ngp-join-'))
+    const run = (cmd) => execFileSync('bash', ['-c', `uname() { echo ${cpu}; }
+docker() { echo "$@"; }
+${cmd}`], { cwd, encoding: 'utf8' })
+    try {
+      const image = 'matrixseven/superngp:latest-' + arch
+      assert.ok(run(dockerJoin(info, 'run')).trim().endsWith(image + ' worker'))
+      run(dockerJoin(info, 'compose'))
+      const yaml = readFileSync(join(cwd, 'compose.worker.yaml'), 'utf8')
+      assert.ok(yaml.includes('image: ' + image + '\n'))
+      assert.ok(yaml.includes('command: ["worker"]'))
+      assert.ok(!yaml.includes(info.token))
+    } finally {
+      rmSync(cwd, { recursive: true })
+    }
+  }
+})
 
 test('Docker Run and Compose consume a token file without storing credentials in the container configuration', () => {
   for (const mode of ['run', 'compose']) {

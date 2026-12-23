@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"super-ngp/internal/protocol"
@@ -59,6 +60,10 @@ func (r *Runtime) runtimeConfig(name string) (string, error) {
 		before = r.openRestyDefaultUser() + before
 	}
 	httpConf := strings.Replace(banHTTP, "@socket@", socket, 1)
+	// The EL9 arm64 build defaults to 32 bytes, too small for ordinary hostnames.
+	if runtime.GOARCH == "arm64" && !strings.Contains(after, "server_names_hash_bucket_size") {
+		httpConf = "  server_names_hash_bucket_size 128;\n" + httpConf
+	}
 	guard := banGuard
 	if live {
 		zone := "rules_" + strings.ReplaceAll(name, "-", "_")

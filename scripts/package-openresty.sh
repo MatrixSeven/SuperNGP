@@ -13,7 +13,7 @@ mkdir -p "${OUTPUT_DIR:-bin/nginx}"
 target="$(realpath "${OUTPUT_DIR:-bin/nginx}")/nginx-linux-$arch-openresty-$version"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-bundle=$(realpath "$(dirname "$0")/../internal/master/openresty-bundle.sh")
+export LC_ALL=C TZ=UTC
 cd "$tmp"
 fetch() {
   local digest=$2
@@ -33,7 +33,19 @@ fetch openresty-zlib-1.3.2 05ca0f7e28d64f10208a5a8aa3b89282a8d7383d07f7eec841bfc
 fetch glibc-2.34-290.el9_9.3 b21db45e70c3458ff9fc65b6fa4909f2e22cbfacfad91636bd77ee6ae4e6b870 a6c27537019f59bb96d21f3a43e3a9bafc20c8cf869fe1f19a6e04a9e4833932
 fetch libgcc-11.5.0-17.el9_9 45be6164d2340beb2075458d985c3f24c6722a00df5417fce9af998e0f8411c6 163086b4a3937664b841beebcb859bcdc3d73fadf9599000dcf531fa89abc60d
 fetch libxcrypt-4.4.18-3.el9 e3c178ed2e04ac25699d5af612fad51694a23f5d544b72cab2f65d35b8db5f28 ec12e0266ce1f96af43495c95f95fbb6d972af576f19473ea231985f8cd4d2d6
-bash "$bundle" --offline
+mkdir -p bundle/lib bundle/runtime
+shopt -s nullglob
+cp -Lp usr/{lib,lib64}/ld-linux-*.so.* bundle/runtime/ld.so
+cp -Lp usr/lib64/{libc.so.6,libm.so.6,libcrypt.so.2} lib64/libgcc_s.so.1 bundle/runtime/
+cp -r --preserve=timestamps usr/share/licenses bundle/
+cd usr/local/openresty
+cp -p nginx/sbin/nginx COPYRIGHT "$tmp/bundle/"
+cp -rL --preserve=timestamps lualib "$tmp/bundle/"
+cp -Lp luajit/lib/libluajit-5.1.so.2 pcre2/lib/libpcre2-8.so.0 openssl3/lib/lib{crypto,ssl}.so.3 zlib/lib/libz.so.1 "$tmp/bundle/lib/"
+cd "$tmp/bundle"
+find . -type f -printf '%P\n' | sort | zip -Xq bundle.zip -@
+sha256sum bundle.zip | cut -d' ' -f1 >bundle.zip.sha256
+cd "$tmp"
 mv bundle/bundle.zip.sha256 "$target.sha256"
 mv bundle/bundle.zip "$target"
 echo "$target"

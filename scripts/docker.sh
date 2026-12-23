@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build into the local containerd image store. Publish only tested images.
+# Publish two single-platform tags. Each image can run either role.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 version=${1:-}
@@ -9,56 +9,63 @@ if [[ ! $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$
   exit 2
 fi
 tag=${version#v}
-images=("${DOCKERHUB_NAMESPACE:-matrixseven}/superngp" "${DOCKERHUB_NAMESPACE:-matrixseven}/superngp-worker")
+image="${DOCKERHUB_NAMESPACE:-matrixseven}/superngp"
+nginx=${NGINX_VERSION:-1.30.9}
+arches=(amd64 arm64)
 
 build() {
-  # Nothing from the development checkout or a previous release enters the context.
   stage=$(mktemp -d)
   trap 'rm -rf "$stage"' EXIT
-  mkdir -p "$stage/nginx"
-  for arch in amd64 arm64; do
-    name=nginx-linux-$arch-${NGINX_VERSION:-1.30.9}
-    src=${NGINX_PACKAGE_DIR:-bin/nginx}/$name
+  mkdir "$stage/nginx"
+  for arch in "${arches[@]}"; do
+    src="${NGINX_PACKAGE_DIR:-bin/nginx}/nginx-linux-$arch-$nginx"
     if [[ ! -f $src ]]; then
       OUTPUT_DIR=$(dirname "$src") bash scripts/package-nginx.sh "$arch"
     fi
     cp "$src" "$src.sha256" "$stage/nginx/"
   done
   make web
-  BUILDDIR=$stage NGINX_PACKAGE_DIR=$stage/nginx VERSION=$version LINUX_ONLY=1 bash scripts/package.sh
+  BUILDDIR=$stage VERSION=$version LINUX_ONLY=1 bash scripts/package.sh
   dir=$stage/$version
-  # The Master serves only the Worker and Nginx files from its bin directory.
-  sed -i '/  master-linux-/d' "$dir/SHA256SUMS"
-  cp LICENSE deploy/docker/master-entrypoint.sh "$dir/"
-  mkdir "$dir/static"
-  for arch in amd64 arm64; do
-    cp "$dir/nginx/nginx-linux-$arch-${NGINX_VERSION:-1.30.9}" "$dir/static/nginx-$arch"
-  done
-  targets=(master worker)
-  for i in 0 1; do
-    docker buildx build --platform linux/amd64,linux/arm64 --load \
-      --target "${targets[i]}" --label "org.opencontainers.image.version=$version" \
-      --tag "${images[i]}:$tag" --file deploy/docker/Dockerfile "$dir"
+  for arch in "${arches[@]}"; do
+    ctx=$stage/$arch
+    mkdir -p "$ctx/bin/nginx"
+    cp LICENSE deploy/docker/entrypoint.sh "$ctx/"
+    cp "$dir/master-linux-$arch" "$ctx/master"
+    cp "$dir/VERSION" "$dir/worker-linux-$arch" "$ctx/bin/"
+    cp "$dir/nginx/nginx-linux-$arch-$nginx"{,.sha256} "$ctx/bin/nginx/"
+    grep -E "  (worker-linux-$arch$|nginx/nginx-linux-$arch-)" "$dir/SHA256SUMS" >"$ctx/bin/SHA256SUMS"
+    docker buildx build --platform "linux/$arch" --provenance=false --load \
+      --build-arg "NGINX_VERSION=$nginx" --label "org.opencontainers.image.version=$version" \
+      --tag "$image:$tag-$arch" --file deploy/docker/Dockerfile "$ctx"
   done
 }
 
 smoke() {
-  for arch in amd64 arm64; do
-    run=(docker run --pull=never --rm --platform "linux/$arch")
-    "${run[@]}" --entrypoint bash "${images[0]}:$tag" -ec '
+  for arch in "${arches[@]}"; do
+    ref=$image:$tag-$arch
+    echo "Checking $ref"
+    test "$(docker image inspect "$ref" --format '{{.Os}}/{{.Architecture}}')" = "linux/$arch"
+    run=(docker run --pull=never --rm --network none --platform "linux/$arch")
+    output=$("${run[@]}" "$ref" worker 2>&1 || true)
+    grep -q 'set NGP_MASTER for first enrollment' <<<"$output"
+    "${run[@]}" --entrypoint sh "$ref" -ec '
       test "$(master --version)" = "$1"
-      for tool in bash rpm rpmkeys rpm2cpio cpio zip; do command -v "$tool"; done
+      test "$(worker version)" = "$1"
       cd bin
       test "$(cat VERSION)" = "$1"
-      for a in amd64 arm64; do test -x "worker-linux-$a"; done
+      test "$(ls worker-linux-*)" = "worker-linux-$2"
+      test "$(ls nginx/* | grep -v "[.]sha256$")" = "nginx/nginx-linux-$2-$3"
       sha256sum -c SHA256SUMS
-      /usr/local/bin/master-entrypoint.sh >/tmp/master.log 2>&1 &
+      nginx -V 2>&1 | grep -q -- --with-stream
+      mkdir -p /tmp/check/logs
+      echo "events {} http {} stream {}" >/tmp/check/nginx.conf
+      nginx -p /tmp/check/ -c nginx.conf -t
+      /usr/local/bin/entrypoint.sh master >/tmp/master.log 2>&1 &
       pid=$!
       for i in $(seq 1 60); do
         kill -0 "$pid"
-        if (exec 3<>/dev/tcp/127.0.0.1/8080 &&
-            printf "GET /healthz HTTP/1.0\r\n\r\n" >&3 &&
-            grep -q "^HTTP/1.0 200" <&3) 2>/dev/null; then
+        if wget -q -T 2 -O /dev/null http://127.0.0.1:8080/healthz 2>/dev/null; then
           kill "$pid"
           exit 0
         fi
@@ -66,14 +73,7 @@ smoke() {
       done
       echo "Master startup failed" >&2
       exit 1
-    ' sh "$version"
-    "${run[@]}" --entrypoint sh "${images[1]}:$tag" -ec '
-      test "$(worker version)" = "$1"
-      nginx -V 2>&1 | grep -q -- --with-stream
-      mkdir -p /tmp/check/logs
-      echo "events {} http {} stream {}" >/tmp/check/nginx.conf
-      nginx -p /tmp/check/ -c nginx.conf -t
-    ' sh "$version"
+    ' sh "$version" "$arch" "$nginx"
   done
 }
 
@@ -82,11 +82,11 @@ case "$action" in
   test) smoke ;;
   push)
     smoke
-    for image in "${images[@]}"; do docker push "$image:$tag"; done
+    for arch in "${arches[@]}"; do docker push "$image:$tag-$arch"; done
     if [[ $tag != *-* ]]; then
-      for image in "${images[@]}"; do
-        docker tag "$image:$tag" "$image:latest"
-        docker push "$image:latest"
+      for arch in "${arches[@]}"; do
+        docker tag "$image:$tag-$arch" "$image:latest-$arch"
+        docker push "$image:latest-$arch"
       done
     fi ;;
   *) echo 'Expected build, test or push' >&2; exit 2 ;;

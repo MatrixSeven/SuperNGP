@@ -1,6 +1,7 @@
 package master
 
 import (
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -12,7 +13,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -30,9 +30,6 @@ var openRestyKey []byte
 //
 //go:embed rocky9.asc
 var rockyKey []byte
-
-//go:embed openresty-bundle.sh
-var openRestyBundle string
 
 const openRestyRepo = "https://openresty.org/package/centos/9/"
 
@@ -188,14 +185,15 @@ func runtimeRPMs(index []byte, cpu string) ([]repoFile, error) {
 	return files, nil
 }
 
-func downloadRPMs(ctx context.Context, client *http.Client, base, dir string, files []repoFile) error {
+func downloadRPMs(ctx context.Context, client *http.Client, base string, files []repoFile, key []byte, z *zip.Writer) error {
 	for _, pkg := range files {
 		b, _, err := repoGet(ctx, client, base+pkg.Location.Path, "", pkg.SHA, maxNginxPackageBytes)
 		if err != nil {
 			return err
 		}
-		if err = os.WriteFile(filepath.Join(dir, filepath.Base(pkg.Location.Path)), b, 0600); err != nil {
-			return err
+		name := filepath.Base(pkg.Location.Path)
+		if err = appendRPM(z, name, b, key); err != nil {
+			return fmt.Errorf("%s 验签或打包失败: %w", name, err)
 		}
 	}
 	return nil
@@ -207,17 +205,6 @@ func cacheOpenResty(ctx context.Context, client *http.Client, base, dir, name, a
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	if err = os.WriteFile(filepath.Join(tmp, "openresty-el9.asc"), openRestyKey, 0600); err != nil {
-		return err
-	}
-	for _, tool := range []string{"bash", "rpm", "rpmkeys", "rpm2cpio", "cpio", "zip"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			return fmt.Errorf("Master 缺少 %s，无法验签和打包", tool)
-		}
-	}
-	if err = downloadRPMs(ctx, client, base, tmp, files); err != nil {
-		return err
-	}
 	cpu := filepath.Base(base)
 	osBase := "https://mirrors.cloud.tencent.com/rocky/9/BaseOS/" + cpu + "/os/"
 	// Rocky 9 BaseOS for aarch64 exceeds 16 MiB compressed.
@@ -229,18 +216,27 @@ func cacheOpenResty(ctx context.Context, client *http.Client, base, dir, name, a
 	if err != nil {
 		return err
 	}
-	if err = os.WriteFile(filepath.Join(tmp, "rocky9.asc"), rockyKey, 0600); err != nil {
+	src := filepath.Join(tmp, "bundle.zip")
+	out, err := os.Create(src)
+	if err != nil {
 		return err
 	}
-	if err = downloadRPMs(ctx, client, osBase, tmp, deps); err != nil {
+	sum, err := writeBundle(out, func(z *zip.Writer) error {
+		if err := downloadRPMs(ctx, client, base, files, openRestyKey, z); err != nil {
+			return err
+		}
+		return downloadRPMs(ctx, client, osBase, deps, rockyKey, z)
+	})
+	closeErr := out.Close()
+	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, "bash", "-c", openRestyBundle)
-	cmd.Dir = tmp
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("OpenResty RPM 验签或打包失败 (%v) %.240s", err, bytes.TrimSpace(out))
+	if closeErr != nil {
+		return closeErr
 	}
-	src := filepath.Join(tmp, "bundle", "bundle.zip")
+	if err = os.WriteFile(src+".sha256", []byte(sum+"\n"), 0600); err != nil {
+		return err
+	}
 	if err = validateOpenResty(src, arch); err != nil {
 		return err
 	}

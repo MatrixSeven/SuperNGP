@@ -26,18 +26,29 @@
 
 ## 快速开始
 
-用 Docker 启动控制台（Master）。[Master](https://hub.docker.com/r/matrixseven/superngp) 和 [Worker](https://hub.docker.com/r/matrixseven/superngp-worker) 都支持 Linux AMD64 和 ARM64，Docker 自动选择本机架构。
+[Docker Hub](https://hub.docker.com/r/matrixseven/superngp) 提供一个仓库、两种架构。默认启动控制台（Master），在镜像名后加 `worker` 启动接入程序。每个标签只含对应 CPU 的程序。
+
+| Linux 主机（`uname -m`） | 稳定版 | 固定版本示例 |
+| --- | --- | --- |
+| x86_64 / amd64 | `matrixseven/superngp:latest-amd64` | `2.0.42-amd64` |
+| aarch64 / arm64 | `matrixseven/superngp:latest-arm64` | `2.0.42-arm64` |
+
+以下命令自动识别本机架构，启动 Master。
 
 ```sh
+case "$(uname -m)" in
+  x86_64|amd64) arch=amd64 ;;
+  aarch64|arm64) arch=arm64 ;;
+esac
 docker run -d --name superngp --restart unless-stopped \
   -p 127.0.0.1:8080:8080 -v "$PWD/data:/data" \
-  matrixseven/superngp:latest
+  "matrixseven/superngp:latest-${arch:?需要 AMD64 或 ARM64}"
 docker logs superngp
 ```
 
 打开 [http://127.0.0.1:8080](http://127.0.0.1:8080)，用 `admin` 和日志里的随机密码登录。**初始密码只生成一次**，登录后请到「告警与设置 → 系统设置 → 访问安全」修改。请保护好日志和数据目录。
 
-使用 Compose 时，下载 [compose.yaml](compose.yaml)，在同一目录执行 `docker compose up -d`，再用 `docker compose logs master` 查看密码。
+使用 Compose 时，下载 [compose.yaml](compose.yaml)，在同目录的 `.env` 中写入 `NGP_ARCH=amd64` 或 `NGP_ARCH=arm64`，执行 `docker compose up -d`，再用 `docker compose logs master` 查看密码。
 
 <details>
 <summary><strong>从源码启动 Master</strong></summary>
@@ -119,9 +130,9 @@ curl --noproxy '*' --resolve demo.test:18080:127.0.0.1 \
 | Linux 容器 | Linux → Docker → Docker Run 或 Docker Compose | 在独立空目录执行，自动注册，配置和证书保存在 `./worker-data` |
 | Windows 二进制 | Windows → 后台守护 | 先为 Master 准备对应平台的 Worker，使用管理员 PowerShell 执行 |
 
-**Master 和 Worker 可以自由组合。** Docker 或二进制 Master 都可以接入这两种 Linux Worker，同一面板也能混管不同架构。例如在 ARM64 上用 Docker 跑 Master，在 AMD64 上用 systemd 跑 Worker。
+**Master 和 Worker 可以自由组合。** 两端都可以选择 Docker 或二进制，也可以使用不同的 CPU。面板生成的 Docker 命令在 Worker 所在机器上识别架构。跨架构接入二进制 Worker 时，先为 Master [补充目标平台的安装包](#部署与维护)。
 
-容器 Worker 使用 Linux 宿主机网络，无需挂载 Docker 套接字。请先确认监听端口空闲，避免与已有 Nginx 冲突。托管静态文件时，将目录只读挂载进容器，面板中填写容器内路径。手动部署可参考 [compose.worker.yaml](compose.worker.yaml)，设置 `NGP_MASTER` 并将一次性令牌写入 `./worker-data/join-token`（权限 `0600`），首次注册成功后自动删除该文件。
+容器 Worker 使用 Linux 宿主机网络，无需挂载 Docker 套接字。请先确认监听端口空闲，避免与已有 Nginx 冲突。托管静态文件时，将目录只读挂载进容器，面板中填写容器内路径。手动部署可参考 [compose.worker.yaml](compose.worker.yaml)，设置 `NGP_ARCH` 和 `NGP_MASTER`，将一次性令牌写入 `./worker-data/join-token`（权限 `0600`），首次注册成功后自动删除该文件。
 
 > 每台机器的命令和脚本都包含一次性令牌，请勿分享。接入不会自动导入已有站点，迁移前请保留原配置和证书，先在空闲端口验证。
 
@@ -211,10 +222,18 @@ Linux 部署可参考 [systemd 示例](deploy/systemd)。配置完成后，按[�
 ```sh
 bash scripts/package-nginx.sh amd64
 bash scripts/package-nginx.sh arm64
-make release VERSION=v2.0.41
+make release VERSION=v2.0.42
 ```
 
-将 Master 的 `--artifacts-dir` 指向 `./bin/v2.0.41`，保留 `VERSION`、`SHA256SUMS`、Worker 文件和 `nginx/`。启动时自动校验并登记 Linux 双架构 Worker。Docker Master 已内置这两套 Linux Worker 和静态 Nginx。
+**二进制 Master** 将 `--artifacts-dir` 指向 `./bin/v2.0.42`。**Docker Master** 默认仅内置同架构的 Worker 和静态 Nginx。需要向另一种架构分发二进制时，可将上述完整发行目录只读挂载到 `/opt/superngp/bin`。启动时 Master 根据 `VERSION` 和 `SHA256SUMS` 校验并登记两种架构的 Worker。
+
+也可以直接从对应架构的镜像取出 Worker，在「机器管理 → 版本与升级」上传。以下示例适用于已有 Nginx 的 ARM64 目标机，无需在 Master 上运行 ARM64 程序。
+
+```sh
+id=$(docker create --platform linux/arm64 matrixseven/superngp:2.0.42-arm64)
+docker cp "$id:/opt/superngp/bin/worker-linux-arm64" .
+docker rm "$id"
+```
 
 已有 Worker 二进制时，可在 Linux 上用一次性令牌 `NGP_JOIN_TOKEN` 手动接入。
 
@@ -232,6 +251,8 @@ make release VERSION=v2.0.41
 <summary><strong>配置发布、版本升级与数据备份</strong></summary>
 
 发布以整台机器为单位，请核对同机其他站点的待发布改动。在机器详情的「历史」中可以回退配置。
+
+**从 2.0.41 迁移** 将原来的 `superngp:latest` 或 `superngp-worker:latest` 改为 `matrixseven/superngp:latest-amd64` 或 `matrixseven/superngp:latest-arm64`。保留各自的 `/data` 挂载。Worker 必须在镜像名后加 `worker`，用 Compose 则在服务下添加 `command: ["worker"]`。旧标签停留在原版本。
 
 - **二进制 Worker** 在「机器管理 → 版本与升级」选择匹配的版本下发。更新 Master 不会自动替换已接入的 Worker。
 - **Docker Worker** 在原部署目录执行面板提供的镜像升级命令。使用 Compose 可执行 `docker compose -f compose.worker.yaml pull worker && docker compose -f compose.worker.yaml up -d worker`。保留 `/data` 挂载，重建容器会短暂中断该机代理服务。
@@ -266,16 +287,16 @@ make test
 <details>
 <summary><strong>构建镜像与自动发布</strong></summary>
 
-在 Linux AMD64 上准备源码构建工具、Docker Buildx、支持多架构的 containerd 镜像存储和 ARM64 QEMU。首次构建会自动准备缺少的静态 Nginx 包。
+在 Linux AMD64 上准备源码构建工具、Docker Buildx 和已注册的 ARM64 QEMU。首次构建会自动准备缺少的静态 Nginx 包，每种架构独立构建和测试。
 
 ```sh
-./scripts/docker.sh v2.0.41 build
-./scripts/docker.sh v2.0.41 test
+./scripts/docker.sh v2.0.42 build
+./scripts/docker.sh v2.0.42 test
 # 已登录 Docker Hub 并有仓库写权限时
-./scripts/docker.sh v2.0.41 push
+./scripts/docker.sh v2.0.42 push
 ```
 
-[GitHub Actions](.github/workflows/docker.yml) 仅在推送版本标签时自动测试并发布。仓库管理员需在 Actions Secrets 中配置具有 Docker Hub 读写权限的 `DOCKERHUB_TOKEN`。例如推送 `v2.0.41` 会发布两个镜像的 `2.0.41` 和 `latest`，推送 `v2.0.41-rc.1` 只发布 `2.0.41-rc.1`。
+[GitHub Actions](.github/workflows/docker.yml) 仅在推送版本标签时自动测试并发布。仓库管理员需在 Actions Secrets 中配置具有 Docker Hub 读写权限的 `DOCKERHUB_TOKEN`。例如推送 `v2.0.42` 会分别发布 `2.0.42-amd64`、`2.0.42-arm64`，再更新 `latest-amd64`、`latest-arm64`。预发布标签如 `v2.0.42-rc.1` 只发布带版本号和架构的标签。
 
 </details>
 

@@ -1,6 +1,11 @@
 #!/bin/sh
 set -eu
 case "${1:-}" in
+  worker)
+    shift
+    exec worker container --data-dir /data "$@"
+    ;;
+  master) shift ;;
   backup|reset-password)
     cmd=$1
     shift

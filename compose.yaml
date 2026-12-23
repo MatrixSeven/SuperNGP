@@ -1,6 +1,6 @@
 services:
   master:
-    image: matrixseven/superngp:latest
+    image: matrixseven/superngp:latest-${NGP_ARCH:?Set NGP_ARCH to amd64 or arm64}
     container_name: superngp
     restart: unless-stopped
     ports:
