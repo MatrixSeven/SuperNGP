@@ -135,7 +135,8 @@ func TestNginxPackageAssignment(t *testing.T) {
 	path := "/api/nodes/" + n.NodeID + "/nginx-update"
 	target := map[string]string{"releaseId": rel}
 	f.call("POST", path, target, 409, "", nil)
-	req := protocol.SyncRequest{NodeID: n.NodeID, Version: "v1", NginxVersion: "nginx/1.26.3", ConfirmOnline: true, Capabilities: []string{protocol.NginxUpgradeCapability}}
+	req := protocol.SyncRequest{NodeID: n.NodeID, Version: "v1", NginxVersion: "nginx/1.26.3", ConfirmOnline: true,
+		Capabilities: []string{protocol.NginxUpgradeCapability, protocol.DockerCapability}}
 	f.call("POST", protocol.SyncPath, req, 200, n.Token, nil)
 	f.call("POST", path, map[string]bool{"rollback": true}, 409, "", nil)
 	f.call("POST", path, target, 200, "", nil)

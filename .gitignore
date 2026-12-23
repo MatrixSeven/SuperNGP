@@ -16,3 +16,7 @@ __pycache__/
 *.db-*
 *.log
 /docs/
+
+/worker-data/
+/join-token
+/rejoin-token

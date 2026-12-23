@@ -3,7 +3,7 @@ import { Message } from '@arco-design/web-react'
 import { ident, message, request, useResource } from './api'
 import { ErrorBox, Field, FormDialog, KVCode, Refresh } from './ui'
 import type { Join, NodeRow } from './models'
-import { nodeRecovering } from './release-version'
+import { dockerWorker, nodeRecovering } from './release-version'
 
 export async function rejoinNode(node: NodeRow) {
   try {
@@ -123,9 +123,13 @@ export function RetirementDialog({
           </ul>
         </div>
       ) : data?.canRetire && node.os ? <>
-        <p className="hint">{windows ? '用管理员 PowerShell 执行。Windows 正在执行的文件将在下次开机时清理。' : '用安装接入服务时的账户执行。'} 在原安装位置运行以下命令，自定义安装请按实际路径调整。</p>
-        <KVCode label="本机卸载命令" value={command} />
-        <p className="hint">单独运行维护程序时，从数据目录外执行，用 <code>--launcher</code> 指定原启动文件。前台安装先退出接入进程，再加 <code>--foreground</code>。</p>
+        {dockerWorker(node)
+          ? <p className="hint">停止并移除 Worker 容器，使用 Compose 时也请移除对应服务。确认不再需要证书和配置后，再清理挂载到 /data 的数据目录。</p>
+          : <>
+            <p className="hint">{windows ? '用管理员 PowerShell 执行。Windows 正在执行的文件将在下次开机时清理。' : '用安装接入服务时的账户执行。'} 在原安装位置运行以下命令，自定义安装请按实际路径调整。</p>
+            <KVCode label="本机卸载命令" value={command} />
+            <p className="hint">单独运行维护程序时，从数据目录外执行，用 <code>--launcher</code> 指定原启动文件。前台安装先退出接入进程，再加 <code>--foreground</code>。</p>
+          </>}
         <label className="check"><input type="checkbox" checked={cleaned} onChange={(e) => setCleaned(e.target.checked)} /> 本机已完成卸载</label>
       </> : data?.canRetire ? <p>这台机器尚未接入，可直接移除登记记录。</p> : null}
         {(!data?.canRetire || !!error) && <div className="actions"><Refresh click={reload} loading={loading} /></div>}

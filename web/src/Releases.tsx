@@ -7,7 +7,7 @@ import type { NodeRow, Release } from './models'
 import { Chip, Details, ErrorBox, Field, FormDialog, Grid, Heading, LinkButton, Panel, Refresh, RowMenu, Sheet } from './ui'
 import { hasUpgradePlatform, nginxUpgradeActive, scheduleUpgrade, upgradeActive, UpgradeImpact, UpgradeStatus, WorkerUpgradeDialog } from './worker-upgrade'
 import { NginxImpact, NginxVersion, scheduleNginx, useNginxUpgrades } from './nginx-upgrade'
-import { availableUpgrade, compareVersion, displayVersion, latestCompatible, matchesWorker, normalizeVersion } from './release-version'
+import { availableUpgrade, compareVersion, displayVersion, dockerWorker, latestCompatible, matchesWorker, normalizeVersion } from './release-version'
 import { useHashRoute } from './router'
 
 function Upload({ close, saved }: { close: () => void; saved: () => void }) {
@@ -134,12 +134,13 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
   const nodes = (workerState.data || []).filter((node) => node.status !== 'retired')
   const upgradeTargets = newerUpgradeTargets(releases, nodes)
   const latest = (node: NodeRow) => latestCompatible(releases, node)
-  const upToDate = nodes.filter((node) => latest(node) && normalizeVersion(node.version) === normalizeVersion(latest(node)!.version))
+  const binaries = nodes.filter((node) => !dockerWorker(node))
+  const upToDate = binaries.filter((node) => latest(node) && normalizeVersion(node.version) === normalizeVersion(latest(node)!.version))
   const platforms = [...new Map(releases.map((r) => [r.os + '/' + r.arch, latestCompatible(releases, r)!])).entries()]
   const worker = nodes.find((node) => node.id === selected?.id)
   const nodeFilter = params.get('node')
   const visibleNodes = nodeFilter ? nodes.filter((node) => node.id === nodeFilter) : nodes
-  const using = (release: Release) => nodes.filter((node) => (node.releaseId === release.id && node.upgradeStatus !== 'failed')
+  const using = (release: Release) => binaries.filter((node) => (node.releaseId === release.id && node.upgradeStatus !== 'failed')
     || (matchesWorker(release, node) && normalizeVersion(node.version) === normalizeVersion(release.version)))
   const rolloutRelease = rollout?.release
   const targets = rolloutRelease ? nodes.filter((n) => hasUpgradePlatform(n) && !upgradeActive(n) && matchesWorker(rolloutRelease, n)
@@ -155,7 +156,7 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
         <div>
           <b>接入程序最新包</b>{' '}
           {platforms.length ? platforms.map(([name, r]) => <Chip key={name}>{name} {displayVersion(r.version)}</Chip>) : '—'}
-          <small className="subline">{upToDate.length} 台已是最新 · {upgradeTargets.length} 台可升级</small>
+          <small className="subline">{upToDate.length} 台已是最新 · {upgradeTargets.length} 台可升级{nodes.length > binaries.length && ` · ${nodes.length - binaries.length} 台 Docker 单独更新镜像`}</small>
         </div>
         <div className="actions push-right">
           <Refresh click={reload} loading={packages.loading || workerState.loading} />
@@ -173,8 +174,9 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
       <Grid loading={workerState.loading || packages.loading} rows={visibleNodes} rowKey={(node) => node.id} columns={[
         { title: '机器', cell: (node) => <><b>{node.name}</b><small className="subline">{[node.os, node.arch].filter(Boolean).join(' / ') || '平台未知'}</small></> },
         { title: '接入程序', cell: (node) => displayVersion(node.version) || '—' },
-        { title: '接入程序目标', cell: (node) => displayVersion(node.expectedVersion || '') || '—' },
+        { title: '接入程序目标', cell: (node) => dockerWorker(node) ? '—' : displayVersion(node.expectedVersion || '') || '—' },
         { title: '接入程序状态', cell: (node) => {
+          if (dockerWorker(node)) return <Chip tone="blue">Docker 镜像</Chip>
           const next = upgradeTargets.find((item) => item.node.id === node.id)?.release
           return upgradeActive(node) || node.upgradeStatus === 'failed' ? <UpgradeStatus node={node} />
             : next ? <Chip tone="blue">可升级至 {displayVersion(next.version)}</Chip>
@@ -184,8 +186,9 @@ export default function Releases({ embedded = false }: { embedded?: boolean }) {
         { title: '最近心跳', cell: (node) => time(node.lastSeen) },
         { title: '接入程序操作', width: 148, cell: (node) => {
           if (nginxUpgradeActive(node)) return <span className="hint">等待 Nginx 切换</span>
-          if (!hasUpgradePlatform(node)) return <span className="hint">等待接入或恢复</span>
           const open = (track: boolean) => setSelected({ id: node.id, track })
+          if (dockerWorker(node)) return <LinkButton onClick={() => open(false)}>镜像升级命令</LinkButton>
+          if (!hasUpgradePlatform(node)) return <span className="hint">等待接入或恢复</span>
           const next = upgradeTargets.find((item) => item.node.id === node.id)?.release
           const canSwitch = releases.some((r) => matchesWorker(r, node) && normalizeVersion(r.version) !== normalizeVersion(node.version))
           return <div className="row-actions">

@@ -13,7 +13,7 @@ import { hasUpgradePlatform, nginxUpgradeActive, upgradeActive, WorkerUpgradeDia
 import { NginxVersion, useNginxUpgrades } from './nginx-upgrade'
 import type { Join, NodeRow, Release, Site } from './models'
 import { freshMetrics } from './service-health'
-import { availableUpgrade, displayVersion, matchesWorker, nodeRecovering, normalizeVersion } from './release-version'
+import { availableUpgrade, displayVersion, dockerWorker, matchesWorker, nodeRecovering, normalizeVersion } from './release-version'
 import { navigate, routeURL, useHashRoute } from './router'
 import PublishCenter from './PublishCenter'
 import { canPublish, PublishDialog, usePublication } from './Publishing'
@@ -226,10 +226,12 @@ export default function Nodes() {
                     const active = upgradeActive(n)
                     return <>
                       <div className="mono" title={n.version}>{n.version ? displayVersion(n.version) : '—'}</div>
-                      {!n.detachPending && hasUpgradePlatform(n) && (active || next) &&
+                      {dockerWorker(n) && !n.detachPending && n.status !== 'retired'
+                        ? <button type="button" className="link-button machine-upgrade-link" title="查看 Docker 镜像升级命令" onClick={() => setUpgrading(n.id)}>Docker</button>
+                        : !n.detachPending && hasUpgradePlatform(n) && (active || next) ?
                         <button type="button" className="link-button machine-upgrade-link" title={active ? '查看接入程序升级' : '升级接入程序'} onClick={() => setUpgrading(n.id)}>
                           {active ? '升级中' : '↑ ' + displayVersion(next!.version)}
-                        </button>}
+                        </button> : n.version && <small className="subline">{dockerWorker(n) ? 'Docker' : '二进制'}</small>}
                     </>
                   },
                 },
@@ -326,7 +328,7 @@ export default function Nodes() {
         />
       )}
       {retiring && <RetirementDialog {...retiring} close={() => setRetiring(undefined)} saved={() => { setRetiring(undefined); reload() }} />}
-      {info && <JoinCommands info={info} defaultOS={data?.find((node) => node.id === info.id)?.os} close={() => setInfo(undefined)}
+      {info && <JoinCommands info={info} node={data?.find((node) => node.id === info.id)} close={() => setInfo(undefined)}
         regenerate={async () => setInfo(await request('/nodes/' + ident(info.id) + '/rejoin', 'POST', {}))} />}
       {bulkUpgrade && <BatchRollout targets={bulkUpgrade === 'all' ? upgradeTargets : chosenUpgrade} preselect
         close={() => setBulkUpgrade(undefined)} saved={reload} />}

@@ -1,10 +1,33 @@
 package master
 
 import (
+	"slices"
 	"testing"
 
 	"super-ngp/internal/protocol"
 )
+
+func TestDockerWorkerUsesImageUpgrades(t *testing.T) {
+	f := newFixture(t)
+	machine := f.joined("docker")
+	release := protocol.Release{ID: id(), OS: "linux", Arch: "amd64", Version: "v2"}
+	if err := put(f.core.db, "release", release.ID, release); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/nodes/" + machine.NodeID
+	target := map[string]string{"release_id": release.ID}
+	f.call("POST", path+"/update", target, 200, "", nil)
+	report := protocol.SyncRequest{NodeID: machine.NodeID, Version: "v1", ConfirmOnline: true, Capabilities: []string{protocol.DockerCapability}}
+	var reply protocol.SyncResponse
+	f.call("POST", protocol.SyncPath, report, 200, machine.Token, &reply)
+	var node Node
+	f.call("GET", path, nil, 200, "", &node)
+	if reply.Release != nil || !slices.Contains(node.Capabilities, protocol.DockerCapability) || node.UpgradeStatus != "failed" {
+		t.Fatalf("stale binary assignment on Docker node: %+v", node)
+	}
+	f.call("POST", path+"/update", target, 409, "", nil)
+	f.call("GET", protocol.ReleasePath+release.ID, nil, 403, machine.Token, nil)
+}
 
 func TestUpgradeAtRunningVersionSettlesWithoutReceipt(t *testing.T) {
 	f := newFixture(t)

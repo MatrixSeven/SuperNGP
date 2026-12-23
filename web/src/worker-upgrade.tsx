@@ -4,12 +4,14 @@ import { IconArrowRight } from '@arco-design/web-react/icon'
 import { ident, message, request, time, useResource } from './api'
 import { bytes } from './models'
 import type { NodeRow, Release } from './models'
-import { Chip, Details, ErrorBox, Panel, Refresh, Sheet } from './ui'
+import { Chip, Details, ErrorBox, KVCode, Panel, Refresh, Segments, Sheet } from './ui'
+import { dockerUpgrade, type DockerMode } from './docker-worker'
 
-import { availableUpgrade, compareVersion, displayVersion, matchesWorker, nodeRecovering, normalizeVersion } from './release-version'
+import { availableUpgrade, compareVersion, displayVersion, dockerWorker, matchesWorker, nodeRecovering, normalizeVersion } from './release-version'
 export { matchesWorker } from './release-version'
 
 function upgradeState(node: NodeRow) {
+  if (dockerWorker(node)) return
   const target = normalizeVersion(node.expectedVersion || '')
   const status = node.upgradeStatus
   if (target && target === normalizeVersion(node.version) &&
@@ -28,7 +30,7 @@ export const nginxUpgradeActive = (node: NodeRow) => {
 }
 
 export const hasUpgradePlatform = (node: NodeRow) =>
-  node.status !== 'retired' && !nodeRecovering(node) && !nginxUpgradeActive(node) && !!node.os && !!node.arch
+  !dockerWorker(node) && node.status !== 'retired' && !nodeRecovering(node) && !nginxUpgradeActive(node) && !!node.os && !!node.arch
 
 export const scheduleUpgrade = (node: NodeRow, release: Release) =>
   request<NodeRow>('/nodes/' + ident(node.id) + '/update', 'POST', { release_id: release.id })
@@ -47,6 +49,21 @@ export function UpgradeStatus({ node }: { node: NodeRow }) {
 
 export function UpgradeImpact() {
   return <p className="note upgrade-impact">升级会切换接入进程。健康的 Nginx 会继续用当前配置处理流量。日志、指标和配置操作要等机器恢复连接。</p>
+}
+
+function DockerUpgrade({ node, close }: { node: NodeRow; close: () => void }) {
+  const [mode, setMode] = useState<DockerMode>('run')
+  return <Sheet title={'镜像升级 · ' + node.name} close={close}>
+    <Panel title="Docker 接入程序" tools={<Chip>{displayVersion(node.version)}</Chip>}>
+      <div className="stack">
+        <p>在原部署目录中选择最初的安装方式。以下命令仅适用于面板生成的默认部署，已自定义参数时请按原配置更新。</p>
+        <Segments value={mode} onChange={setMode} items={[['run', 'Docker Run'], ['compose', 'Docker Compose']]} />
+        <p className="note">更新会重建容器，Nginx 将短暂中断。请保留挂载的 /data 目录，无需重新接入。</p>
+        <KVCode label="升级命令" value={dockerUpgrade(mode)} />
+        <p className="hint">Nginx 和 OpenResty 仍可在面板中单独升级。</p>
+      </div>
+    </Panel>
+  </Sheet>
 }
 
 export function WorkerUpgradeDialog({ node: current, track, close, machines, releases, manage }: {
@@ -71,6 +88,7 @@ export function WorkerUpgradeDialog({ node: current, track, close, machines, rel
     const timer = window.setTimeout(refresh, 2000)
     return () => window.clearTimeout(timer)
   }, [current, refresh])
+  if (dockerWorker(current)) return <DockerUpgrade node={current} close={close} />
   const options = (releases.data || []).filter((release) => matchesWorker(release, current) &&
     normalizeVersion(release.version) !== normalizeVersion(current.version))
     .sort((a, b) => compareVersion(b.version, a.version) ?? 0)

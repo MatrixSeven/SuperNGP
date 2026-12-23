@@ -138,7 +138,7 @@ func repoGet(ctx context.Context, client *http.Client, url, etag, sha string, li
 	return b, resp.Header.Get("ETag"), nil
 }
 
-func repoIndex(ctx context.Context, client *http.Client, base, etag string) ([]byte, string, error) {
+func repoIndex(ctx context.Context, client *http.Client, base, etag string, limit int64) ([]byte, string, error) {
 	data, tag, err := repoGet(ctx, client, base+"repodata/repomd.xml", etag, "", 1<<20)
 	if err != nil || data == nil {
 		return nil, tag, err
@@ -151,7 +151,7 @@ func repoIndex(ctx context.Context, client *http.Client, base, etag string) ([]b
 	}
 	for _, file := range index.Files {
 		if file.Type == "primary" && len(file.SHA) == 64 && file.Location.Path == "repodata/"+file.SHA+"-primary.xml.gz" {
-			b, _, err := repoGet(ctx, client, base+file.Location.Path, "", file.SHA, 16<<20)
+			b, _, err := repoGet(ctx, client, base+file.Location.Path, "", file.SHA, limit)
 			return b, tag, err
 		}
 	}
@@ -162,7 +162,7 @@ func repoIndex(ctx context.Context, client *http.Client, base, etag string) ([]b
 var runtimeRPM = regexp.MustCompile(`^Packages/[gl]/(glibc|libgcc|libxcrypt)-([0-9.]+)-([0-9]+)\.el9(?:_([0-9]+))?(?:\.([0-9]+))?\.(x86_64|aarch64)\.rpm$`)
 
 func runtimeRPMs(index []byte, cpu string) ([]repoFile, error) {
-	packages, err := readRPMs(index, 128<<20)
+	packages, err := readRPMs(index, 256<<20)
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +220,8 @@ func cacheOpenResty(ctx context.Context, client *http.Client, base, dir, name, a
 	}
 	cpu := filepath.Base(base)
 	osBase := "https://mirrors.cloud.tencent.com/rocky/9/BaseOS/" + cpu + "/os/"
-	index, _, err := repoIndex(ctx, client, osBase, "")
+	// Rocky 9 BaseOS for aarch64 exceeds 16 MiB compressed.
+	index, _, err := repoIndex(ctx, client, osBase, "", 32<<20)
 	if err != nil {
 		return err
 	}

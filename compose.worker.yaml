@@ -1,0 +1,11 @@
+services:
+  worker:
+    image: matrixseven/superngp-worker:latest
+    container_name: superngp-worker
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./worker-data:/data
+    environment:
+      NGP_MASTER: ${NGP_MASTER:?Set NGP_MASTER to your Master URL}
+      NGP_JOIN_TOKEN_FILE: /data/join-token

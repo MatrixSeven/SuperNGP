@@ -1,7 +1,9 @@
 package worker
 
 import (
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +16,24 @@ import (
 
 	"super-ngp/internal/protocol"
 )
+
+func TestOpenRestyRejectsOtherArchitectureBeforeDownload(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := "arm64"
+	if runtime.GOARCH == target {
+		target = "amd64"
+	}
+	digest := strings.Repeat("a", 64)
+	rel := protocol.Release{ID: "nginx-" + digest, Version: "openresty-1.2.3.4", OS: "linux", Arch: target, SHA256: digest, Size: 1}
+	rel.Sign(key)
+	client := newAPI(identity{ReleasePublicKey: base64.StdEncoding.EncodeToString(pub)})
+	if err := client.downloadNginx(t.Context(), rel, filepath.Join(t.TempDir(), "nginx")); err == nil || !strings.Contains(err.Error(), "机器平台") {
+		t.Fatalf("expected platform rejection, got %v", err)
+	}
+}
 
 func TestOpenRestyDynamicBans(t *testing.T) {
 	archive := os.Getenv("NGP_TEST_OPENRESTY")

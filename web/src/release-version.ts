@@ -29,6 +29,8 @@ export function compareVersion(target: string, current: string): number | undefi
 export const matchesWorker = (release: Release, node: NodeRow) =>
   release.os === node.os && release.arch === node.arch
 
+export const dockerWorker = (node?: NodeRow) => !!node?.capabilities?.includes('docker')
+
 export const nodeRecovering = (node: NodeRow & { recovery?: { state: string } }) =>
   !!node.recovery && node.recovery.state !== 'complete'
 
@@ -38,7 +40,7 @@ export function latestCompatible(releases: Release[], node: Pick<NodeRow, 'os' |
 }
 
 export const availableUpgrade = (releases: Release[], node: NodeRow) =>
-  latestCompatible(releases.filter((release) => (compareVersion(release.version, node.version) ?? 0) > 0), node)
+  dockerWorker(node) ? undefined : latestCompatible(releases.filter((release) => (compareVersion(release.version, node.version) ?? 0) > 0), node)
 
 export function nginxChannel(version: string): '稳定版' | '主线版' | undefined {
   const parts = /^(?:nginx\/)?1\.(0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.exec(version)

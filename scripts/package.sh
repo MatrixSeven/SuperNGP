@@ -7,7 +7,9 @@ go_cmd=${GO:-go}
 release_dir="$build_dir/$version"
 mkdir -p "$release_dir"
 
-for target in linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
+targets=(linux/amd64 linux/arm64)
+if [[ ${LINUX_ONLY:-0} != 1 ]]; then targets+=(windows/amd64 windows/arm64); fi
+for target in "${targets[@]}"; do
   platform=${target%/*}
   architecture=${target#*/}
   extension=
@@ -33,6 +35,7 @@ done
 (
   cd "$release_dir"
   shopt -s nullglob
+  printf "%s\n" "$version" > VERSION
   sha256sum master-* worker-* nginx/nginx-linux-* > SHA256SUMS
   sha256sum -c SHA256SUMS
 )

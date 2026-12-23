@@ -7,6 +7,8 @@ import powershell from 'highlight.js/lib/languages/powershell'
 import { ident, message, request } from './api'
 import type { Join, NodeRow } from './models'
 import { ErrorBox, KVCode, Segments } from './ui'
+import { dockerJoin, type DockerMode } from './docker-worker'
+import { dockerWorker } from './release-version'
 
 hljs.registerLanguage('bash', bash)
 hljs.registerLanguage('powershell', powershell)
@@ -23,7 +25,7 @@ const nginxPackages = {
   windows: [{ file: 'windows.zip', label: 'Windows (.zip)' }],
 }
 type Platform = (typeof platforms)[number]['id']
-type Mode = 'background' | 'foreground' | 'rejoin'
+type Mode = 'background' | 'foreground' | 'rejoin' | 'docker'
 
 function instructions(os: Platform, mode: Mode) {
   if (mode === 'rejoin')
@@ -38,15 +40,15 @@ function instructions(os: Platform, mode: Mode) {
 export function JoinCommands({
   info,
   close,
-  defaultOS,
+  node,
   regenerate,
 }: {
   info: Join
   close: () => void
-  defaultOS?: string
+  node?: NodeRow
   regenerate?: () => Promise<void>
 }) {
-  const [os, setOS] = useState<Platform>(defaultOS === 'windows' ? 'windows' : 'linux')
+  const [os, setOS] = useState<Platform>(node?.os === 'windows' ? 'windows' : 'linux')
   const rejoin = os === 'linux' ? info.linux_rejoin_command : info.windows_rejoin_command
   const foreground = os === 'linux' ? info.linux_foreground_command : info.windows_foreground_command
   const install = os === 'linux' ? info.linux_command : info.windows_command
@@ -58,6 +60,7 @@ export function JoinCommands({
     }
   }
   const [selected, setSelected] = useState<Mode>()
+  const [dockerMode, setDockerMode] = useState<DockerMode>('run')
   const [format, setFormat] = useState<'quick' | 'script'>('quick')
   const [liveNode, setLiveNode] = useState<NodeRow>()
   const [elapsed, setElapsed] = useState(0)
@@ -109,13 +112,18 @@ export function JoinCommands({
     finally { setRegenerating(false) }
   }
   const commands: { mode: Mode; label: string; raw: string }[] = []
-  if (rejoin) commands.push({ mode: 'rejoin', label: '原目录重新接入', raw: rejoin })
+  const dockerRejoin = os === 'linux' && dockerWorker(node)
+  if (rejoin) commands.push(dockerRejoin
+    ? { mode: 'rejoin', label: '原容器重新接入', raw: dockerJoin(info, 'rejoin') }
+    : { mode: 'rejoin', label: '原目录重新接入', raw: rejoin })
   if (!info.rejoinOnly) {
     if (foreground) commands.push({ mode: 'background', label: '后台守护', raw: install })
     commands.push({ mode: 'foreground', label: '前台调试', raw: foreground || install })
+    if (os === 'linux' && info.master && info.token) commands.push({ mode: 'docker', label: 'Docker', raw: dockerJoin(info, dockerMode) })
   }
   const { mode, raw } = commands.find((item) => item.mode === selected) || commands[0]
-  const quick = os === 'linux' && mode !== 'rejoin'
+  const docker = mode === 'docker' || (mode === 'rejoin' && dockerRejoin)
+  const quick = os === 'linux' && mode !== 'rejoin' && mode !== 'docker'
     ? mode === 'foreground' ? info.linux_foreground_quick_command : info.linux_quick_command
     : undefined
   const command = quick && format === 'quick' ? quick : raw
@@ -194,16 +202,21 @@ export function JoinCommands({
               items={commands.map((c) => [c.mode, c.label])}
             />
           </div>}
-          {rejoin && mode !== 'rejoin' && (
+          {rejoin && !info.rejoinOnly && mode !== 'rejoin' && (
             <p className="hint">在新机器或全新目录安装并接管此节点身份。</p>
           )}
-          <p className="hint">
+          {mode === 'docker' && <>
+            <Segments value={dockerMode} onChange={setDockerMode} items={[['run', 'Docker Run'], ['compose', 'Docker Compose']]} />
+            <p className="hint">在 Linux 的独立空目录中执行。容器使用宿主机网络，数据保存在 ./worker-data。{dockerMode === 'compose' && '将生成 compose.worker.yaml。'}注册成功后自动删除令牌文件。</p>
+          </>}
+          {mode === 'rejoin' && docker && <p className="hint">在原部署目录执行。写入新令牌后重启容器，Nginx 会短暂中断。</p>}
+          {!docker && <p className="hint">
             {instructions(os, mode)}
             {os === 'linux' && mode !== 'rejoin' && ' Rocky、CentOS 等系统缺少 Nginx 时，会按本机架构安装。请使用 root 或具备免交互 sudo 的账户。'}
             {mode === 'background' && ' 收到首次心跳后，终端会提示安装完成。'}
-          </p>
+          </p>}
           {info.rejoinOnly && <p className="hint">机器重新上线后，可发布当前草稿，更新解除期间变更的配置和证书。</p>}
-          {os === 'linux' && mode === 'rejoin' && (
+          {os === 'linux' && mode === 'rejoin' && !dockerRejoin && (
             <p className="hint">
               数据目录被占用时，先查 <code>systemctl show super-ngp-worker.service -p KillMode</code>。
               用户级安装在 <code>systemctl</code> 后加 <code>--user</code>。确认 <code>KillMode=process</code> 后，
@@ -211,14 +224,14 @@ export function JoinCommands({
             </p>
           )}
           {quick && <Segments value={format} onChange={setFormat} items={[['quick', '一键执行'], ['script', '完整脚本']]} />}
-          <KVCode label={platform.label + ' 命令'} value={command}>
+          {command ? <KVCode label={platform.label + ' 命令'} value={command}>
             <code className="join-highlight" dangerouslySetInnerHTML={{ __html: highlighted }} />
-          </KVCode>
-          {os === 'linux' && <div className="actions">
+          </KVCode> : <ErrorBox error="远程 Docker 接入请先为 Master 配置可访问的 HTTPS 地址，再生成接入命令。" />}
+          {os === 'linux' && command && <div className="actions">
             <Button size="small" onClick={downloadScript}>下载 Bash 脚本</Button>
             <small className="hint">可直接用 Bash 执行下载的文件。文件包含一次性接入令牌。</small>
           </div>}
-          {!info.rejoinOnly && packages.length > 0 && (
+          {!info.rejoinOnly && !docker && packages.length > 0 && (
             <section className="form-block">
               <h3>Nginx 安装包</h3>
               <p className="hint">

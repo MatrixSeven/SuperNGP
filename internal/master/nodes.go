@@ -70,7 +70,7 @@ func machineID(n Node) string {
 }
 
 func nodeStatus(n Node) Node {
-	n.settleUpgradeAtTarget()
+	n.settleWorkerUpgrade()
 	if n.RetiredAt != nil {
 		n.Status = "retired"
 		return n
@@ -246,7 +246,7 @@ func (s *Server) rejoinNode(_ http.ResponseWriter, r *http.Request) (any, error)
 func (s *Server) joinInfo(r *http.Request, n Node, token string) map[string]any {
 	base := s.baseURL(r)
 	return map[string]any{
-		"id": n.ID, "name": n.Name, "token": token, "expiresInHours": 24,
+		"id": n.ID, "name": n.Name, "master": base, "token": token, "expiresInHours": 24,
 		"nginx_packages":                 s.availableNginxPackages(),
 		"linux_command":                  makeLinuxBootstrap(base, n.ID, n.Name, token, "service"),
 		"linux_quick_command":            makeLinuxQuickCommand(base, token, "service"),
@@ -447,7 +447,7 @@ func (s *Server) syncWorker(_ http.ResponseWriter, r *http.Request) (any, error)
 				n.UpgradeStatus = protocol.UpgradeDownloading
 			}
 		}
-		n.settleUpgradeAtTarget()
+		n.settleWorkerUpgrade()
 		if n.UpgradeStatus != oldUpgradeStatus || n.UpgradeError != oldUpgradeError {
 			if err = recordUpgradeHistory(tx, n, "", n.LastSeen); err != nil {
 				return err

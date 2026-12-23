@@ -6,6 +6,7 @@ import { Chip, Copy, Details, DiffView, ErrorBox, FormDialog, Grid, LinkButton, 
 import type { ConfigPreview, Join, Site } from './models'
 import type { RecoveryNode } from './node-recovery'
 import { hasUpgradePlatform, nginxUpgradeActive, upgradeActive } from './worker-upgrade'
+import { dockerWorker } from './release-version'
 import { NodeStatus, Revisions, rev } from './node-ui'
 import { RetirementDialog, type ExitMode } from './node-dialogs'
 import { routeURL, useHashRoute } from './router'
@@ -148,9 +149,9 @@ export function NodeDetail({
           </>}
           <Panel title="机器详情" tools={
             <>
-              {hasUpgradePlatform(node) && !recovering && !retired && !node.detachPending && (
+              {(hasUpgradePlatform(node) || dockerWorker(node)) && !recovering && !retired && !node.detachPending && (
                 <Button size="small" onClick={upgrade}>
-                  {upgradeActive(node) ? '查看程序升级' : '接入程序版本'}
+                  {dockerWorker(node) ? '镜像升级命令' : upgradeActive(node) ? '查看程序升级' : '接入程序版本'}
                 </Button>
               )}
               {!unavailable && node.os === 'linux' && <Button size="small" onClick={nginxUpgrade}>
@@ -176,6 +177,7 @@ export function NodeDetail({
                         .map(
                           (c) =>
                             ({
+                              docker: 'Docker 部署',
                               static: '静态目录',
                               sse: 'SSE',
                               http2: 'HTTP/2',
@@ -459,7 +461,7 @@ export function NodeDetail({
           <p>之前尚未使用的接入令牌将失效。新机器使用命令接入后将接管此节点身份。</p>
         </FormDialog>
       )}
-      {join && <JoinCommands info={join} defaultOS={node.os} close={() => setJoin(undefined)} regenerate={async () =>
+      {join && <JoinCommands info={join} node={node} close={() => setJoin(undefined)} regenerate={async () =>
         setJoin(await request('/nodes/' + ident(node.id) + '/rejoin', 'POST', {}))} />}
     </>
   return <div className="node-detail">
@@ -471,7 +473,7 @@ export function NodeDetail({
           {node.address && <div><dt>IP</dt><dd className="node-ip">{node.address}</dd></div>}
           {node.hostname && <div><dt>主机名</dt><dd>{node.hostname}</dd></div>}
           {(node.os || node.arch) && <div><dt>平台</dt><dd>{[node.os, node.arch].filter(Boolean).join('/')}</dd></div>}
-          {node.version && <div><dt>接入程序</dt><dd>{node.version}</dd></div>}
+          {node.version && <div><dt>接入程序</dt><dd>{node.version} · {dockerWorker(node) ? 'Docker' : '二进制'}</dd></div>}
           {node.nginxVersion && <div><dt>Nginx</dt><dd>{node.nginxVersion.replace(/^nginx\//i, '')}</dd></div>}
         </dl>
         <PageTabs label="机器详情" value={tab} onChange={open} items={tabs} />

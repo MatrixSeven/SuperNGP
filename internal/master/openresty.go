@@ -104,7 +104,7 @@ func (s *Server) syncOpenRestyArch(ctx context.Context, client *http.Client, arc
 	if !ready {
 		p.ETag = ""
 	}
-	data, tag, err := repoIndex(ctx, client, base, p.ETag)
+	data, tag, err := repoIndex(ctx, client, base, p.ETag, 16<<20)
 	if err != nil {
 		return err
 	}

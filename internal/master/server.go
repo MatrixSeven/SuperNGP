@@ -157,6 +157,9 @@ func (s *Server) Close() error {
 }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
 func (s *Server) bootstrap() error {
+	if err := s.importBundledWorkers(); err != nil {
+		return err
+	}
 	var initial passwordInput
 	err := transaction(s.db, func(tx *sql.Tx) error {
 		admin, err := load[administrator](tx, "system", "admin")

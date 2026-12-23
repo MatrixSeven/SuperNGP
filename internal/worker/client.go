@@ -218,6 +218,10 @@ func Join(ctx context.Context, opts LocalOptions) error {
 var ErrUpgrade = errors.New("switch to staged worker release")
 
 func Agent(ctx context.Context, dataDir, version string) error {
+	return runAgent(ctx, dataDir, version, false)
+}
+
+func runAgent(ctx context.Context, dataDir, version string, container bool) error {
 	lock, err := acquire(dataDir, "worker.lock")
 	if err != nil {
 		return err
@@ -231,6 +235,10 @@ func Agent(ctx context.Context, dataDir, version string) error {
 	if err != nil {
 		return err
 	}
+	if container {
+		// A package switch may replace r during the lifetime of this process.
+		defer func() { r.shutdownContainer() }()
+	}
 	client := newAPI(id)
 	report := protocol.SyncRequest{NodeID: id.NodeID, Version: version}
 	if id.NginxAttempt != "" {
@@ -242,13 +250,18 @@ func Agent(ctx context.Context, dataDir, version string) error {
 		report.DynamicBanTag = ""
 		report.NginxVersion, report.NginxPreviousVersion, report.NginxReleaseID = r.Version, id.PreviousNginxVersion, nginxReleaseID(r.Binary)
 		report.Capabilities = append(r.capabilities(), protocol.CompactHeartbeatCapability, protocol.DetachCapability)
+		if container {
+			report.Capabilities = append(report.Capabilities, protocol.DockerCapability)
+		}
 		nodeInfoTag = protocol.NodeInfoTag(report.Version, report.NginxVersion, report.Capabilities)
 		compactHeartbeat = false
 	}
 	refreshRuntime()
 	var upgrade upgradeState
-	if err = loadUpgrade(dataDir, &upgrade); err != nil {
-		return err
+	if !container {
+		if err = loadUpgrade(dataDir, &upgrade); err != nil {
+			return err
+		}
 	}
 	// Candidate readiness requires the enrolled identity, selected runtime and
 	// previous confirmed config to load before the supervisor accepts this binary.
@@ -303,8 +316,10 @@ func Agent(ctx context.Context, dataDir, version string) error {
 		if report.Metrics != nil && report.Metrics.Time.Equal(metricAck) {
 			report.Metrics = nil
 		}
-		if e := loadUpgrade(dataDir, &upgrade); e != nil {
-			return e
+		if !container {
+			if e := loadUpgrade(dataDir, &upgrade); e != nil {
+				return e
+			}
 		}
 		report.Upgrade = upgrade.Result
 		if download != nil {
@@ -449,6 +464,11 @@ func Agent(ctx context.Context, dataDir, version string) error {
 				// A previous Master may keep offering the job while it is reading.
 				return nil
 			}
+		}
+		if container && resp.Release != nil {
+			// Older Masters can still offer a binary to an image-managed Worker.
+			upgrade.Result = &protocol.UpgradeResult{ReleaseID: resp.Release.ID, Attempt: resp.UpgradeAttempt, Status: "failed", Error: "Docker 接入程序请通过更新镜像升级"}
+			resp.Release = nil
 		}
 		if download != nil && (resp.UpgradeAttempt != download.attempt ||
 			resp.Release != nil && resp.Release.ID != download.release.ID) {

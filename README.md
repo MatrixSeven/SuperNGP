@@ -26,6 +26,22 @@
 
 ## 快速开始
 
+用 Docker 启动控制台（Master）。[Master](https://hub.docker.com/r/matrixseven/superngp) 和 [Worker](https://hub.docker.com/r/matrixseven/superngp-worker) 都支持 Linux AMD64 和 ARM64，Docker 自动选择本机架构。
+
+```sh
+docker run -d --name superngp --restart unless-stopped \
+  -p 127.0.0.1:8080:8080 -v "$PWD/data:/data" \
+  matrixseven/superngp:latest
+docker logs superngp
+```
+
+打开 [http://127.0.0.1:8080](http://127.0.0.1:8080)，用 `admin` 和日志里的随机密码登录。**初始密码只生成一次**，登录后请到「告警与设置 → 系统设置 → 访问安全」修改。请保护好日志和数据目录。
+
+使用 Compose 时，下载 [compose.yaml](compose.yaml)，在同一目录执行 `docker compose up -d`，再用 `docker compose logs master` 查看密码。
+
+<details>
+<summary><strong>从源码启动 Master</strong></summary>
+
 在本机安装 Git、Go 1.26+、Node.js 22.18+、npm 和 GNU Make 后运行以下命令。
 
 ```sh
@@ -35,7 +51,9 @@ make build
 ./bin/master --data-dir ./data/master
 ```
 
-打开 [http://127.0.0.1:8080](http://127.0.0.1:8080)，用 `admin` 和终端输出的随机密码登录。**初始密码只显示一次**，登录后请到「告警与设置 → 系统设置 → 访问安全」修改。
+控制台地址和登录方式同上，初始密码在终端输出。跨架构接入请使用下方的[发行构建](#部署与维护)。
+
+</details>
 
 <details>
 <summary><strong>发布第一个网站，无需修改 DNS</strong></summary>
@@ -92,10 +110,18 @@ curl --noproxy '*' --resolve demo.test:18080:127.0.0.1 \
 首次部署时，[为控制台配置 HTTPS](#部署与维护)。之后每加一台能访问控制台的 Linux 服务器，只需执行一条命令。
 
 1. 在「机器管理 → 接入机器」填写名称和地址，点击「生成接入命令」。
-2. 选择「Linux → 后台守护 → 一键执行」，复制命令，在新机器的 Bash 里粘贴运行。
+2. 选择下表中的接入方式，复制面板生成的命令，在目标机器执行。
 3. 等面板显示「在线」，就可以关闭终端，回到面板发布站点。
 
-脚本自动识别架构、下载 Worker、准备 Nginx、注册机器并启动 systemd 服务。也可以点「下载 Bash 脚本」后在目标机器执行。Windows 请选择「Windows → 后台守护」，在管理员 PowerShell 中运行生成的脚本。
+| Worker 部署方式 | 面板入口 | 运行方式 |
+| --- | --- | --- |
+| Linux 二进制 | Linux → 后台守护 → 一键执行 | 自动识别架构、下载 Worker、准备 Nginx、注册并启动 systemd 服务 |
+| Linux 容器 | Linux → Docker → Docker Run 或 Docker Compose | 在独立空目录执行，自动注册，配置和证书保存在 `./worker-data` |
+| Windows 二进制 | Windows → 后台守护 | 先为 Master 准备对应平台的 Worker，使用管理员 PowerShell 执行 |
+
+**Master 和 Worker 可以自由组合。** Docker 或二进制 Master 都可以接入这两种 Linux Worker，同一面板也能混管不同架构。例如在 ARM64 上用 Docker 跑 Master，在 AMD64 上用 systemd 跑 Worker。
+
+容器 Worker 使用 Linux 宿主机网络，无需挂载 Docker 套接字。请先确认监听端口空闲，避免与已有 Nginx 冲突。托管静态文件时，将目录只读挂载进容器，面板中填写容器内路径。手动部署可参考 [compose.worker.yaml](compose.worker.yaml)，设置 `NGP_MASTER` 并将一次性令牌写入 `./worker-data/join-token`（权限 `0600`），首次注册成功后自动删除该文件。
 
 > 每台机器的命令和脚本都包含一次性令牌，请勿分享。接入不会自动导入已有站点，迁移前请保留原配置和证书，先在空闲端口验证。
 
@@ -160,7 +186,11 @@ curl --noproxy '*' --resolve demo.test:18080:127.0.0.1 \
 <details>
 <summary><strong>首次部署 · 为控制台配置 HTTPS</strong></summary>
 
-让远程机器能通过 HTTPS 访问 Master。将控制台域名反向代理到同机的 `127.0.0.1:8080`，将下方域名换成实际域名。停止原 Master 后，使用原数据目录启动。
+将控制台域名反向代理到同机的 `127.0.0.1:8080`，只对外提供 HTTPS。将下方域名换成实际域名，保留原数据目录。
+
+**Docker** 在 `docker run` 的镜像名前加 `-e NGP_PUBLIC_URL=https://ngp.example.com`，或在 `compose.yaml` 旁的 `.env` 中写入 `NGP_PUBLIC_URL=https://ngp.example.com`，重新创建容器。
+
+**二进制** 停止原 Master 后重新启动。
 
 ```sh
 ./bin/master --data-dir ./data/master \
@@ -176,13 +206,15 @@ Linux 部署可参考 [systemd 示例](deploy/systemd)。配置完成后，按[�
 <details>
 <summary><strong>高级用法 · 跨平台构建与手动接入 Worker</strong></summary>
 
-`make build` 只构建当前平台。以下命令构建 Linux 和 Windows 的 amd64、arm64 版本。
+`make build` 只构建当前平台。以下命令在 Linux AMD64 上使用 Docker 准备两种架构的静态 Nginx，再构建 Linux 和 Windows 的 amd64、arm64 发行包。
 
 ```sh
-make release VERSION=v0.0.0-dev
+bash scripts/package-nginx.sh amd64
+bash scripts/package-nginx.sh arm64
+make release VERSION=v2.0.41
 ```
 
-将 Master 的 `--artifacts-dir` 指向 `./bin/v0.0.0-dev`，保留各平台 Worker 文件名。发行目录包含 `SHA256SUMS`。
+将 Master 的 `--artifacts-dir` 指向 `./bin/v2.0.41`，保留 `VERSION`、`SHA256SUMS`、Worker 文件和 `nginx/`。启动时自动校验并登记 Linux 双架构 Worker。Docker Master 已内置这两套 Linux Worker 和静态 Nginx。
 
 已有 Worker 二进制时，可在 Linux 上用一次性令牌 `NGP_JOIN_TOKEN` 手动接入。
 
@@ -201,7 +233,11 @@ make release VERSION=v0.0.0-dev
 
 发布以整台机器为单位，请核对同机其他站点的待发布改动。在机器详情的「历史」中可以回退配置。
 
-Worker 和代理程序可以分别升级。Master 每天检查 Linux amd64、arm64 的 OpenResty 官方包，由你决定何时切换。
+- **二进制 Worker** 在「机器管理 → 版本与升级」选择匹配的版本下发。更新 Master 不会自动替换已接入的 Worker。
+- **Docker Worker** 在原部署目录执行面板提供的镜像升级命令。使用 Compose 可执行 `docker compose -f compose.worker.yaml pull worker && docker compose -f compose.worker.yaml up -d worker`。保留 `/data` 挂载，重建容器会短暂中断该机代理服务。
+- **Nginx / OpenResty** 在「版本与升级」中独立切换。Worker 镜像只在首次接入时初始化 Nginx。Master 每天分别检查并下载 Linux AMD64 和 ARM64 的 OpenResty 官方包，按目标机器架构分发，切换由你确认。
+
+二进制 Master 备份示例：
 
 ```sh
 ./bin/master backup --data-dir ./data/master --output ./backup/master-01
@@ -224,6 +260,22 @@ make test
 ```
 
 `make test` 运行 Go 测试、前端测试、生产构建和 Chromium 控制台测试。另见[双节点集成测试](scripts/smoke.py)和[备份恢复测试](scripts/smoke_recovery.py)。
+
+</details>
+
+<details>
+<summary><strong>构建镜像与自动发布</strong></summary>
+
+在 Linux AMD64 上准备源码构建工具、Docker Buildx、支持多架构的 containerd 镜像存储和 ARM64 QEMU。首次构建会自动准备缺少的静态 Nginx 包。
+
+```sh
+./scripts/docker.sh v2.0.41 build
+./scripts/docker.sh v2.0.41 test
+# 已登录 Docker Hub 并有仓库写权限时
+./scripts/docker.sh v2.0.41 push
+```
+
+[GitHub Actions](.github/workflows/docker.yml) 仅在推送版本标签时自动测试并发布。仓库管理员需在 Actions Secrets 中配置具有 Docker Hub 读写权限的 `DOCKERHUB_TOKEN`。例如推送 `v2.0.41` 会发布两个镜像的 `2.0.41` 和 `latest`，推送 `v2.0.41-rc.1` 只发布 `2.0.41-rc.1`。
 
 </details>
 

@@ -59,15 +59,19 @@ func (n Node) runningUpgradeTarget() bool {
 	return target != "" && target == normalizeVersion(n.Version)
 }
 
-func (n *Node) settleUpgradeAtTarget() {
-	if n.ReleaseID == "" || !n.runningUpgradeTarget() {
+func (n *Node) settleWorkerUpgrade() {
+	if n.ReleaseID == "" {
 		return
 	}
 	switch n.UpgradeStatus {
 	case "", "pending", protocol.UpgradeDownloading, "staged":
 		// An authenticated version report is enough to rule out a pending
 		// switch, even when an older installation has no matching receipt.
-		n.UpgradeStatus, n.UpgradeError, n.UpgradeTransfer = "current", "", nil
+		if n.runningUpgradeTarget() {
+			n.UpgradeStatus, n.UpgradeError, n.UpgradeTransfer = "current", "", nil
+		} else if slices.Contains(n.Capabilities, protocol.DockerCapability) {
+			n.UpgradeStatus, n.UpgradeError, n.UpgradeTransfer = "failed", "此节点已改用 Docker，请更新 Worker 镜像并重建容器", nil
+		}
 	}
 }
 
@@ -88,14 +92,16 @@ func (s *Server) releaseRoutes() {
 	s.conditionalRoute("GET /api/nodes/{id}/upgrades", s.nodeUpgradeHistory)
 	s.route("GET "+protocol.ReleasePath+"{id}", false, s.downloadRelease)
 }
+
+const maxBinary = 128 << 20
+
 func (s *Server) uploadRelease(w http.ResponseWriter, r *http.Request) (any, error) {
-	const maxBinary = 128 << 20
 	r.Body = http.MaxBytesReader(w, r.Body, maxBinary+(1<<20))
 	if e := r.ParseMultipartForm(2 << 20); e != nil {
 		return nil, problem(400, "无效上传或超过 128 MiB")
 	}
 	defer r.MultipartForm.RemoveAll()
-	rel := protocol.Release{ID: id(), Version: strings.TrimSpace(r.FormValue("version"))}
+	rel := protocol.Release{Version: strings.TrimSpace(r.FormValue("version")), OS: r.FormValue("os"), Arch: r.FormValue("arch")}
 	if !versionPattern.MatchString(rel.Version) || normalizeVersion(rel.Version) == "" {
 		return nil, problem(400, "版本或目标平台无效")
 	}
@@ -104,8 +110,13 @@ func (s *Server) uploadRelease(w http.ResponseWriter, r *http.Request) (any, err
 		return nil, problem(400, "缺少 Worker 二进制文件")
 	}
 	defer src.Close()
+	return s.storeRelease(src, rel)
+}
+
+// Bundled and uploaded Workers share platform verification, signing and retention.
+func (s *Server) storeRelease(src io.Reader, rel protocol.Release) (any, error) {
 	dir := filepath.Join(s.opts.DataDir, "releases")
-	if err = os.MkdirAll(dir, 0700); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
 	f, err := os.CreateTemp(dir, "upload-")
@@ -137,14 +148,18 @@ func (s *Server) uploadRelease(w http.ResponseWriter, r *http.Request) (any, err
 	for _, kv := range info.Settings {
 		settings[kv.Key] = kv.Value
 	}
-	rel.OS, rel.Arch = settings["GOOS"], settings["GOARCH"]
-	if (rel.OS != "linux" && rel.OS != "windows") || (rel.Arch != "amd64" && rel.Arch != "arm64") {
+	platform, arch := settings["GOOS"], settings["GOARCH"]
+	if (platform != "linux" && platform != "windows") || (arch != "amd64" && arch != "arm64") {
 		return nil, problem(400, "发布包的平台不受支持")
 	}
-	if (r.FormValue("os") != "" && r.FormValue("os") != rel.OS) || (r.FormValue("arch") != "" && r.FormValue("arch") != rel.Arch) {
+	if (rel.OS != "" && rel.OS != platform) || (rel.Arch != "" && rel.Arch != arch) {
 		return nil, problem(400, "二进制平台与发布目标不一致")
 	}
-	rel.SHA256 = hex.EncodeToString(digest.Sum(nil))
+	sum := hex.EncodeToString(digest.Sum(nil))
+	if rel.SHA256 != "" && rel.SHA256 != sum {
+		return nil, errors.New("Worker SHA-256 mismatch")
+	}
+	rel.ID, rel.OS, rel.Arch, rel.SHA256 = id(), platform, arch, sum
 	path := filepath.Join(dir, rel.ID)
 	if err = os.Rename(tmp, path); err != nil {
 		return nil, err
@@ -201,6 +216,9 @@ func (s *Server) targetRelease(_ http.ResponseWriter, r *http.Request) (any, err
 		if e != nil {
 			return e
 		}
+		if slices.Contains(n.Capabilities, protocol.DockerCapability) {
+			return problem(409, "Docker 节点请更新 Worker 镜像并重建容器")
+		}
 		if n.recovering() {
 			return problem(409, "Worker 正在恢复对账")
 		}
@@ -227,7 +245,7 @@ func (s *Server) targetRelease(_ http.ResponseWriter, r *http.Request) (any, err
 		}
 		started := time.Now().UTC()
 		if n.ReleaseID != "" {
-			n.settleUpgradeAtTarget()
+			n.settleWorkerUpgrade()
 			if n.UpgradeStatus == "pending" || n.UpgradeStatus == protocol.UpgradeDownloading || n.UpgradeStatus == "staged" {
 				n.UpgradeStatus = "superseded"
 			}
@@ -265,7 +283,7 @@ func (s *Server) downloadRelease(w http.ResponseWriter, r *http.Request) (any, e
 	if u := n.NginxUpgrade; u.Active() && u.Release != nil && u.Release.ID == r.PathValue("id") && !n.DetachPending && n.RetiredAt == nil {
 		return s.serveNginxPackage(w, r, "nginx-linux-"+u.Release.Arch+"-"+u.Release.Version, u.Release.SHA256)
 	}
-	if n.ReleaseID == "" || n.ReleaseID != r.PathValue("id") {
+	if n.ReleaseID == "" || n.ReleaseID != r.PathValue("id") || slices.Contains(n.Capabilities, protocol.DockerCapability) {
 		return nil, problem(403, "此版本未分配给节点")
 	}
 	rel, err := load[protocol.Release](s.db, "release", n.ReleaseID)

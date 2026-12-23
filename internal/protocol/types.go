@@ -39,6 +39,7 @@ const (
 	ServerNameRoutingCapability = "server-name-routing"
 	DomainStateCapability       = "domain-state"
 	CompactHeartbeatCapability  = "compact-heartbeat"
+	DockerCapability            = "docker"
 	DetachCapability            = "detach"
 )
 

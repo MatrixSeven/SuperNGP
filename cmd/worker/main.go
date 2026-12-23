@@ -35,15 +35,34 @@ func main() {
 }
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: super-ngp-worker join|rejoin|run|install-service|uninstall|version")
+		return errors.New("usage: super-ngp-worker join|rejoin|run|container|install-service|uninstall|version")
 	}
 	if args[0] == "version" || args[0] == "--version" {
 		fmt.Println(version)
 		return nil
 	}
 	f := flag.NewFlagSet(args[0], flag.ContinueOnError)
-	dir := f.String("data-dir", defaultDir(), "private directory for identity, certificates and managed nginx")
+	base := defaultDir()
+	if args[0] == "container" {
+		base = "/data"
+	}
+	dir := f.String("data-dir", base, "private directory for identity, certificates and managed nginx")
 	switch args[0] {
+	case "container":
+		allowHTTP := f.Bool("allow-http", false, "allow HTTP to a non-loopback Master")
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		if f.NArg() != 0 {
+			return errors.New("unexpected container arguments")
+		}
+		token := os.Getenv("NGP_JOIN_TOKEN")
+		_ = os.Unsetenv("NGP_JOIN_TOKEN") // Don't pass enrollment credentials to Nginx.
+		return worker.Container(ctx, worker.LocalOptions{
+			DataDir: *dir, Master: os.Getenv("NGP_MASTER"), Token: token, Version: version, AllowHTTP: *allowHTTP,
+			Nginx:    "/usr/local/bin/nginx",
+			Progress: func(msg string) { fmt.Fprintln(os.Stderr, msg) },
+		}, os.Getenv("NGP_JOIN_TOKEN_FILE"))
 	case "uninstall":
 		node := f.String("expect-node", "", "machine ID shown in the Master removal dialog")
 		launcher := f.String("launcher", "", "path to the installed launcher when running this command from a newer binary")

@@ -1,0 +1,11 @@
+services:
+  master:
+    image: matrixseven/superngp:latest
+    container_name: superngp
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./data:/data
+    environment:
+      NGP_PUBLIC_URL: ${NGP_PUBLIC_URL:-}

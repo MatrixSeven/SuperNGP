@@ -31,10 +31,11 @@ func TestOpenRestyOfficialRepository(t *testing.T) {
 		time.Sleep(250 * time.Millisecond)
 		f.call("GET", "/api/nginx/openresty", nil, 200, "", &status)
 	}
-	for arch, p := range status.Platforms {
+	for _, arch := range []string{"amd64", "arm64"} {
+		p := status.Platforms[arch]
 		t.Log(arch, p)
-		if p.Error != "" {
-			t.Fatal(p.Error)
+		if p.Error != "" || p.Latest == "" {
+			t.Fatalf("failed to fetch %s: %+v", arch, p)
 		}
 	}
 	if err := os.Mkdir(dir, 0700); err != nil {
@@ -42,7 +43,7 @@ func TestOpenRestyOfficialRepository(t *testing.T) {
 	}
 	var releases []protocol.Release
 	f.call("GET", "/api/nginx/releases", nil, 200, "", &releases)
-	if len(releases) != 2 {
+	if len(releases) != 2 || releases[0].Arch == releases[1].Arch {
 		t.Fatalf("expected two packages, got %+v", releases)
 	}
 	for _, r := range releases {
@@ -115,7 +116,7 @@ func TestOpenRestyDailyCheckAndRetention(t *testing.T) {
 	}
 	st := openRestyCheck{Platforms: map[string]openRestyPlatform{}}
 	for _, arch := range []string{"amd64", "arm64"} {
-		st.Platforms[arch] = openRestyPlatform{Latest: "1.31.10.1", ETag: "tag"}
+		st.Platforms[arch] = openRestyPlatform{Latest: "1.31.10.1", ETag: arch}
 		for _, version := range []string{"1.31.8.1", "1.31.9.1", "1.31.10.1"} {
 			for _, ext := range []string{"", ".sha256"} {
 				content := archive.String()
@@ -131,19 +132,20 @@ func TestOpenRestyDailyCheckAndRetention(t *testing.T) {
 	if err := put(s.db, "system", "openresty-runtime-check", st); err != nil {
 		t.Fatal(err)
 	}
-	requests := 0
+	expected := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}
 	client := &http.Client{Transport: openRestyTransport(func(r *http.Request) (*http.Response, error) {
-		requests++
-		if r.Header.Get("If-None-Match") != "tag" || !strings.HasSuffix(r.URL.Path, "repomd.xml") {
-			t.Fatal("unexpected request", r.URL)
+		arch := r.Header.Get("If-None-Match")
+		if cpu := expected[arch]; cpu == "" || r.URL.String() != openRestyRepo+cpu+"/repodata/repomd.xml" {
+			t.Fatal("unexpected request", arch, r.URL)
 		}
+		delete(expected, arch)
 		return &http.Response{StatusCode: 304, Body: http.NoBody}, nil
 	})}
 	if err := s.syncOpenResty(client); err != nil {
 		t.Fatal(err)
 	}
-	if requests != 2 {
-		t.Fatal(requests)
+	if len(expected) != 0 {
+		t.Fatalf("missing architecture checks: %v", expected)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 8 {

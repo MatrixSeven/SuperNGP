@@ -221,6 +221,8 @@ export interface Report extends ReportCoverage {
 export interface Join {
   id: string
   name: string
+  token: string
+  master: string
   linux_command: string
   linux_quick_command?: string
   linux_foreground_quick_command?: string
